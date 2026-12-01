@@ -13,6 +13,7 @@ import { uploadFileToSupabase } from '../../services/supabaseStorage.service.js'
 import { generateOrderPdf, generateBatchShippingLabelsPdf } from '../../services/invoicePdf.service.js';
 import { ensureOrderAwb } from '../../utils/awbTracking.util.js';
 import { logStoreStaffAction } from '../../utils/storeAudit.util.js';
+import { registerSupplierSseClient } from '../../utils/orderBroadcaster.util.js';
 
 // Helper to persist uploaded files to Supabase Storage or fallback to local/tmp URL
 const uploadFileToStorage = async (file, baseUrl) => {
@@ -838,6 +839,76 @@ export const updateProductStock = async (req, res, next) => {
 };
 
 /**
+ * 4.2 Fast Price Recommendation / Price Update
+ * PATCH /api/supplier/products/:id/price
+ */
+export const updateProductPrice = async (req, res, next) => {
+  try {
+    const supplierId = req.supplierId || req.user?.id;
+    if (!supplierId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+
+    const { id } = req.params;
+    const { price } = req.body;
+
+    const newPrice = parseFloat(price);
+    if (isNaN(newPrice) || newPrice <= 0) {
+      return res.status(400).json({ success: false, error: 'Please provide a valid positive price' });
+    }
+
+    const product = await prisma.product.findUnique({ where: { id } });
+    if (!product || product.isDeleted) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+
+    if (product.supplierId && product.supplierId !== supplierId) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: You do not have permission to modify another supplier's product price",
+      });
+    }
+
+    const oldPrice = Number(product.price);
+    const updated = await prisma.product.update({
+      where: { id },
+      data: {
+        price: newPrice,
+        updatedAt: new Date(),
+      },
+    });
+
+    // Staff Activity & Audit Trail Recording
+    const staffName = req.user?.fullName || req.user?.name || 'Catalog Executive';
+    const staffRole = req.user?.supplierRole || 'CATALOG_STAFF';
+    logStoreStaffAction({
+      storeId: supplierId,
+      staffId: req.staffId || req.user?.id,
+      staffName,
+      staffRole,
+      action: 'PRICE_RECOMMENDATION_APPLIED',
+      resourceType: 'PRODUCT',
+      resourceId: id,
+      description: `Updated price of "${product.title}" from ₹${oldPrice} to ₹${newPrice}`,
+      metadata: { oldPrice, newPrice, diff: newPrice - oldPrice, productTitle: product.title },
+    }).catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      message: `Price updated to ₹${newPrice}`,
+      data: {
+        id: updated.id,
+        price: updated.price,
+        title: updated.title,
+      },
+    });
+  } catch (error) {
+    console.error('Error updating product price:', error);
+    next(error);
+  }
+};
+
+/**
  * 5. Delete Product
  * DELETE /api/supplier/products/:id
  * P0 Security Fix: Enforce strict supplierId ownership check
@@ -1389,6 +1460,23 @@ export const addCategory = async (req, res, next) => {
  * 7. Get Supplier Orders (Multi-Vendor Isolated)
  * GET /api/supplier/orders
  */
+/**
+ * Live Real-Time SSE Stream for Incoming Supplier Orders
+ * GET /api/supplier/orders/live-stream
+ */
+export const streamSupplierOrders = async (req, res, next) => {
+  try {
+    const storeOwnerId = req.storeOwnerId || req.supplierId || req.user?.id;
+    if (!storeOwnerId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+    registerSupplierSseClient(storeOwnerId, req, res);
+  } catch (error) {
+    console.error('Error establishing SSE live order stream:', error);
+    next(error);
+  }
+};
+
 export const getSupplierOrders = async (req, res, next) => {
   try {
     const supplierId = req.supplierId || req.user?.id;
@@ -2565,6 +2653,198 @@ export const updateReturnStatus = async (req, res, next) => {
 
     return res.status(404).json({ success: false, message: 'Return record not found' });
   } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 14.1 Upload Unboxing Proof Media (Photos & Videos)
+ * POST /api/supplier/returns/upload-proof
+ */
+export const uploadReturnProofMedia = async (req, res, next) => {
+  try {
+    const hostBaseUrl = `${req.protocol}://${req.get('host')}`;
+    const uploadedUrls = [];
+
+    if (req.files && req.files.length > 0) {
+      for (const file of req.files) {
+        const storedUrl = await uploadFileToStorage(file, hostBaseUrl);
+        if (storedUrl) uploadedUrls.push(storedUrl);
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `${uploadedUrls.length} proof files uploaded successfully`,
+      urls: uploadedUrls,
+    });
+  } catch (error) {
+    console.error('Error uploading return proof media:', error);
+    next(error);
+  }
+};
+
+/**
+ * 14.2 Submit SPF (Supplier Protection Fund) Claim
+ * POST /api/supplier/returns/spf-claims
+ */
+export const submitSpfClaim = async (req, res, next) => {
+  try {
+    const supplierId = req.storeOwnerId || req.supplierId || req.user?.id;
+    if (!supplierId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+
+    const {
+      orderId,
+      returnRequestId,
+      productTitle = 'Returned Item',
+      productImage = null,
+      claimType = 'WRONG_ITEM',
+      claimAmount = 0,
+      description = '',
+      proofUrls = [],
+    } = req.body;
+
+    if (!orderId) {
+      return res.status(400).json({ success: false, error: 'Order ID is required to file an SPF claim' });
+    }
+
+    const claimId = `spf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const parsedAmount = Math.max(0, parseFloat(claimAmount) || 0);
+    const safeProofUrls = Array.isArray(proofUrls) ? proofUrls.filter(Boolean) : [];
+
+    await prisma.$executeRawUnsafe(`
+      INSERT INTO store_spf_claims (
+        id, store_id, order_id, return_request_id, product_title, product_image,
+        claim_type, claim_amount, description, unboxing_proof_urls, status,
+        compensation_utr, reviewer_notes, created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'UNDER_REVIEW',
+        $11, $12, NOW(), NOW()
+      )
+    `,
+      claimId,
+      supplierId,
+      orderId,
+      returnRequestId || null,
+      productTitle,
+      productImage,
+      claimType,
+      parsedAmount,
+      description,
+      JSON.stringify(safeProofUrls),
+      `SPF-PEN-${Date.now().toString().slice(-6)}`,
+      'Claim submitted with unboxing proof. Trust & Safety desk review initiated.'
+    );
+
+    // Also mark the return request status as disputed in ReturnRequest if present
+    if (returnRequestId) {
+      await prisma.returnRequest.update({
+        where: { id: returnRequestId },
+        data: {
+          status: 'disputed',
+          reason: `[SPF Safety Claim Filed: ${claimType}] ${description}`,
+        },
+      }).catch(() => {});
+    }
+
+    // Log Staff Activity
+    const staffName = req.user?.fullName || req.user?.name || 'Store Staff';
+    const staffRole = req.user?.supplierRole || 'DISPATCH_STAFF';
+    logStoreStaffAction({
+      storeId: supplierId,
+      staffId: req.staffId || req.user?.id,
+      staffName,
+      staffRole,
+      action: 'SPF_CLAIM_FILED',
+      resourceType: 'RETURN',
+      resourceId: claimId,
+      description: `Filed SPF Claim (${claimType}) for Order #${orderId.slice(-6).toUpperCase()} (Claim Value: ₹${parsedAmount})`,
+      metadata: { claimId, orderId, claimType, claimAmount: parsedAmount, proofCount: safeProofUrls.length },
+    }).catch(() => {});
+
+    return res.status(201).json({
+      success: true,
+      message: '🛡️ Supplier Protection Fund (SPF) Claim filed successfully! Trust & Safety review active.',
+      claim: {
+        id: claimId,
+        storeId: supplierId,
+        orderId,
+        claimType,
+        claimAmount: parsedAmount,
+        status: 'UNDER_REVIEW',
+        proofUrls: safeProofUrls,
+        createdAt: new Date().toISOString(),
+      },
+    });
+  } catch (error) {
+    console.error('Error submitting SPF claim:', error);
+    next(error);
+  }
+};
+
+/**
+ * 14.3 Retrieve SPF (Supplier Protection Fund) Claims History
+ * GET /api/supplier/returns/spf-claims
+ */
+export const getSpfClaims = async (req, res, next) => {
+  try {
+    const supplierId = req.storeOwnerId || req.supplierId || req.user?.id;
+    if (!supplierId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT 
+        id,
+        store_id AS "storeId",
+        order_id AS "orderId",
+        return_request_id AS "returnRequestId",
+        product_title AS "productTitle",
+        product_image AS "productImage",
+        claim_type AS "claimType",
+        claim_amount AS "claimAmount",
+        description,
+        unboxing_proof_urls AS "proofUrls",
+        status,
+        compensation_utr AS "compensationUtr",
+        reviewer_notes AS "reviewerNotes",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM store_spf_claims
+      WHERE store_id = $1
+      ORDER BY created_at DESC
+    `, supplierId);
+
+    const claims = rows.map((r) => {
+      let urls = r.proofUrls;
+      if (typeof urls === 'string') {
+        try { urls = JSON.parse(urls); } catch (_) { urls = []; }
+      }
+      return {
+        ...r,
+        claimAmount: Number(r.claimAmount || 0),
+        proofUrls: Array.isArray(urls) ? urls : [],
+      };
+    });
+
+    const approvedClaims = claims.filter((c) => c.status === 'APPROVED');
+    const totalProtectedAmount = approvedClaims.reduce((acc, c) => acc + c.claimAmount, 0);
+
+    return res.status(200).json({
+      success: true,
+      stats: {
+        totalClaims: claims.length,
+        underReview: claims.filter((c) => c.status === 'UNDER_REVIEW').length,
+        approved: approvedClaims.length,
+        rejected: claims.filter((c) => c.status === 'REJECTED').length,
+        totalProtectedAmount,
+      },
+      claims,
+    });
+  } catch (error) {
+    console.error('Error retrieving SPF claims:', error);
     next(error);
   }
 };

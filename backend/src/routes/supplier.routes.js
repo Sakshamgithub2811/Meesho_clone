@@ -5,6 +5,7 @@ import {
   addProduct,
   updateProduct,
   updateProductStock,
+  updateProductPrice,
   deleteProduct,
   bulkUpdateProducts,
   bulkDeleteProducts,
@@ -12,6 +13,7 @@ import {
   getCategories,
   addCategory,
   getSupplierOrders,
+  streamSupplierOrders,
   updateOrderStatus,
   getSupplierSettlements,
   requestSupplierPayout,
@@ -22,6 +24,9 @@ import {
   bulkUpdateOrderStatus,
   getSupplierReturns,
   updateReturnStatus,
+  uploadReturnProofMedia,
+  submitSpfClaim,
+  getSpfClaims,
   getSupplierReviews,
   replyToProductReview,
 } from '../controllers/supplier/supplier.controller.js';
@@ -45,7 +50,7 @@ import {
   updateSupplierStaffProfile,
   getSupplierAuditTrail,
 } from '../controllers/supplier/supplierRbac.controller.js';
-import { uploadProductMedia } from '../middlewares/upload.middleware.js';
+import { uploadProductMedia, uploadSpfProofMedia } from '../middlewares/upload.middleware.js';
 import { verifySupplier, requireSupplierPermission } from '../middlewares/supplierAuth.middleware.js';
 
 const router = Router();
@@ -78,6 +83,7 @@ router.post('/products', requireSupplierPermission('add-product'), uploadProduct
 router.post('/products/bulk-upload', requireSupplierPermission('add-product'), bulkUploadProducts);
 router.patch('/products/bulk', requireSupplierPermission('inventory'), bulkUpdateProducts);
 router.patch('/products/:id/stock', requireSupplierPermission('inventory'), updateProductStock);
+router.patch('/products/:id/price', requireSupplierPermission('inventory'), updateProductPrice);
 router.post('/products/bulk-delete', requireSupplierPermission('inventory'), bulkDeleteProducts);
 router.delete('/products/bulk', requireSupplierPermission('inventory'), bulkDeleteProducts);
 router.put('/products/:id', requireSupplierPermission('inventory'), uploadProductMedia.array('images', 8), updateProduct);
@@ -87,6 +93,7 @@ router.delete('/products/:id', requireSupplierPermission('inventory'), deletePro
 router.post('/categories', requireSupplierPermission('add-product'), addCategory);
 
 // Orders & Fulfillment
+router.get('/orders/live-stream', streamSupplierOrders);
 router.get('/orders', requireSupplierPermission('orders'), getSupplierOrders);
 router.post('/orders/batch-shipping-labels', requireSupplierPermission('orders'), downloadBatchShippingLabels);
 router.get('/orders/batch-shipping-labels', requireSupplierPermission('orders'), downloadBatchShippingLabels);
@@ -95,9 +102,12 @@ router.patch('/orders/:id/status', requireSupplierPermission('orders'), updateOr
 router.get('/orders/:id/invoice', requireSupplierPermission('orders'), downloadOrderInvoice);
 router.get('/orders/:id/shipping-label', requireSupplierPermission('orders'), downloadShippingLabel);
 
-// Returns & RTO Hub
+// Returns & RTO Hub & SPF Claims
 router.get('/returns', requireSupplierPermission('returns'), getSupplierReturns);
 router.patch('/returns/:id/status', requireSupplierPermission('returns'), updateReturnStatus);
+router.post('/returns/upload-proof', requireSupplierPermission('returns'), uploadSpfProofMedia.array('proofs', 5), uploadReturnProofMedia);
+router.post('/returns/spf-claims', requireSupplierPermission('returns'), submitSpfClaim);
+router.get('/returns/spf-claims', requireSupplierPermission('returns'), getSpfClaims);
 
 // Product Reviews & Ratings (UGC & Feedback Hub)
 router.get('/reviews', requireSupplierPermission('reviews'), getSupplierReviews);

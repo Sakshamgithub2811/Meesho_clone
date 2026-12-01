@@ -13,7 +13,31 @@ const SUPPLIER_KEY = 'meesho_supplier_user';
  */
 export function getAuthToken() {
   try {
-    return localStorage.getItem(TOKEN_KEY) || null;
+    const directToken =
+      localStorage.getItem(TOKEN_KEY) ||
+      localStorage.getItem('supplierToken') ||
+      localStorage.getItem('supplier_token') ||
+      localStorage.getItem('token') ||
+      localStorage.getItem('firebase_token') ||
+      localStorage.getItem('mshoppy_supplier_token');
+
+    if (directToken && directToken !== 'null' && directToken !== 'undefined') {
+      return directToken;
+    }
+
+    // Fallback: Check stored supplier / user profile object
+    const rawUser =
+      localStorage.getItem(SUPPLIER_KEY) ||
+      localStorage.getItem('supplier') ||
+      localStorage.getItem('user');
+
+    if (rawUser) {
+      const parsed = JSON.parse(rawUser);
+      const possibleToken = parsed?.token || parsed?.id || parsed?.uid;
+      if (possibleToken) return possibleToken;
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -21,7 +45,10 @@ export function getAuthToken() {
 
 export function getCurrentSupplier() {
   try {
-    const raw = localStorage.getItem(SUPPLIER_KEY);
+    const raw =
+      localStorage.getItem(SUPPLIER_KEY) ||
+      localStorage.getItem('supplier') ||
+      localStorage.getItem('user');
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -351,6 +378,15 @@ export async function updateSupplierProductStock(productId, stockOrDelta) {
   return data;
 }
 
+// 1-Click Fast Price Recommendation Application
+export async function updateSupplierProductPrice(productId, price) {
+  const data = await request(`/supplier/products/${productId}/price`, {
+    method: 'PATCH',
+    body: JSON.stringify({ price: Number(price) }),
+  });
+  return data;
+}
+
 // Delete Product
 export async function deleteSupplierProduct(productId) {
   return request(`/supplier/products/${productId}`, {
@@ -527,6 +563,48 @@ export async function updateReturnStatus(id, status, extra = {}) {
   return data;
 }
 
+// Upload Unboxing Proof Photos & Videos for SPF Claims
+export async function uploadReturnProofMedia(files) {
+  const token = getAuthToken();
+  const formData = new FormData();
+  if (Array.isArray(files)) {
+    files.forEach((f) => formData.append('proofs', f));
+  } else if (files instanceof FileList) {
+    Array.from(files).forEach((f) => formData.append('proofs', f));
+  } else if (files instanceof FormData) {
+    const res = await fetch(`${API_BASE_URL}/supplier/returns/upload-proof`, {
+      method: 'POST',
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: files,
+    });
+    return res.json();
+  }
+
+  const res = await fetch(`${API_BASE_URL}/supplier/returns/upload-proof`, {
+    method: 'POST',
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: formData,
+  });
+  return res.json();
+}
+
+// Submit SPF (Supplier Protection Fund) Claim
+export async function submitSpfClaim(claimData) {
+  const data = await request('/supplier/returns/spf-claims', {
+    method: 'POST',
+    body: JSON.stringify(claimData),
+  });
+  return data;
+}
+
+// Fetch SPF Claims History & Stats
+export async function fetchSpfClaims() {
+  const data = await request('/supplier/returns/spf-claims', {
+    method: 'GET',
+  });
+  return data;
+}
+
 // Product Reviews & Ratings (UGC & Feedback)
 export async function fetchSupplierReviews() {
   const data = await request('/supplier/reviews');
@@ -640,6 +718,7 @@ export default {
   createSupplierProduct,
   updateSupplierProduct,
   updateSupplierProductStock,
+  updateSupplierProductPrice,
   deleteSupplierProduct,
   bulkUpdateSupplierProducts,
   bulkDeleteSupplierProducts,
@@ -658,6 +737,9 @@ export default {
   bulkUpdateSupplierOrderStatus,
   fetchSupplierReturns,
   updateReturnStatus,
+  uploadReturnProofMedia,
+  submitSpfClaim,
+  fetchSpfClaims,
   fetchSupplierReviews,
   replyToSupplierReview,
   fetchSupplierStaffList,

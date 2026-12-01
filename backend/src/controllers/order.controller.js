@@ -7,6 +7,7 @@ import {
   sendOrderOutForDeliveryEmail,
   sendOrderDeliveredEmail
 } from '../utils/emailTemplates.js';
+import { broadcastNewOrderToSuppliers } from '../utils/orderBroadcaster.util.js';
 
 const getUserId = (req) => {
   return req.user?.id || req.headers['x-user-id'] || req.query.userId || 'guest_customer';
@@ -376,6 +377,13 @@ export const createOrder = async (req, res) => {
       console.log('📧 Order confirmation dispatch outcome:', emailResult);
     } catch (emailErr) {
       console.warn('⚠️ Order confirmation email non-fatal notice:', emailErr.message);
+    }
+
+    // 7. Live Real-Time SSE Order Broadcast to Supplier Dashboards (Triggers Audio Chime)
+    try {
+      broadcastNewOrderToSuppliers(order);
+    } catch (broadcastErr) {
+      console.warn('⚠️ Real-time supplier SSE broadcast notice:', broadcastErr.message);
     }
 
     return res.status(201).json({

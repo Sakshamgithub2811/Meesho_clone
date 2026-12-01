@@ -35,9 +35,15 @@ import {
   Video,
   Clock,
   Plus,
-  Minus
+  Minus,
+  Sparkles,
+  TrendingUp,
+  Lightbulb,
+  ShieldCheck,
+  Star
 } from 'lucide-react';
 import { exportInventoryToCsv } from '../../utils/csvExport';
+import { computeCatalogQualityScore, computePriceRecommendation } from '../../utils/catalogQuality.util';
 import BulkCatalogUploadModal from '../../components/supplier/catalog/BulkCatalogUploadModal';
 import EditProductModal from '../../components/supplier/catalog/EditProductModal';
 import BulkStockModal from '../../components/supplier/catalog/BulkStockModal';
@@ -176,6 +182,37 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
       );
     } finally {
       setUpdatingStockId(null);
+    }
+  };
+
+  // Catalog Quality & Price Recommendation States & Handlers
+  const [selectedQualityProduct, setSelectedQualityProduct] = useState(null);
+  const [applyingPriceId, setApplyingPriceId] = useState(null);
+
+  const handleApplyRecommendedPrice = async (productId, targetPrice) => {
+    setApplyingPriceId(productId);
+    const originalProduct = products.find((p) => p.id === productId);
+    const originalPrice = originalProduct?.price;
+
+    // Optimistic UI update
+    setProducts((prev) =>
+      prev.map((p) => (p.id === productId ? { ...p, price: targetPrice } : p))
+    );
+
+    try {
+      await supplierApiService.updateSupplierProductPrice(productId, targetPrice);
+      toast.success(`✨ Recommended Price applied: ₹${targetPrice}! Expected up to +25% orders boost.`);
+    } catch (err) {
+      console.error('Apply price error:', err);
+      toast.error('Failed to update price: ' + (err.message || 'Server error'));
+      // Revert optimistic update
+      if (originalPrice !== undefined) {
+        setProducts((prev) =>
+          prev.map((p) => (p.id === productId ? { ...p, price: originalPrice } : p))
+        );
+      }
+    } finally {
+      setApplyingPriceId(null);
     }
   };
 
@@ -693,6 +730,47 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
           </div>
         </div>
 
+        {/* Meesho Growth Advisor Banner: Catalog Quality Score & Price Opportunities */}
+        {(() => {
+          if (!products || products.length === 0) return null;
+          const scores = products.map((p) => computeCatalogQualityScore(p).score);
+          const avgScore = (scores.reduce((a, b) => a + b, 0) / (scores.length || 1)).toFixed(1);
+          const priceRecsCount = products.filter((p) => computePriceRecommendation(p).hasRecommendation).length;
+
+          return (
+            <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white rounded-3xl p-4 sm:p-5 shadow-sm border border-purple-800/40 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-purple-500/20 border border-purple-400/30 flex items-center justify-center text-lg shrink-0">
+                  💡
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-black text-sm text-white">Meesho Catalog Growth Engine</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-pink-500/20 text-pink-300 border border-pink-500/30">
+                      Avg Score: {avgScore} / 10
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    {priceRecsCount > 0 ? (
+                      <>
+                        <strong className="text-white font-bold">{priceRecsCount} products</strong> have AI price recommendations. Apply suggested prices to gain up to <strong className="text-emerald-400 font-bold">+25% orders boost</strong>!
+                      </>
+                    ) : (
+                      'Your catalog meets high competitiveness standards with optimized category pricing!'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 self-end md:self-auto text-xs">
+                <span className="text-[11px] text-purple-200 bg-white/10 px-3 py-1.5 rounded-xl border border-white/10 font-bold">
+                  ⭐ High Quality Catalog = Higher Search Rank
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Search & Filter Toolbar */}
         <div className="bg-white p-4 rounded-3xl border border-slate-100 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3">
           <div className="relative w-full md:w-80">
@@ -839,7 +917,8 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
                     </th>
                     <th className="py-4 px-4">Product Details</th>
                     <th className="py-4 px-4">Category</th>
-                    <th className="py-4 px-4">Price</th>
+                    <th className="py-4 px-4">Quality Score</th>
+                    <th className="py-4 px-4">Price &amp; Advice</th>
                     <th className="py-4 px-4">Current Stock</th>
                     <th className="py-4 px-4">Status</th>
                     <th className="py-4 px-5 text-right">Actions</th>
@@ -963,8 +1042,68 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 font-black text-slate-900 text-sm">
-                          ₹{Number(prod.price || 0).toLocaleString('en-IN')}
+                        {/* Quality Score Column */}
+                        <td className="py-3.5 px-4">
+                          {(() => {
+                            const quality = computeCatalogQualityScore(prod);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedQualityProduct(prod)}
+                                className={`inline-flex flex-col gap-1 p-2 rounded-xl border text-left transition hover:scale-105 active:scale-95 cursor-pointer shadow-2xs ${quality.badgeColor}`}
+                                title="Click to view detailed Catalog Quality Scorecard & Meesho tips"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-black text-xs">{quality.score} / 10</span>
+                                  <span className="text-[10px] font-bold">{quality.grade}</span>
+                                </div>
+                                <div className="w-20 h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full ${quality.barColor}`}
+                                    style={{ width: `${(quality.score / 10) * 100}%` }}
+                                  />
+                                </div>
+                              </button>
+                            );
+                          })()}
+                        </td>
+
+                        {/* Price & Recommendation Column */}
+                        <td className="py-3.5 px-4 font-medium">
+                          {(() => {
+                            const priceRec = computePriceRecommendation(prod);
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="font-black text-slate-900 text-sm">
+                                  ₹{Number(prod.price || 0).toLocaleString('en-IN')}
+                                </div>
+                                {priceRec.hasRecommendation ? (
+                                  <div className="flex flex-col gap-1 max-w-[135px]">
+                                    <div
+                                      className="text-[10px] font-bold text-purple-900 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded flex items-center justify-between"
+                                      title={priceRec.message}
+                                    >
+                                      <span>Rec: ₹{priceRec.recommendedPrice}</span>
+                                      <span className="text-emerald-700 font-extrabold">{priceRec.predictedBoost}</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={applyingPriceId === prod.id}
+                                      onClick={() => handleApplyRecommendedPrice(prod.id, priceRec.recommendedPrice)}
+                                      className="w-full text-center font-bold text-[9.5px] bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 active:scale-95 text-white rounded px-1.5 py-1 shadow-2xs transition cursor-pointer disabled:opacity-50"
+                                      title={priceRec.message}
+                                    >
+                                      {applyingPriceId === prod.id ? 'Applying...' : `Apply ₹${priceRec.recommendedPrice} 🚀`}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="inline-block text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60">
+                                    ✓ Optimal Price
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         <td className="py-3.5 px-4 font-medium text-slate-700">
@@ -1216,6 +1355,177 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
             loadInventory(true);
           }}
         />
+
+        {/* Meesho Catalog Quality & Price Optimization Scorecard Modal */}
+        {selectedQualityProduct && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+            <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+              {/* Modal Header */}
+              <div className="p-5 sm:p-6 bg-gradient-to-r from-slate-900 to-indigo-950 text-white flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/20 p-1 flex items-center justify-center shrink-0">
+                    <img
+                      src={selectedQualityProduct.images?.[0] || selectedQualityProduct.imageUrl || 'https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=200'}
+                      alt=""
+                      className="w-full h-full object-cover rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-pink-400">
+                      Meesho Quality Advisor
+                    </span>
+                    <h3 className="text-base font-black truncate max-w-md">
+                      {selectedQualityProduct.title}
+                    </h3>
+                    <p className="text-xs text-slate-300">
+                      SKU: {selectedQualityProduct.sku || 'N/A'} • Price: ₹{Number(selectedQualityProduct.price).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedQualityProduct(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-5 sm:p-6 overflow-y-auto space-y-6 text-xs">
+                {(() => {
+                  const quality = computeCatalogQualityScore(selectedQualityProduct);
+                  const priceRec = computePriceRecommendation(selectedQualityProduct);
+
+                  return (
+                    <>
+                      {/* Overall Score Highlight Card */}
+                      <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                        <div className="space-y-1">
+                          <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Overall Quality Score</p>
+                          <div className="flex items-center gap-2.5">
+                            <span className="text-3xl font-black text-slate-900">{quality.score} <span className="text-sm font-semibold text-slate-400">/ 10</span></span>
+                            <span className={`px-2.5 py-1 rounded-full text-xs font-black border ${quality.badgeColor}`}>
+                              {quality.grade}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Based on Meesho's 4 Core Conversion Pillars: Photos, Description, Variants &amp; Stock.
+                          </p>
+                        </div>
+
+                        <div className="w-full sm:w-48 space-y-1.5">
+                          <div className="flex justify-between text-[11px] font-bold text-slate-600">
+                            <span>Score Bar</span>
+                            <span>{Math.round((quality.score / 10) * 100)}%</span>
+                          </div>
+                          <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
+                            <div className={`h-full ${quality.barColor} transition-all`} style={{ width: `${(quality.score / 10) * 100}%` }} />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Price Recommendation Card */}
+                      {priceRec.hasRecommendation ? (
+                        <div className="p-4 rounded-2xl bg-gradient-to-r from-purple-50 to-pink-50 border border-purple-200 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="font-extrabold text-xs text-purple-900 flex items-center gap-1.5">
+                              <Sparkles className="w-4 h-4 text-purple-600" />
+                              <span>Meesho Price Recommendation</span>
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              {priceRec.predictedBoost}
+                            </span>
+                          </div>
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <p className="text-xs font-bold text-purple-950">
+                                {priceRec.message}
+                              </p>
+                              <p className="text-[11px] text-purple-700 mt-0.5">
+                                Current Price: <span className="line-through">₹{priceRec.currentPrice}</span> &rarr; Recommended: <strong className="text-purple-900 font-extrabold">₹{priceRec.recommendedPrice}</strong> (Save ₹{priceRec.diff})
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={applyingPriceId === selectedQualityProduct.id}
+                              onClick={async () => {
+                                await handleApplyRecommendedPrice(selectedQualityProduct.id, priceRec.recommendedPrice);
+                                setSelectedQualityProduct((prev) => prev ? { ...prev, price: priceRec.recommendedPrice } : null);
+                              }}
+                              className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-bold text-xs shadow-sm transition active:scale-95 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {applyingPriceId === selectedQualityProduct.id ? 'Applying...' : `Apply ₹${priceRec.recommendedPrice} 🚀`}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-emerald-900">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="font-bold text-xs">
+                            Competitive Price: This product is priced competitively in its category.
+                          </span>
+                        </div>
+                      )}
+
+                      {/* 4 Pillars Breakdown */}
+                      <div className="space-y-3">
+                        <h4 className="font-extrabold text-slate-900 text-xs uppercase tracking-wider">
+                          Quality Pillar Breakdown
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {quality.breakdown.map((item, idx) => (
+                            <div key={idx} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-slate-800 text-xs">{item.pillar}</span>
+                                <span className="font-black text-xs text-slate-900">{item.score} / {item.max}</span>
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                                <span>{item.detail}</span>
+                                <span className="font-semibold text-emerald-700">{item.status}</span>
+                              </div>
+                              <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div className="h-full bg-slate-800" style={{ width: `${(item.score / item.max) * 100}%` }} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Suggestions List */}
+                      <div className="space-y-2.5">
+                        <h4 className="font-extrabold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                          <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
+                          <span>Actionable Optimization Checklist (To Reach 10/10)</span>
+                        </h4>
+                        <div className="space-y-2">
+                          {quality.suggestions.map((sug, sIdx) => (
+                            <div key={sIdx} className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-amber-950 flex items-start gap-2.5 text-xs font-medium">
+                              <span className="font-bold text-amber-700 shrink-0">#{sIdx + 1}</span>
+                              <span>{sug}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSelectedQualityProduct(null)}
+                  className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs transition cursor-pointer"
+                >
+                  Close Scorecard
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
   );
 

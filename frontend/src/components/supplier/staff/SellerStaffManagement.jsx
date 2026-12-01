@@ -184,6 +184,7 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
   const [savingId, setSavingId] = useState(null);
   const [staffList, setStaffList] = useState([]);
   const [currentSupplierId, setCurrentSupplierId] = useState('');
+  const [loadError, setLoadError] = useState(null);
   const isOwner = activeRole === 'OWNER';
 
   // Filters & Search
@@ -245,11 +246,13 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
   // Load real suppliers and staff from backend database
   const loadStaffProfiles = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await supplierApiService.fetchSupplierStaffList();
       if (res && res.success && Array.isArray(res.staff)) {
         setStaffList(res.staff);
         setCurrentSupplierId(res.currentSupplierId || '');
+        setLoadError(null);
 
         // If current supplier is among staff, sync their permissions to storage
         const currentProfile = res.staff.find((s) => s.id === res.currentSupplierId);
@@ -258,10 +261,13 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
           setStoredSupplierSubRole(currentProfile.role || 'OWNER');
           setActiveRole(currentProfile.role || 'OWNER');
         }
+      } else {
+        setLoadError(res?.error || 'Failed to retrieve staff profiles');
       }
     } catch (err) {
       console.warn('Failed to load database staff list:', err.message);
-      toast.error('Failed to load real supplier profiles from database');
+      setLoadError(err.message || 'Unauthorized / Database Error');
+      toast.error('Failed to load real supplier profiles from database: ' + err.message);
     } finally {
       setLoading(false);
     }
@@ -711,22 +717,60 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
             </div>
           )}
 
+          {/* Database Load Error State */}
+          {!loading && loadError && (
+            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-8 text-center space-y-3">
+              <ShieldAlert className="w-10 h-10 text-rose-500 mx-auto" />
+              <h4 className="text-base font-bold text-rose-900">Unable to Load Team Profiles from Database</h4>
+              <p className="text-xs text-rose-700 max-w-md mx-auto">
+                {loadError}. Your authentication token may have expired or you are in read-only staff view.
+              </p>
+              <div className="flex items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={loadStaffProfiles}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-2 transition cursor-pointer shadow-xs"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry Database Sync</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectRole('OWNER')}
+                  className="px-4 py-2 rounded-xl bg-white border border-rose-300 text-rose-700 font-bold text-xs hover:bg-rose-50 transition cursor-pointer"
+                >
+                  Switch to Store Owner Mode
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Empty State */}
-          {!loading && filteredStaff.length === 0 && (
+          {!loading && !loadError && filteredStaff.length === 0 && (
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
               <Users className="w-10 h-10 text-slate-300 mx-auto" />
               <p className="text-base font-bold text-slate-700">No matching supplier profiles found</p>
               <p className="text-xs text-slate-500">
                 {searchQuery ? `No results for "${searchQuery}". Try a different search.` : 'No suppliers registered in database yet.'}
               </p>
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="text-xs font-bold text-pink-600 hover:underline"
-                >
-                  Clear Search Filter
-                </button>
-              )}
+              <div className="flex items-center justify-center gap-3 pt-2">
+                {searchQuery ? (
+                  <button
+                    onClick={() => setSearchQuery('')}
+                    className="text-xs font-bold text-pink-600 hover:underline cursor-pointer"
+                  >
+                    Clear Search Filter
+                  </button>
+                ) : (
+                  <button
+                    onClick={loadStaffProfiles}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Refresh from Database</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
