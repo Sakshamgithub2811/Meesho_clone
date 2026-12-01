@@ -54,7 +54,21 @@ import {
   changeOwnSupplierPassword,
 } from '../controllers/supplier/supplierRbac.controller.js';
 import { uploadProductMedia, uploadSpfProofMedia } from '../middlewares/upload.middleware.js';
-import { verifySupplier, requireSupplierPermission } from '../middlewares/supplierAuth.middleware.js';
+import {
+  verifySupplier,
+  requireSupplierPermission,
+  requireSupplierSuperAdmin,
+} from '../middlewares/supplierAuth.middleware.js';
+import {
+  getSuperAdminOverview,
+  getAllSupplierOwners,
+  createSupplierOwnerBySuperAdmin,
+  reviewSupplierOwnerApproval,
+  toggleSupplierOwnerStatus,
+  resetOwnerPasswordBySuperAdmin,
+  resetStaffPasswordBySuperAdmin,
+  toggleStaffStatusBySuperAdmin,
+} from '../controllers/supplier/supplierSuperAdmin.controller.js';
 
 const router = Router();
 
@@ -128,5 +142,15 @@ router.patch('/rbac/staff/:id/status', requireSupplierPermission('staff'), toggl
 router.put('/rbac/staff/:id', requireSupplierPermission('staff'), updateSupplierStaffProfile);
 router.patch('/rbac/staff/:id/reset-password', requireSupplierPermission('staff'), resetSupplierStaffPassword);
 router.patch('/rbac/change-password', changeOwnSupplierPassword);
+
+// Dedicated Supplier Super Admin Governance Routes (Strictly SUPPLIER_SUPER_ADMIN only)
+router.get('/super-admin/overview', requireSupplierSuperAdmin, getSuperAdminOverview);
+router.get('/super-admin/owners', requireSupplierSuperAdmin, getAllSupplierOwners);
+router.post('/super-admin/owners', requireSupplierSuperAdmin, createSupplierOwnerBySuperAdmin);
+router.patch('/super-admin/owners/:id/approval', requireSupplierSuperAdmin, reviewSupplierOwnerApproval);
+router.patch('/super-admin/owners/:id/status', requireSupplierSuperAdmin, toggleSupplierOwnerStatus);
+router.patch('/super-admin/owners/:id/reset-password', requireSupplierSuperAdmin, resetOwnerPasswordBySuperAdmin);
+router.patch('/super-admin/staff/:id/reset-password', requireSupplierSuperAdmin, resetStaffPasswordBySuperAdmin);
+router.patch('/super-admin/staff/:id/status', requireSupplierSuperAdmin, toggleStaffStatusBySuperAdmin);
 
 export default router;

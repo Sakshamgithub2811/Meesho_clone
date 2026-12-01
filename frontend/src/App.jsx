@@ -1091,6 +1091,7 @@ function AppRoutes() {
         <Route path="/supplier/analytics" element={<SellerWebDashboard1 initialTab="analytics" onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/supplier/profile" element={<SellerWebDashboard1 initialTab="profile" onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/supplier/staff" element={<SellerWebDashboard1 initialTab="staff" onNavigate={handleNav} onBack={handleBack} />} />
+        <Route path="/supplier/super-admin" element={<SellerWebDashboard1 initialTab="super-admin" onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/add-category" element={<Navigate to="/supplier/products/add" replace />} />
 
         {/* ── LEGACY SUPPLIER HYPHENATED ROUTE REDIRECTS (FOR ZERO BROKEN LINKS) ── */}

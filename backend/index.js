@@ -54,6 +54,7 @@ app.use(cors({
     'x-user-phone',
     'x-user-email',
     'x-requested-with',
+    'x-impersonate-supplier-id',
     'Accept',
     'Origin'
   ],

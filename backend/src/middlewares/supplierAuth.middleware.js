@@ -96,13 +96,13 @@ export const verifySupplier = async (req, res, next) => {
       } catch (_) {}
     }
 
-    // 4. Direct Firebase UID or prefixed token support
+    // 4. Direct Firebase UID, Profile ID, or prefixed token support
     if (!uid) {
-      if (token.startsWith('fb_token_') || token.startsWith('sup_') || token.startsWith('firebase_')) {
+      if (token.startsWith('fb_token_') || token.startsWith('sup_token_') || token.startsWith('firebase_')) {
         const parts = token.split('_');
         uid = parts.length > 2 ? parts.slice(2, -1).join('_') || parts[2] : token;
       } else if (token.length >= 10 && !token.includes(' ')) {
-        // Direct UID passed as Bearer token
+        // Direct UID / Profile ID (including sup_super_admin_master, sup_owner_..., staff_...) passed as Bearer token
         uid = token;
       }
     }
@@ -148,28 +148,123 @@ export const verifySupplier = async (req, res, next) => {
       });
     }
 
-    if (profile.isDeleted === true || profile.isActive === false) {
-      return res.status(403).json({
-        success: false,
-        error: 'Account Suspended: Your supplier staff account has been deactivated by the Store Owner. Please contact your administrator.',
-        isSuspended: true,
-      });
-    }
+    // Fetch approval_status & rejection_reason safely via SQL (works even before prisma generate restart)
+    const approvalRows = await prisma.$queryRawUnsafe(
+      `SELECT COALESCE(approval_status, 'APPROVED') AS "approvalStatus", rejection_reason AS "rejectionReason" FROM profiles WHERE id = $1 LIMIT 1`,
+      profile.id
+    );
+    profile.approvalStatus = approvalRows?.[0]?.approvalStatus || 'APPROVED';
+    profile.rejectionReason = approvalRows?.[0]?.rejectionReason || null;
 
-    if (profile.role !== 'SUPPLIER' && profile.role !== 'ADMIN') {
+    // Strict Supplier-Panel Isolation: Website Admin Panel ADMIN role is NOT permitted here
+    if (profile.role !== 'SUPPLIER') {
       return res.status(403).json({
         success: false,
         error: 'Access denied: Profile is not registered as a supplier',
       });
     }
 
+    const supplierSubRole = (profile.supplierRole || 'OWNER').toUpperCase();
+    const isSupplierSuperAdmin = supplierSubRole === 'SUPPLIER_SUPER_ADMIN';
+
+    // Approval Gate (skipped only for SUPPLIER_SUPER_ADMIN)
+    if (!isSupplierSuperAdmin) {
+      let effectiveOwner = profile;
+      if (profile.parentSupplierId) {
+        const parentRows = await prisma.$queryRawUnsafe(
+          `SELECT id, COALESCE(approval_status, 'APPROVED') AS "approvalStatus", rejection_reason AS "rejectionReason", is_active AS "isActive", is_deleted AS "isDeleted" FROM profiles WHERE id = $1 LIMIT 1`,
+          profile.parentSupplierId
+        );
+        effectiveOwner = parentRows?.[0] || null;
+        if (!effectiveOwner || effectiveOwner.isDeleted) {
+          return res.status(403).json({
+            success: false,
+            error: 'Store Owner account is no longer active.',
+          });
+        }
+      }
+
+      const ownerApproval = (effectiveOwner.approvalStatus || 'APPROVED').toUpperCase();
+      if (ownerApproval === 'PENDING') {
+        return res.status(403).json({
+          success: false,
+          approvalStatus: 'PENDING',
+          error: 'Account Pending Verification: Your store registration is awaiting Supplier Super Admin approval.',
+        });
+      }
+      if (ownerApproval === 'REJECTED') {
+        return res.status(403).json({
+          success: false,
+          approvalStatus: 'REJECTED',
+          rejectionReason: effectiveOwner.rejectionReason || null,
+          error: 'Registration Rejected: Please contact Supplier Onboarding Support.',
+        });
+      }
+      if (profile.parentSupplierId && effectiveOwner.isActive === false) {
+        return res.status(403).json({
+          success: false,
+          isSuspended: true,
+          error: 'Store Suspended: Your parent Store Owner account has been suspended.',
+        });
+      }
+    }
+
+    if (profile.isDeleted === true || profile.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        error: 'Account Suspended: Your account has been deactivated. Please contact your administrator.',
+        isSuspended: true,
+      });
+    }
+
+    // 100% Store-Scoped Switching for SUPPLIER_SUPER_ADMIN
+    let scopedSupplierId = profile.parentSupplierId || profile.id;
+    let impersonatedStore = null;
+    const requestedImpersonateId =
+      req.headers['x-impersonate-supplier-id'] ||
+      req.query?.supplierId ||
+      null;
+
+    if (isSupplierSuperAdmin && requestedImpersonateId && String(requestedImpersonateId).trim()) {
+      const targetId = String(requestedImpersonateId).trim();
+      const targetStore = await prisma.profile.findFirst({
+        where: {
+          id: targetId,
+          role: 'SUPPLIER',
+          parentSupplierId: null,
+          isDeleted: false,
+        },
+        select: {
+          id: true,
+          fullName: true,
+          storeName: true,
+          email: true,
+          supplierRole: true,
+          isActive: true,
+        },
+      });
+
+      if (!targetStore || (targetStore.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN') {
+        return res.status(404).json({
+          success: false,
+          error: 'Target supplier store not found for Super Admin context switch.',
+        });
+      }
+
+      scopedSupplierId = targetStore.id;
+      impersonatedStore = targetStore;
+    }
+
     req.user = profile;
     req.supplier = profile;
+    req.isSupplierSuperAdmin = isSupplierSuperAdmin;
+    req.impersonatedStoreId = impersonatedStore ? impersonatedStore.id : null;
+    req.impersonatedStore = impersonatedStore;
     req.staffProfile = profile.parentSupplierId ? profile : null;
     req.staffId = profile.parentSupplierId ? profile.id : null;
-    req.storeOwnerId = profile.parentSupplierId || profile.id;
-    // Multi-tenant Store Scoping: All catalog, order, and financial queries scope to the Store Owner
-    req.supplierId = profile.parentSupplierId || profile.id;
+    req.storeOwnerId = scopedSupplierId;
+    // Multi-tenant Store Scoping: All catalog, order, and financial queries scope to the Store Owner (or impersonated Store)
+    req.supplierId = scopedSupplierId;
     return next();
   } catch (error) {
     return res.status(401).json({
@@ -181,9 +276,35 @@ export const verifySupplier = async (req, res, next) => {
 };
 
 /**
+ * Strict Guard for Singleton SUPPLIER_SUPER_ADMIN Governance Endpoints
+ */
+export const requireSupplierSuperAdmin = (req, res, next) => {
+  const user = req.user || req.supplier;
+  if (!user) {
+    return res.status(401).json({
+      success: false,
+      error: 'Unauthorized: Authentication required',
+    });
+  }
+
+  const isSuperAdmin =
+    user.role === 'SUPPLIER' &&
+    (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN';
+
+  if (!isSuperAdmin) {
+    return res.status(403).json({
+      success: false,
+      error: 'Access Denied: Only the Supplier Super Admin can access this resource.',
+    });
+  }
+
+  return next();
+};
+
+/**
  * Strict Route-Level RBAC Permission Guard Middleware
  * Verifies that the authenticated supplier/staff has the required permission in PostgreSQL.
- * - OWNER & ADMIN: Full unrestricted access to all modules.
+ * - SUPPLIER_SUPER_ADMIN & OWNER: Full unrestricted access to all modules.
  * - Staff members: Must have the specific permission in their `permissions` JSONB array.
  * Zero mock fallbacks, 100% database backed.
  */
@@ -197,11 +318,14 @@ export const requireSupplierPermission = (requiredPermission) => {
       });
     }
 
-    // 1. Super Admin or Store Owner (Admin) has unrestricted access to all modules
-    const userRole = (user.role || '').toUpperCase();
+    // 1. Supplier Super Admin or Store Owner has unrestricted access to all 12 modules
     const supplierSubRole = (user.supplierRole || 'OWNER').toUpperCase();
 
-    if (userRole === 'ADMIN' || supplierSubRole === 'OWNER') {
+    if (
+      req.isSupplierSuperAdmin ||
+      supplierSubRole === 'SUPPLIER_SUPER_ADMIN' ||
+      supplierSubRole === 'OWNER'
+    ) {
       return next();
     }
 
