@@ -7,6 +7,56 @@ const API_BASE_URL = API_BASE;
 
 const TOKEN_KEY = 'meesho_supplier_token';
 const SUPPLIER_KEY = 'meesho_supplier_user';
+const IMPERSONATED_STORE_KEY = 'meesho_supplier_impersonated_store';
+
+/**
+ * Super Admin Store Context Helpers (100% Store-Scoped Impersonation)
+ */
+export function getImpersonatedStore() {
+  try {
+    const raw = localStorage.getItem(IMPERSONATED_STORE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setImpersonatedStore(storeObj) {
+  try {
+    if (!storeObj || !storeObj.id) return null;
+    const normalized = {
+      id: storeObj.id,
+      storeName: storeObj.storeName || storeObj.fullName || 'Supplier Store',
+      fullName: storeObj.fullName || '',
+      email: storeObj.email || '',
+      tier: storeObj.tier || 'Silver',
+    };
+    localStorage.setItem(IMPERSONATED_STORE_KEY, JSON.stringify(normalized));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('supplier-impersonation-changed', { detail: normalized }));
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+export function clearImpersonatedStore() {
+  try {
+    localStorage.removeItem(IMPERSONATED_STORE_KEY);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('supplier-impersonation-changed', { detail: null }));
+    }
+  } catch {}
+}
+
+function getActiveImpersonateId() {
+  const current = getCurrentSupplier();
+  if ((current?.supplierRole || '').toUpperCase() !== 'SUPPLIER_SUPER_ADMIN') {
+    return null;
+  }
+  return getImpersonatedStore()?.id || null;
+}
 
 /**
  * Session Token & User storage helpers
@@ -96,6 +146,7 @@ export function clearAuthSession() {
     localStorage.removeItem(SUPPLIER_KEY);
     localStorage.removeItem('supplierToken');
     localStorage.removeItem('supplier');
+    localStorage.removeItem(IMPERSONATED_STORE_KEY);
 
     // 1. Reactive CustomEvent broadcast for active tab
     if (typeof window !== 'undefined') {
@@ -134,6 +185,16 @@ async function request(endpoint, options = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  // Attach Super Admin store impersonation header when operating inside a specific Store Owner's context
+  const impersonateId = getActiveImpersonateId();
+  if (
+    impersonateId &&
+    !endpoint.startsWith('/supplier/super-admin') &&
+    !endpoint.startsWith('/supplier/auth')
+  ) {
+    headers['X-Impersonate-Supplier-Id'] = impersonateId;
+  }
+
   const url = `${API_BASE_URL}${endpoint}`;
 
   try {
@@ -145,7 +206,12 @@ async function request(endpoint, options = {}) {
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-      throw new Error(data.message || data.error || data.details || `API error (${response.status})`);
+      const err = new Error(data.message || data.error || data.details || `API error (${response.status})`);
+      err.status = response.status;
+      err.approvalStatus = data.approvalStatus || null;
+      err.rejectionReason = data.rejectionReason || null;
+      err.isSuspended = Boolean(data.isSuspended);
+      throw err;
     }
 
     return data;
@@ -192,7 +258,7 @@ export async function registerSupplier(supplierData) {
     }),
   });
 
-  if (data.user) {
+  if (data.user && !data.pendingApproval && data.approvalStatus !== 'PENDING') {
     saveAuthSession(firebaseUid, data.user, true);
   }
   return data;
@@ -475,23 +541,35 @@ export async function fetchSupplierAnalytics() {
 
 export function downloadOrderInvoice(orderId) {
   const token = getAuthToken();
-  const url = `${API_BASE_URL}/supplier/orders/${orderId}/invoice${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+  const impersonateId = getActiveImpersonateId();
+  const params = new URLSearchParams();
+  if (token) params.set('token', token);
+  if (impersonateId) params.set('supplierId', impersonateId);
+  const qs = params.toString();
+  const url = `${API_BASE_URL}/supplier/orders/${orderId}/invoice${qs ? `?${qs}` : ''}`;
   window.open(url, '_blank');
 }
 
 export function downloadShippingLabel(orderId) {
   const token = getAuthToken();
-  const url = `${API_BASE_URL}/supplier/orders/${orderId}/shipping-label${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+  const impersonateId = getActiveImpersonateId();
+  const params = new URLSearchParams();
+  if (token) params.set('token', token);
+  if (impersonateId) params.set('supplierId', impersonateId);
+  const qs = params.toString();
+  const url = `${API_BASE_URL}/supplier/orders/${orderId}/shipping-label${qs ? `?${qs}` : ''}`;
   window.open(url, '_blank');
 }
 
 export async function downloadBatchShippingLabels(orderIds) {
   const token = getAuthToken();
+  const impersonateId = getActiveImpersonateId();
   const res = await fetch(`${API_BASE_URL}/supplier/orders/batch-shipping-labels`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(impersonateId ? { 'X-Impersonate-Supplier-Id': impersonateId } : {}),
     },
     body: JSON.stringify({ orderIds }),
   });
@@ -534,6 +612,11 @@ export async function updateReturnStatus(id, status, extra = {}) {
 // Upload Unboxing Proof Photos & Videos for SPF Claims
 export async function uploadReturnProofMedia(files) {
   const token = getAuthToken();
+  const impersonateId = getActiveImpersonateId();
+  const authHeaders = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(impersonateId ? { 'X-Impersonate-Supplier-Id': impersonateId } : {}),
+  };
   const formData = new FormData();
   if (Array.isArray(files)) {
     files.forEach((f) => formData.append('proofs', f));
@@ -542,7 +625,7 @@ export async function uploadReturnProofMedia(files) {
   } else if (files instanceof FormData) {
     const res = await fetch(`${API_BASE_URL}/supplier/returns/upload-proof`, {
       method: 'POST',
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: authHeaders,
       body: files,
     });
     return res.json();
@@ -550,7 +633,7 @@ export async function uploadReturnProofMedia(files) {
 
   const res = await fetch(`${API_BASE_URL}/supplier/returns/upload-proof`, {
     method: 'POST',
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: authHeaders,
     body: formData,
   });
   return res.json();
@@ -684,11 +767,73 @@ export async function changeMySupplierPassword(currentPassword, newPassword) {
   });
 }
 
+/**
+ * ========================================================
+ * 13. SUPPLIER SUPER ADMIN CONSOLE APIS (Singleton Role)
+ * ========================================================
+ */
+
+export async function fetchSuperAdminOverview() {
+  return request('/supplier/super-admin/overview', { method: 'GET' });
+}
+
+export async function fetchSuperAdminOwners({ status = 'ALL', search = '' } = {}) {
+  const qs = new URLSearchParams();
+  if (status) qs.set('status', status);
+  if (search) qs.set('search', search);
+  return request(`/supplier/super-admin/owners?${qs.toString()}`, { method: 'GET' });
+}
+
+export async function createSuperAdminOwner(payload) {
+  return request('/supplier/super-admin/owners', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reviewSuperAdminOwner(id, decision, reason = '') {
+  return request(`/supplier/super-admin/owners/${id}/approval`, {
+    method: 'PATCH',
+    body: JSON.stringify({ decision, reason }),
+  });
+}
+
+export async function toggleSuperAdminOwnerStatus(id, isActive, cascadeTeam = false) {
+  return request(`/supplier/super-admin/owners/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isActive, cascadeTeam }),
+  });
+}
+
+export async function resetSuperAdminOwnerPassword(id, password = '') {
+  return request(`/supplier/super-admin/owners/${id}/reset-password`, {
+    method: 'PATCH',
+    body: JSON.stringify({ password: password || undefined }),
+  });
+}
+
+export async function resetSuperAdminStaffPassword(id, password = '') {
+  return request(`/supplier/super-admin/staff/${id}/reset-password`, {
+    method: 'PATCH',
+    body: JSON.stringify({ password: password || undefined }),
+  });
+}
+
+export async function toggleSuperAdminStaffStatus(id, isActive) {
+  return request(`/supplier/super-admin/staff/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isActive }),
+  });
+}
+
 export default {
   getAuthToken,
   getCurrentSupplier,
   saveAuthSession,
   clearAuthSession,
+  getImpersonatedStore,
+  setImpersonatedStore,
+  clearImpersonatedStore,
   loginSupplier,
   registerSupplier,
   logoutSupplier,
@@ -737,4 +882,12 @@ export default {
   fetchSupplierAuditTrail,
   resetSupplierStaffPassword,
   changeMySupplierPassword,
+  fetchSuperAdminOverview,
+  fetchSuperAdminOwners,
+  createSuperAdminOwner,
+  reviewSuperAdminOwner,
+  toggleSuperAdminOwnerStatus,
+  resetSuperAdminOwnerPassword,
+  resetSuperAdminStaffPassword,
+  toggleSuperAdminStaffStatus,
 };

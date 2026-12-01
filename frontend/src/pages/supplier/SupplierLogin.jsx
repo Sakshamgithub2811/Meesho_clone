@@ -48,6 +48,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
     setActiveTab(tab);
     setErrorMessage('');
     setSuccessMessage('');
+    setApprovalBanner(null);
     try {
       window.history.replaceState(null, '', tab === 'register' ? '/supplier/auth/register' : '/supplier/auth/login');
     } catch {
@@ -78,6 +79,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
 
     setIsLoading(true);
     setErrorMessage('');
+    setApprovalBanner(null);
     try {
       let res = null;
       let sessionToken = null;
@@ -94,8 +96,17 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
         }
       } catch (dbErr) {
         const msg = dbErr.message || '';
-        // If wrong password or suspended account in database, stop and notify user immediately
-        if (msg.includes('Invalid') || msg.includes('Suspended') || msg.includes('Access Denied')) {
+        // If wrong password, pending approval, rejected, or suspended account in database, stop and notify user immediately
+        if (
+          dbErr.approvalStatus === 'PENDING' ||
+          dbErr.approvalStatus === 'REJECTED' ||
+          dbErr.isSuspended ||
+          msg.includes('Invalid') ||
+          msg.includes('Suspended') ||
+          msg.includes('Pending') ||
+          msg.includes('Rejected') ||
+          msg.includes('Access Denied')
+        ) {
           throw dbErr;
         }
       }
@@ -141,12 +152,31 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
       }
 
       setSuccessMessage(`Welcome back, ${res.user?.fullName || res.user?.storeName || 'Supplier'}! Redirecting...`);
+      const targetPath =
+        (res.user?.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+          ? '/supplier/super-admin'
+          : '/supplier/dashboard';
       setTimeout(() => {
-        handleNav('/supplier/dashboard');
+        handleNav(targetPath);
       }, 700);
     } catch (err) {
       console.error('Supplier login error:', err);
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
+      if (err.approvalStatus === 'PENDING') {
+        setApprovalBanner({
+          status: 'PENDING',
+          title: '⏳ Store Approval Pending',
+          message:
+            err.message ||
+            'Your supplier registration is awaiting Supplier Super Admin approval before you can access the dashboard.',
+        });
+      } else if (err.approvalStatus === 'REJECTED') {
+        setApprovalBanner({
+          status: 'REJECTED',
+          title: '❌ Registration Rejected',
+          message: err.message || 'Your supplier registration was rejected.',
+          reason: err.rejectionReason || '',
+        });
+      } else if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
         setErrorMessage('Invalid Email or Password. Please verify your credentials or register your account.');
       } else if (err.code === 'auth/too-many-requests') {
         setErrorMessage('Too many failed attempts. Please try again after a few minutes.');
@@ -180,6 +210,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+  const [approvalBanner, setApprovalBanner] = useState(null);
 
   const handleRegChange = (e) => {
     const { name, value } = e.target;
@@ -218,6 +249,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
 
     setIsLoading(true);
     setErrorMessage('');
+    setApprovalBanner(null);
     try {
       const cleanEmail = regData.email.trim().toLowerCase();
 
@@ -233,9 +265,22 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
         fullName: regData.fullName.trim(),
         storeName: `${regData.fullName.trim()}'s Store`,
         phone: cleanPhone,
+        password: regData.password,
       });
 
-      // 3. Save Session & Sync Redux Store
+      if (res.pendingApproval || res.approvalStatus === 'PENDING') {
+        setApprovalBanner({
+          status: 'PENDING',
+          title: '⏳ Registration Submitted — Awaiting Approval',
+          message:
+            res.message ||
+            'Your Supplier Store Owner account has been created and is awaiting Supplier Super Admin approval. Once approved, you can log in with your email and password.',
+        });
+        setSuccessMessage('Registration submitted! Pending Supplier Super Admin approval.');
+        return;
+      }
+
+      // 3. Save Session & Sync Redux Store (Pre-authorized staff linking)
       supplierApiService.saveAuthSession(idToken || firebaseUser.uid, res.user);
       dispatch(loginSuccess(res.user));
 
@@ -345,6 +390,24 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
           </div>
 
           {/* Feedback Alerts */}
+          {approvalBanner && (
+            <div
+              className={`p-4 rounded-xl border text-xs space-y-1.5 animate-in fade-in ${
+                approvalBanner.status === 'REJECTED'
+                  ? 'bg-rose-50 border-rose-300 text-rose-800'
+                  : 'bg-amber-50 border-amber-300 text-amber-900'
+              }`}
+            >
+              <p className="font-black text-sm">{approvalBanner.title}</p>
+              <p className="leading-relaxed">{approvalBanner.message}</p>
+              {approvalBanner.reason && (
+                <p className="font-bold bg-white/80 rounded-lg px-2.5 py-1.5 border border-rose-200">
+                  Reason: {approvalBanner.reason}
+                </p>
+              )}
+            </div>
+          )}
+
           {errorMessage && (
             <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-start gap-2.5 animate-in fade-in">
               <svg className="w-4 h-4 shrink-0 mt-0.5 text-red-500" fill="currentColor" viewBox="0 0 20 20">

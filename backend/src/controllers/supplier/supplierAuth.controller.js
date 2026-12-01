@@ -32,11 +32,15 @@ const formatSupplierResponse = (user) => {
     experienceYears: user.experienceYears || '1+',
     role: user.role || 'SUPPLIER',
     supplierRole: user.supplierRole || 'OWNER',
+    approvalStatus: user.approvalStatus || 'APPROVED',
+    rejectionReason: user.rejectionReason || null,
     parentSupplierId: user.parentSupplierId || null,
     permissions: Array.isArray(user.permissions)
       ? user.permissions
       : typeof user.permissions === 'string'
       ? JSON.parse(user.permissions || '[]')
+      : (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+      ? ['ALL', 'overview', 'inventory', 'orders', 'finance', 'dropship', 'returns', 'reviews', 'add-product', 'kyc', 'analytics', 'profile', 'staff', 'super-admin']
       : ['overview', 'inventory', 'orders', 'finance', 'dropship', 'returns', 'reviews', 'add-product', 'kyc', 'analytics', 'profile', 'staff'],
     station: user.station || 'Main Office & Hub',
     bankDetails: bank,
@@ -46,11 +50,14 @@ const formatSupplierResponse = (user) => {
 
 /**
  * 1. Get Current Logged-In Supplier Profile
- * GET /api/supplier/auth/me or GET /api/supplier/profile
+ * GET /api/supplier/auth/me (own identity) or GET /api/supplier/profile (active/impersonated store)
  */
 export const getSupplierProfile = async (req, res, next) => {
   try {
-    const profileId = req.user?.id || req.supplierId || req.user?.uid;
+    const isAuthMe = (req.originalUrl || '').includes('/auth/me');
+    const profileId = isAuthMe
+      ? (req.user?.id || req.supplierId || req.user?.uid)
+      : (req.supplierId || req.user?.id || req.user?.uid);
 
     if (!profileId) {
       return res.status(401).json({
@@ -69,6 +76,13 @@ export const getSupplierProfile = async (req, res, next) => {
         error: 'Supplier profile not found in database',
       });
     }
+
+    const approvalRows = await prisma.$queryRawUnsafe(
+      `SELECT COALESCE(approval_status, 'APPROVED') AS "approvalStatus", rejection_reason AS "rejectionReason" FROM profiles WHERE id = $1 LIMIT 1`,
+      supplier.id
+    );
+    supplier.approvalStatus = approvalRows?.[0]?.approvalStatus || 'APPROVED';
+    supplier.rejectionReason = approvalRows?.[0]?.rejectionReason || null;
 
     return res.status(200).json({
       success: true,

@@ -2,134 +2,7 @@ import prisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import { auth as firebaseAuth } from '../../config/firebaseAdmin.js';
 import { getStoreAuditLogs, logStoreStaffAction } from '../../utils/storeAudit.util.js';
-
-const ALL_SUPPLIER_PERMISSIONS = [
-  {
-    id: 'overview',
-    label: 'Dashboard Overview',
-    category: 'Dashboard & Metrics',
-    desc: 'Live incoming orders chime, key performance indicators & daily gross revenue',
-    icon: 'LayoutDashboard'
-  },
-  {
-    id: 'inventory',
-    label: 'Products & Inventory',
-    category: 'Catalog & Inventory',
-    desc: 'Manage products, variant matrix (Size × Color × Stock), and bulk actions',
-    icon: 'Package'
-  },
-  {
-    id: 'add-product',
-    label: 'Add New Products',
-    category: 'Catalog & Inventory',
-    desc: 'Single product creation with dynamic specs & bulk CSV/Excel catalog ingestion',
-    icon: 'PlusCircle'
-  },
-  {
-    id: 'orders',
-    label: 'Orders & Dispatch',
-    category: 'Orders & Fulfillment',
-    desc: 'Incoming order pipeline, 4x6 thermal shipping labels & courier pickup manifest',
-    icon: 'ShoppingCart'
-  },
-  {
-    id: 'finance',
-    label: 'Settlements & Payouts',
-    category: 'Finance & Bank',
-    desc: '0% commission ledger, TDS deduction, Escrow balance & 7-day payout withdrawals',
-    icon: 'Banknote'
-  },
-  {
-    id: 'dropship',
-    label: 'Dropship Fulfillment',
-    category: 'Orders & Fulfillment',
-    desc: 'B2B orders, wholesale catalog sync & marketplace dropship dispatch',
-    icon: 'Truck'
-  },
-  {
-    id: 'returns',
-    label: 'Returns & RTO Hub',
-    category: 'Orders & Fulfillment',
-    desc: 'Doorstep parcel inspection, ₹0 penalty checks & Wrong Return SPF safety claims',
-    icon: 'RotateCcw'
-  },
-  {
-    id: 'reviews',
-    label: 'Ratings & Reviews',
-    category: 'Customer Experience',
-    desc: 'Customer ratings, verified reviews & unboxing photo feedback monitor',
-    icon: 'Star'
-  },
-  {
-    id: 'kyc',
-    label: 'Supplier KYC Hub',
-    category: 'Business Compliance',
-    desc: 'GSTIN, PAN verification, Bank account penny-drop & Warehouse address docs',
-    icon: 'ShieldCheck'
-  },
-  {
-    id: 'analytics',
-    label: 'Sales Analytics',
-    category: 'Dashboard & Metrics',
-    desc: 'Comprehensive sales analytics, revenue trends & top-performing SKUs',
-    icon: 'LineChart'
-  },
-  {
-    id: 'profile',
-    label: 'Store Profile & Bank',
-    category: 'Store Settings',
-    desc: 'Edit legal business name, registered GSTIN, and beneficiary bank account',
-    icon: 'Store'
-  },
-  {
-    id: 'staff',
-    label: 'Team & RBAC Permissions',
-    category: 'Store Settings',
-    desc: 'Manage store staff accounts, customize roles & grant/revoke granular permissions',
-    icon: 'Users'
-  }
-];
-
-const ROLE_PRESETS = {
-  OWNER: {
-    id: 'OWNER',
-    label: 'Store Owner (Admin)',
-    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-    description: 'Complete Access: Bank KYC, Financial Payouts, Staff Management, Orders & Catalog.',
-    permissions: [
-      'overview', 'inventory', 'add-product', 'orders', 'finance',
-      'dropship', 'returns', 'reviews', 'kyc', 'analytics', 'profile', 'staff'
-    ]
-  },
-  DISPATCH_STAFF: {
-    id: 'DISPATCH_STAFF',
-    label: 'Warehouse & Dispatch Staff',
-    badgeClass: 'bg-blue-100 text-blue-800 border-blue-300',
-    description: 'Orders & Dispatch access: Packing slips, labels & courier manifest. Financial payouts & bank details hidden.',
-    permissions: ['orders', 'dropship', 'returns', 'staff']
-  },
-  CATALOG_EXECUTIVE: {
-    id: 'CATALOG_EXECUTIVE',
-    label: 'Catalog & Inventory Executive',
-    badgeClass: 'bg-purple-100 text-purple-800 border-purple-300',
-    description: 'Products & Inventory access: Add new products, update stock & variant matrix. Orders & payouts hidden.',
-    permissions: ['inventory', 'add-product', 'reviews', 'staff']
-  },
-  FINANCE_ACCOUNTS: {
-    id: 'FINANCE_ACCOUNTS',
-    label: 'Finance & Accounts Specialist',
-    badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
-    description: 'Finance access: Settlements ledger, payout history, bank accounts & sales analytics. Catalog editing hidden.',
-    permissions: ['overview', 'finance', 'analytics', 'staff']
-  },
-  CUSTOM: {
-    id: 'CUSTOM',
-    label: 'Custom Role',
-    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
-    description: 'Custom Granular Access: Configured specifically by the Store Owner/Admin.',
-    permissions: []
-  }
-};
+import { ALL_SUPPLIER_PERMISSIONS, ROLE_PRESETS } from '../../config/supplierRbacConfig.js';
 
 /**
  * GET /api/supplier/rbac/staff
@@ -139,14 +12,16 @@ export const getSupplierStaffList = async (req, res) => {
   try {
     const user = req.user || req.supplier || {};
     const currentSupplierId = user.id || req.supplierId;
-    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
-    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
+    const storeOwnerId = req.impersonatedStoreId || user.parentSupplierId || req.supplierId || currentSupplierId;
 
-    let whereClause = `WHERE role = 'SUPPLIER' AND is_deleted = false`;
-    const queryParams = [currentSupplierId || ''];
+    let whereClause = `WHERE role = 'SUPPLIER' AND is_deleted = false AND COALESCE(supplier_role, 'OWNER') != 'SUPPLIER_SUPER_ADMIN'`;
+    const queryParams = [storeOwnerId || currentSupplierId || ''];
 
-    // Multi-Tenant Store Scoping: Store owners and staff see only their own store team
-    if (!isSuperAdmin && storeOwnerId) {
+    // Multi-Tenant Store Scoping: Store owners/staff (or Super Admin impersonating a store) see that store's team
+    if ((!isSupplierSuperAdmin || req.impersonatedStoreId) && storeOwnerId) {
       whereClause += ` AND (id = $2 OR parent_supplier_id = $2)`;
       queryParams.push(storeOwnerId);
     }
@@ -229,7 +104,7 @@ export const getSupplierStaffList = async (req, res) => {
  */
 export const getMySupplierPermissions = async (req, res) => {
   try {
-    const supplierId = req.supplier?.id || req.user?.id || req.supplierId;
+    const supplierId = req.user?.id || req.supplier?.id || req.supplierId;
     if (!supplierId) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
@@ -254,11 +129,14 @@ export const getMySupplierPermissions = async (req, res) => {
     }
 
     const s = rows[0];
+    const isSupplierSuperAdmin = (s.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN';
     let perms = s.permissions;
     if (typeof perms === 'string') {
       try { perms = JSON.parse(perms); } catch (_) { perms = []; }
     }
-    if (!Array.isArray(perms) || perms.length === 0) {
+    if (isSupplierSuperAdmin) {
+      perms = ['ALL', ...ALL_SUPPLIER_PERMISSIONS.map((p) => p.id), 'super-admin'];
+    } else if (!Array.isArray(perms) || perms.length === 0) {
       perms = ROLE_PRESETS[s.supplierRole]?.permissions || ROLE_PRESETS.OWNER.permissions;
     }
 
@@ -270,7 +148,8 @@ export const getMySupplierPermissions = async (req, res) => {
       supplierRole: s.supplierRole,
       station: s.station,
       permissions: perms,
-      isOwner: s.supplierRole === 'OWNER'
+      isOwner: s.supplierRole === 'OWNER',
+      isSupplierSuperAdmin,
     });
   } catch (err) {
     console.error('getMySupplierPermissions error:', err);
@@ -313,22 +192,31 @@ export const updateSupplierStaffPermissions = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Supplier ID is required' });
     }
 
+    if (String(supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: 'SUPPLIER_SUPER_ADMIN is a protected singleton role and cannot be assigned.',
+      });
+    }
+
     const user = req.user || req.supplier || {};
     const currentSupplierId = user.id || req.supplierId;
-    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
     const callerSubRole = (user.supplierRole || 'OWNER').toUpperCase();
-    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+    const storeOwnerId = req.impersonatedStoreId || user.parentSupplierId || req.supplierId || currentSupplierId;
 
-    // Only Store Owner or Super Admin can modify permissions
-    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+    // Only Store Owner or Supplier Super Admin can modify permissions
+    if (!isSupplierSuperAdmin && callerSubRole !== 'OWNER') {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Only the Store Owner can modify staff permissions.'
       });
     }
 
-    // Multi-tenant check: Target profile must belong to this store
-    if (!isSuperAdmin && storeOwnerId) {
+    // Multi-tenant check: Target profile must belong to this store (unless Super Admin without impersonation)
+    if ((!isSupplierSuperAdmin || req.impersonatedStoreId) && storeOwnerId) {
       const targetCheck = await prisma.$queryRawUnsafe(`
         SELECT id FROM profiles
         WHERE id = $1 AND (id = $2 OR parent_supplier_id = $2)
@@ -432,12 +320,14 @@ export const createSupplierStaff = async (req, res) => {
   try {
     const currentSupplier = req.supplier || req.user || {};
     const currentSupplierId = currentSupplier.id || req.supplierId;
-    const isSuperAdmin = (currentSupplier.role || '').toUpperCase() === 'ADMIN';
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (currentSupplier.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
     const callerSubRole = (currentSupplier.supplierRole || 'OWNER').toUpperCase();
-    const storeOwnerId = currentSupplier.parentSupplierId || currentSupplierId;
+    const storeOwnerId = req.impersonatedStoreId || currentSupplier.parentSupplierId || req.supplierId || currentSupplierId;
 
-    // Only Store Owner or Super Admin can create staff accounts
-    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+    // Only Store Owner or Supplier Super Admin can create staff accounts
+    if (!isSupplierSuperAdmin && callerSubRole !== 'OWNER') {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Only the Store Owner can add or invite store team members.'
@@ -445,6 +335,13 @@ export const createSupplierStaff = async (req, res) => {
     }
 
     const { name, email, phone, role, station, permissions, password } = req.body;
+
+    if (String(role || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: 'SUPPLIER_SUPER_ADMIN is a protected singleton role and cannot be created as staff.',
+      });
+    }
 
     if (!name || (!email && !phone)) {
       return res.status(400).json({
@@ -559,7 +456,7 @@ export const createSupplierStaff = async (req, res) => {
         staff: {
           id: existing.id,
           name: existing.fullName || name.trim(),
-          storeName: currentSupplier.storeName || 'My Supplier Store',
+          storeName: req.impersonatedStore?.storeName || currentSupplier.storeName || 'My Supplier Store',
           email: existing.email || cleanEmail,
           phone: existing.phone || cleanPhone,
           role: assignedRole,
@@ -574,6 +471,7 @@ export const createSupplierStaff = async (req, res) => {
 
     // Otherwise create brand new staff profile in PostgreSQL
     const newId = `staff_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const targetStoreName = req.impersonatedStore?.storeName || currentSupplier.storeName || 'My Supplier Store';
 
     await prisma.$executeRawUnsafe(`
       INSERT INTO profiles (
@@ -588,16 +486,17 @@ export const createSupplierStaff = async (req, res) => {
         permissions,
         station,
         parent_supplier_id,
+        approval_status,
         is_active,
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, 'SUPPLIER', $7, $8::jsonb, $9, $10, true, NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, 'SUPPLIER', $7, $8::jsonb, $9, $10, 'APPROVED', true, NOW(), NOW()
       )
     `,
       newId,
       name.trim(),
-      currentSupplier.storeName || 'My Supplier Store',
+      targetStoreName,
       cleanEmail,
       cleanPhone,
       passwordHash,
@@ -614,7 +513,7 @@ export const createSupplierStaff = async (req, res) => {
       staff: {
         id: newId,
         name: name.trim(),
-        storeName: currentSupplier.storeName || 'My Supplier Store',
+        storeName: targetStoreName,
         email: cleanEmail,
         phone: cleanPhone,
         role: assignedRole,
@@ -645,12 +544,14 @@ export const deleteSupplierStaff = async (req, res) => {
 
     const user = req.user || req.supplier || {};
     const currentSupplierId = user.id || req.supplierId;
-    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
     const callerSubRole = (user.supplierRole || 'OWNER').toUpperCase();
-    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+    const storeOwnerId = req.impersonatedStoreId || user.parentSupplierId || req.supplierId || currentSupplierId;
 
-    // Only Store Owner or Super Admin can delete staff
-    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+    // Only Store Owner or Supplier Super Admin can delete staff
+    if (!isSupplierSuperAdmin && callerSubRole !== 'OWNER') {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Only the Store Owner can remove staff members.'
@@ -665,7 +566,7 @@ export const deleteSupplierStaff = async (req, res) => {
     }
 
     // Multi-tenant check: Target profile must belong to this store
-    if (!isSuperAdmin && storeOwnerId) {
+    if ((!isSupplierSuperAdmin || req.impersonatedStoreId) && storeOwnerId) {
       const targetCheck = await prisma.$queryRawUnsafe(`
         SELECT id FROM profiles
         WHERE id = $1 AND parent_supplier_id = $2
@@ -715,12 +616,14 @@ export const toggleSupplierStaffStatus = async (req, res) => {
 
     const user = req.user || req.supplier || {};
     const currentSupplierId = user.id || req.supplierId;
-    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
     const callerSubRole = (user.supplierRole || 'OWNER').toUpperCase();
-    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+    const storeOwnerId = req.impersonatedStoreId || user.parentSupplierId || req.supplierId || currentSupplierId;
 
-    // Only Store Owner or Super Admin can toggle staff status
-    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+    // Only Store Owner or Supplier Super Admin can toggle staff status
+    if (!isSupplierSuperAdmin && callerSubRole !== 'OWNER') {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Only the Store Owner can suspend or activate staff members.'
@@ -736,7 +639,7 @@ export const toggleSupplierStaffStatus = async (req, res) => {
     }
 
     // Multi-tenant check: Target profile must belong to this store
-    if (!isSuperAdmin && storeOwnerId) {
+    if ((!isSupplierSuperAdmin || req.impersonatedStoreId) && storeOwnerId) {
       const targetCheck = await prisma.$queryRawUnsafe(`
         SELECT id, full_name AS "fullName" FROM profiles
         WHERE id = $1 AND parent_supplier_id = $2
@@ -784,12 +687,14 @@ export const updateSupplierStaffProfile = async (req, res) => {
 
     const user = req.user || req.supplier || {};
     const currentSupplierId = user.id || req.supplierId;
-    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
     const callerSubRole = (user.supplierRole || 'OWNER').toUpperCase();
-    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+    const storeOwnerId = req.impersonatedStoreId || user.parentSupplierId || req.supplierId || currentSupplierId;
 
-    // Only Store Owner or Super Admin can edit staff
-    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+    // Only Store Owner or Supplier Super Admin can edit staff
+    if (!isSupplierSuperAdmin && callerSubRole !== 'OWNER') {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Only the Store Owner can edit staff member details.'
@@ -797,7 +702,7 @@ export const updateSupplierStaffProfile = async (req, res) => {
     }
 
     // Multi-tenant check: Target profile must belong to this store
-    if (!isSuperAdmin && storeOwnerId) {
+    if ((!isSupplierSuperAdmin || req.impersonatedStoreId) && storeOwnerId) {
       const targetCheck = await prisma.$queryRawUnsafe(`
         SELECT id FROM profiles
         WHERE id = $1 AND (id = $2 OR parent_supplier_id = $2)
@@ -876,11 +781,13 @@ export const resetSupplierStaffPassword = async (req, res) => {
 
     const user = req.user || req.supplier || {};
     const currentSupplierId = user.id || req.supplierId;
-    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
+    const isSupplierSuperAdmin = Boolean(
+      req.isSupplierSuperAdmin || (user.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN'
+    );
     const callerSubRole = (user.supplierRole || 'OWNER').toUpperCase();
-    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+    const storeOwnerId = req.impersonatedStoreId || user.parentSupplierId || req.supplierId || currentSupplierId;
 
-    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+    if (!isSupplierSuperAdmin && callerSubRole !== 'OWNER') {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Only the Store Owner can reset staff passwords.'
@@ -899,7 +806,7 @@ export const resetSupplierStaffPassword = async (req, res) => {
     }
 
     const target = targetRows[0];
-    if (!isSuperAdmin && storeOwnerId && target.id !== storeOwnerId && target.parentSupplierId !== storeOwnerId) {
+    if ((!isSupplierSuperAdmin || req.impersonatedStoreId) && storeOwnerId && target.id !== storeOwnerId && target.parentSupplierId !== storeOwnerId) {
       return res.status(403).json({
         success: false,
         error: 'Access Denied: Staff member does not belong to your store.'

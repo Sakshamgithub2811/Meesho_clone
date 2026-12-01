@@ -1,0 +1,126 @@
+export const ALL_SUPPLIER_PERMISSIONS = [
+  {
+    id: 'overview',
+    label: 'Dashboard Overview',
+    category: 'Dashboard & Metrics',
+    desc: 'Live incoming orders chime, key performance indicators & daily gross revenue',
+    icon: 'LayoutDashboard',
+  },
+  {
+    id: 'inventory',
+    label: 'Products & Inventory',
+    category: 'Catalog & Inventory',
+    desc: 'Manage products, variant matrix (Size × Color × Stock), and bulk actions',
+    icon: 'Package',
+  },
+  {
+    id: 'add-product',
+    label: 'Add New Products',
+    category: 'Catalog & Inventory',
+    desc: 'Single product creation with dynamic specs & bulk CSV/Excel catalog ingestion',
+    icon: 'PlusCircle',
+  },
+  {
+    id: 'orders',
+    label: 'Orders & Dispatch',
+    category: 'Orders & Fulfillment',
+    desc: 'Incoming order pipeline, 4x6 thermal shipping labels & courier pickup manifest',
+    icon: 'ShoppingCart',
+  },
+  {
+    id: 'finance',
+    label: 'Settlements & Payouts',
+    category: 'Finance & Bank',
+    desc: '0% commission ledger, TDS deduction, Escrow balance & 7-day payout withdrawals',
+    icon: 'Banknote',
+  },
+  {
+    id: 'dropship',
+    label: 'Dropship Fulfillment',
+    category: 'Orders & Fulfillment',
+    desc: 'B2B orders, wholesale catalog sync & marketplace dropship dispatch',
+    icon: 'Truck',
+  },
+  {
+    id: 'returns',
+    label: 'Returns & RTO Hub',
+    category: 'Orders & Fulfillment',
+    desc: 'Doorstep parcel inspection, ₹0 penalty checks & Wrong Return SPF safety claims',
+    icon: 'RotateCcw',
+  },
+  {
+    id: 'reviews',
+    label: 'Ratings & Reviews',
+    category: 'Customer Experience',
+    desc: 'Customer ratings, verified reviews & unboxing photo feedback monitor',
+    icon: 'Star',
+  },
+  {
+    id: 'kyc',
+    label: 'Supplier KYC Hub',
+    category: 'Business Compliance',
+    desc: 'GSTIN, PAN verification, Bank account penny-drop & Warehouse address docs',
+    icon: 'ShieldCheck',
+  },
+  {
+    id: 'analytics',
+    label: 'Sales Analytics',
+    category: 'Dashboard & Metrics',
+    desc: 'Comprehensive sales analytics, revenue trends & top-performing SKUs',
+    icon: 'LineChart',
+  },
+  {
+    id: 'profile',
+    label: 'Store Profile & Bank',
+    category: 'Store Settings',
+    desc: 'Edit legal business name, registered GSTIN, and beneficiary bank account',
+    icon: 'Store',
+  },
+  {
+    id: 'staff',
+    label: 'Team & RBAC Permissions',
+    category: 'Store Settings',
+    desc: 'Manage store staff accounts, customize roles & grant/revoke granular permissions',
+    icon: 'Users',
+  },
+];
+
+export const OWNER_DEFAULT_PERMISSIONS = ALL_SUPPLIER_PERMISSIONS.map((p) => p.id);
+
+export const ROLE_PRESETS = {
+  OWNER: {
+    id: 'OWNER',
+    label: 'Store Owner (Admin)',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    description: 'Complete Access: Bank KYC, Financial Payouts, Staff Management, Orders & Catalog.',
+    permissions: [...OWNER_DEFAULT_PERMISSIONS],
+  },
+  DISPATCH_STAFF: {
+    id: 'DISPATCH_STAFF',
+    label: 'Warehouse & Dispatch Staff',
+    badgeClass: 'bg-blue-100 text-blue-800 border-blue-300',
+    description: 'Orders & Dispatch access: Packing slips, labels & courier manifest. Financial payouts & bank details hidden.',
+    permissions: ['orders', 'dropship', 'returns', 'staff'],
+  },
+  CATALOG_EXECUTIVE: {
+    id: 'CATALOG_EXECUTIVE',
+    label: 'Catalog & Inventory Executive',
+    badgeClass: 'bg-purple-100 text-purple-800 border-purple-300',
+    description: 'Products & Inventory access: Add new products, update stock & variant matrix. Orders & payouts hidden.',
+    permissions: ['inventory', 'add-product', 'reviews', 'staff'],
+  },
+  FINANCE_ACCOUNTS: {
+    id: 'FINANCE_ACCOUNTS',
+    label: 'Finance & Accounts Specialist',
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
+    description: 'Finance access: Settlements ledger, payout history, bank accounts & sales analytics. Catalog editing hidden.',
+    permissions: ['overview', 'finance', 'analytics', 'staff'],
+  },
+  CUSTOM: {
+    id: 'CUSTOM',
+    label: 'Custom Role',
+    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+    description: 'Custom Granular Access: Configured specifically by the Store Owner/Admin.',
+    permissions: [],
+  },
+};

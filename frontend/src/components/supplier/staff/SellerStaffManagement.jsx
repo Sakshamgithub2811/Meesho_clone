@@ -33,7 +33,9 @@ import {
   Layers,
   X,
   Store,
-  Clock
+  Clock,
+  History,
+  Activity
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
