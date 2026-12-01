@@ -1,9 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import prisma from '../../config/prisma.js';
-import supabase from '../../config/supabaseClient.js';
 import slugify from 'slugify';
-import { dispatchDeliveryOtpEmail } from '../order.controller.js';
 import {
   sendOrderDispatchedEmail,
   sendOrderOutForDeliveryEmail
@@ -3067,7 +3065,6 @@ export const getSpfClaims = async (req, res, next) => {
 /**
  * 15. Request Supplier Payout / Escrow Withdrawal
  * POST /api/supplier/finance-settlements/withdraw
- * POST /api/supplier/request-payout
  */
 export const requestSupplierPayout = async (req, res, next) => {
   try {

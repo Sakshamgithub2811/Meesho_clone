@@ -164,27 +164,6 @@ async function request(endpoint, options = {}) {
  * ========================================================
  */
 
-// Mobile Send OTP
-export async function sendOtp(phone) {
-  return request('/supplier/auth/send-otp', {
-    method: 'POST',
-    body: JSON.stringify({ phone }),
-  });
-}
-
-// Mobile Verify OTP
-export async function verifyOtp(phone, otp, name = '') {
-  const data = await request('/supplier/auth/verify-otp', {
-    method: 'POST',
-    body: JSON.stringify({ phone, otp, name }),
-  });
-
-  if (data.token && data.supplier) {
-    saveAuthSession(data.token, data.supplier, true);
-  }
-  return data;
-}
-
 // Login Supplier (PostgreSQL Database + Firebase UID Based)
 export async function loginSupplier({ firebaseUid, email, phone, password }) {
   const data = await request('/supplier/auth/login', {
@@ -197,15 +176,6 @@ export async function loginSupplier({ firebaseUid, email, phone, password }) {
     saveAuthSession(sessionToken, data.user, true);
   }
   return data;
-}
-
-// Email/ID + Password Login (Firebase wrapper for backward compatibility)
-export async function loginWithPassword(identifier, password) {
-  // If identifier is an object containing firebaseUid, forward to loginSupplier
-  if (typeof identifier === 'object' && identifier?.firebaseUid) {
-    return loginSupplier(identifier);
-  }
-  return loginSupplier({ firebaseUid: identifier, email: identifier });
 }
 
 // Register New Supplier (Firebase UID Based)
@@ -456,15 +426,6 @@ export async function fetchCategoryAttributes(slug) {
     console.warn(`[SupplierAPI] Failed to fetch category attributes for ${slug}:`, error.message);
     return [];
   }
-}
-
-// Add Category
-export async function createCategory(categoryData) {
-  const data = await request('/supplier/categories', {
-    method: 'POST',
-    body: JSON.stringify(categoryData),
-  });
-  return data.data;
 }
 
 // Get Orders for Supplier
@@ -728,10 +689,7 @@ export default {
   getCurrentSupplier,
   saveAuthSession,
   clearAuthSession,
-  sendOtp,
-  verifyOtp,
   loginSupplier,
-  loginWithPassword,
   registerSupplier,
   logoutSupplier,
   fetchSupplierProfile,
@@ -752,7 +710,6 @@ export default {
   bulkUploadSupplierProducts,
   fetchCategories,
   fetchCategoryAttributes,
-  createCategory,
   fetchSupplierOrders,
   updateOrderStatus,
   fetchSupplierSettlements,
@@ -780,5 +737,4 @@ export default {
   fetchSupplierAuditTrail,
   resetSupplierStaffPassword,
   changeMySupplierPassword,
-  updateSupplierProductStock,
 };

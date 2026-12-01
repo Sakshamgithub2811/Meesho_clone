@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { auth as firebaseAuth } from '../../config/firebaseAdmin.js';
 import { getStoreAuditLogs, logStoreStaffAction } from '../../utils/storeAudit.util.js';
 
-export const ALL_SUPPLIER_PERMISSIONS = [
+const ALL_SUPPLIER_PERMISSIONS = [
   {
     id: 'overview',
     label: 'Dashboard Overview',
@@ -90,7 +90,7 @@ export const ALL_SUPPLIER_PERMISSIONS = [
   }
 ];
 
-export const ROLE_PRESETS = {
+const ROLE_PRESETS = {
   OWNER: {
     id: 'OWNER',
     label: 'Store Owner (Admin)',
