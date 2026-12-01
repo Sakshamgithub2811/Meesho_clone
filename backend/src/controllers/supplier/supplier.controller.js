@@ -1803,9 +1803,17 @@ export const getSupplierSettlements = async (req, res, next) => {
       }).catch(() => null);
     }
 
+    const spfCredits = (wallet?.transactions || []).filter(
+      (t) => t.type === 'credit' && (t.description || '').toLowerCase().includes('spf')
+    );
+    const totalSpfCredited = spfCredits.reduce((acc, t) => acc + (t.amount || 0), 0);
+
     const withdrawalTxns = (wallet?.transactions || []).filter((t) => t.type === 'debit');
     const totalWithdrawn = withdrawalTxns.reduce((acc, t) => acc + (t.amount || 0), 0);
-    const availableWithdrawable = Math.max(0, Math.round(((settledAmount + escrowBalance) - totalWithdrawn) * 100) / 100);
+    const availableWithdrawable = Math.max(
+      0,
+      Math.round(((settledAmount + escrowBalance + totalSpfCredited) - totalWithdrawn) * 100) / 100
+    );
 
     const now = new Date();
     const daysUntilNextPayout = ((2 - now.getDay() + 7) % 7) || 7;
@@ -1883,6 +1891,28 @@ export const getSupplierSettlements = async (req, res, next) => {
       });
     });
 
+    // Add approved SPF Protection compensation credits
+    spfCredits.forEach((t) => {
+      const desc = t.description || '';
+      const utrMatch = desc.match(/UTR[:\s-]+([A-Za-z0-9_-]+)/i);
+      settlements.push({
+        id: `SPF-${t.id.slice(0, 8).toUpperCase()}`,
+        date: new Date(t.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
+        ordersCount: 1,
+        grossAmount: t.amount,
+        commissionRate: '0% (SPF)',
+        tdsAmount: 0,
+        netAmount: t.amount,
+        status: 'PAID',
+        lifecycleStage: 'CREDITED',
+        lifecycleStep: 3,
+        utrNumber: utrMatch ? utrMatch[1].toUpperCase() : `SPF-UTR-${t.id.slice(-6).toUpperCase()}`,
+        bankName: 'SPF Wallet Credit',
+        destinationAccount: 'Supplier Ledger (SPF)',
+        type: 'SPF_COMPENSATION',
+      });
+    });
+
     if (orderItems.length > 0) {
       const deliveredItems = orderItems.filter((i) => (i.itemStatus || i.order?.orderStatus) === 'DELIVERED');
       if (deliveredItems.length > 0) {
@@ -1947,6 +1977,191 @@ export const getSupplierSettlements = async (req, res, next) => {
       },
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 9.5 Get Monthly GST / GSTR-1 Tax & HSN Sales Report
+ * GET /api/supplier/finance-settlements/gst-report?month=YYYY-MM
+ */
+export const getSupplierGstReport = async (req, res, next) => {
+  try {
+    const supplierId = req.supplierId || req.user?.id;
+    if (!supplierId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+
+    const { month = '' } = req.query; // 'YYYY-MM' or 'ALL' or ''
+    const profile = await prisma.profile.findUnique({
+      where: { id: supplierId },
+      select: { id: true, storeName: true, gstin: true, pan: true, bankDetails: true },
+    });
+
+    const GST_STATE_CODES = {
+      '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+      '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan',
+      '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh',
+      '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand', '21': 'Odisha',
+      '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat', '27': 'Maharashtra',
+      '29': 'Karnataka', '30': 'Goa', '32': 'Kerala', '33': 'Tamil Nadu', '36': 'Telangana',
+      '37': 'Andhra Pradesh',
+    };
+
+    const gstinStr = (profile?.gstin || '').trim().toUpperCase();
+    const stateFromGstin = gstinStr.length >= 2 ? GST_STATE_CODES[gstinStr.slice(0, 2)] : null;
+    const supplierState = (profile?.bankDetails?.registeredState || stateFromGstin || 'Uttar Pradesh').trim();
+
+    const deriveHsnAndGst = (product = {}) => {
+      const specs = (product.specifications && typeof product.specifications === 'object') ? product.specifications : {};
+      if (specs.hsn && specs.gstRate) {
+        return { hsnCode: String(specs.hsn), gstRate: Number(specs.gstRate) || 5 };
+      }
+      const slug = (product.categorySlug || product.title || '').toLowerCase();
+      if (slug.includes('jewel') || slug.includes('gold') || slug.includes('ring') || slug.includes('necklace')) {
+        return { hsnCode: '7113', gstRate: 3 };
+      }
+      if (slug.includes('electr') || slug.includes('watch') || slug.includes('headphone') || slug.includes('laptop') || slug.includes('phone') || slug.includes('gadget')) {
+        return { hsnCode: '8517', gstRate: 18 };
+      }
+      if (slug.includes('beauty') || slug.includes('cosmetic') || slug.includes('skin') || slug.includes('cream')) {
+        return { hsnCode: '3304', gstRate: 18 };
+      }
+      if (slug.includes('shoe') || slug.includes('sandal') || slug.includes('footwear') || slug.includes('bag')) {
+        return { hsnCode: '6403', gstRate: 12 };
+      }
+      if (slug.includes('kitchen') || slug.includes('home') || slug.includes('decor')) {
+        return { hsnCode: '7323', gstRate: 12 };
+      }
+      // Apparel / Sarees / Kurtis / Ethnic / Fashion default
+      return { hsnCode: '6204', gstRate: 5 };
+    };
+
+    const orderItems = await prisma.orderItem.findMany({
+      where: { product: { supplierId } },
+      include: { order: true, product: true },
+      orderBy: { order: { createdAt: 'desc' } },
+    });
+
+    const filteredItems = orderItems.filter((item) => {
+      const ord = item.order;
+      if (!ord) return false;
+      const st = (item.itemStatus || ord.orderStatus || '').toUpperCase();
+      if (['CANCELLED', 'REFUNDED', 'RETURNED'].includes(st)) return false;
+
+      if (month && month.toUpperCase() !== 'ALL') {
+        const dt = new Date(ord.createdAt);
+        const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+        if (ym !== month) return false;
+      }
+      return true;
+    });
+
+    const entries = [];
+    const hsnMap = new Map();
+
+    let grossInvoiceValue = 0;
+    let totalTaxableValue = 0;
+    let totalCgst = 0;
+    let totalSgst = 0;
+    let totalIgst = 0;
+    let totalTds1Pct = 0;
+
+    filteredItems.forEach((item) => {
+      const ord = item.order;
+      const prod = item.product || {};
+      let parsedShipping = {};
+      if (typeof ord.shippingAddress === 'string') {
+        try { parsedShipping = JSON.parse(ord.shippingAddress); } catch (_) {}
+      } else if (ord.shippingAddress) {
+        parsedShipping = ord.shippingAddress;
+      }
+
+      const qty = Number(item.quantity || 1);
+      const gross = Math.round(Number(item.price || 0) * qty * 100) / 100;
+      const { hsnCode, gstRate } = deriveHsnAndGst(prod);
+
+      const taxableValue = Math.round((gross / (1 + gstRate / 100)) * 100) / 100;
+      const gstAmount = Math.round((gross - taxableValue) * 100) / 100;
+      const tdsAmount = Math.round(gross * 0.01 * 100) / 100;
+
+      const buyerState = (parsedShipping.state || supplierState || 'India').trim();
+      const isIntraState = buyerState.toLowerCase() === supplierState.toLowerCase();
+
+      const cgst = isIntraState ? Math.round((gstAmount / 2) * 100) / 100 : 0;
+      const sgst = isIntraState ? Math.round((gstAmount - cgst) * 100) / 100 : 0;
+      const igst = isIntraState ? 0 : gstAmount;
+
+      grossInvoiceValue += gross;
+      totalTaxableValue += taxableValue;
+      totalCgst += cgst;
+      totalSgst += sgst;
+      totalIgst += igst;
+      totalTds1Pct += tdsAmount;
+
+      const hsnKey = `${hsnCode}-${gstRate}`;
+      const prevHsn = hsnMap.get(hsnKey) || {
+        hsnCode,
+        gstRate,
+        qty: 0,
+        taxableValue: 0,
+        cgst: 0,
+        sgst: 0,
+        igst: 0,
+        totalValue: 0,
+      };
+      prevHsn.qty += qty;
+      prevHsn.taxableValue = Math.round((prevHsn.taxableValue + taxableValue) * 100) / 100;
+      prevHsn.cgst = Math.round((prevHsn.cgst + cgst) * 100) / 100;
+      prevHsn.sgst = Math.round((prevHsn.sgst + sgst) * 100) / 100;
+      prevHsn.igst = Math.round((prevHsn.igst + igst) * 100) / 100;
+      prevHsn.totalValue = Math.round((prevHsn.totalValue + gross) * 100) / 100;
+      hsnMap.set(hsnKey, prevHsn);
+
+      entries.push({
+        invoiceNumber: `INV-${String(ord.id).slice(-8).toUpperCase()}`,
+        orderId: ord.id,
+        orderDate: ord.createdAt,
+        productTitle: prod.title || 'Merchandise Item',
+        hsnCode,
+        gstRate,
+        qty,
+        placeOfSupply: buyerState,
+        taxType: isIntraState ? 'INTRA_STATE' : 'INTER_STATE',
+        taxableValue,
+        cgst,
+        sgst,
+        igst,
+        tdsAmount,
+        grossValue: gross,
+        status: (item.itemStatus || ord.orderStatus || 'ORDERED').toUpperCase(),
+      });
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        summary: {
+          month: month || 'ALL',
+          storeName: profile?.storeName || 'Supplier Store',
+          gstin: gstinStr || 'UNREGISTERED',
+          pan: profile?.pan || 'N/A',
+          supplierState,
+          totalInvoices: entries.length,
+          grossInvoiceValue: Math.round(grossInvoiceValue * 100) / 100,
+          totalTaxableValue: Math.round(totalTaxableValue * 100) / 100,
+          totalCgst: Math.round(totalCgst * 100) / 100,
+          totalSgst: Math.round(totalSgst * 100) / 100,
+          totalIgst: Math.round(totalIgst * 100) / 100,
+          totalGstTax: Math.round((totalCgst + totalSgst + totalIgst) * 100) / 100,
+          totalTds1Pct: Math.round(totalTds1Pct * 100) / 100,
+        },
+        hsnSummary: Array.from(hsnMap.values()),
+        entries,
+      },
+    });
+  } catch (error) {
+    console.error('Error generating GSTR-1 GST report:', error);
     next(error);
   }
 };
@@ -2932,11 +3147,18 @@ export const requestSupplierPayout = async (req, res, next) => {
       });
     }
 
+    const totalSpfCredited = (wallet.transactions || [])
+      .filter((t) => t.type === 'credit' && (t.description || '').toLowerCase().includes('spf'))
+      .reduce((sum, t) => sum + (t.amount || 0), 0);
+
     const pastWithdrawals = (wallet.transactions || [])
       .filter((t) => t.type === 'debit')
       .reduce((sum, t) => sum + (t.amount || 0), 0);
 
-    const maxEligible = Math.max(0, Math.round(((settledAmount + escrowBalance) - pastWithdrawals) * 100) / 100);
+    const maxEligible = Math.max(
+      0,
+      Math.round(((settledAmount + escrowBalance + totalSpfCredited) - pastWithdrawals) * 100) / 100
+    );
 
     if (numAmount > maxEligible) {
       return res.status(400).json({

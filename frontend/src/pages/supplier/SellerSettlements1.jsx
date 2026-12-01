@@ -32,7 +32,7 @@ import {
   XCircle,
   Wallet
 } from 'lucide-react';
-import { exportSettlementsToCsv } from '../../utils/csvExport';
+import { exportSettlementsToCsv, exportGstr1ToCsv } from '../../utils/csvExport';
 
 export default function SellerSettlements1({ onNavigate, embedded = false, onNavigateTab }) {
   const navigate = useNavigate();
@@ -53,6 +53,12 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [isSubmittingWithdraw, setIsSubmittingWithdraw] = useState(false);
   const [currentSubRole, setCurrentSubRole] = useState(getStoredSupplierSubRole);
+
+  // Monthly GSTR-1 & HSN Tax Report States
+  const [activeSubTab, setActiveSubTab] = useState('ledger'); // 'ledger' | 'gst_report'
+  const [gstMonth, setGstMonth] = useState('ALL');
+  const [gstReport, setGstReport] = useState(null);
+  const [loadingGst, setLoadingGst] = useState(false);
 
   useEffect(() => {
     const handleRole = (e) => setCurrentSubRole(e?.detail || getStoredSupplierSubRole());
@@ -100,6 +106,34 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
   useEffect(() => {
     loadSettlementsData();
   }, [loadSettlementsData]);
+
+  const loadGstReport = useCallback(async (targetMonth = gstMonth) => {
+    try {
+      setLoadingGst(true);
+      const data = await supplierApiService.fetchSupplierGstReport(targetMonth);
+      setGstReport(data || null);
+    } catch (err) {
+      console.error('Error loading GSTR-1 report:', err);
+      toast.error('Failed to load GSTR-1 tax report');
+    } finally {
+      setLoadingGst(false);
+    }
+  }, [gstMonth]);
+
+  useEffect(() => {
+    if (activeSubTab === 'gst_report') {
+      loadGstReport(gstMonth);
+    }
+  }, [activeSubTab, gstMonth, loadGstReport]);
+
+  const handleDownloadGstr1 = () => {
+    if (!gstReport || !gstReport.entries || gstReport.entries.length === 0) {
+      toast.error('No taxable invoices found for selected period');
+      return;
+    }
+    const count = exportGstr1ToCsv(gstReport, gstMonth);
+    toast.success(`Exported ${count} tax invoice rows to GSTR-1 CSV!`);
+  };
 
   const handleTabChange = (tabId) => {
     if (onNavigateTab) return onNavigateTab(tabId);
@@ -380,9 +414,41 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
         </div>
 
         {/* ======================================================== */}
-        {/* 3. SETTLEMENTS LEDGER TABLE */}
+        {/* SUB-NAVIGATION TABS: SETTLEMENTS LEDGER vs GSTR-1 TAX REPORT */}
         {/* ======================================================== */}
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('ledger')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer flex items-center gap-2 ${
+              activeSubTab === 'ledger'
+                ? 'bg-[#b7004d] text-white shadow-xs'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Banknote className="w-3.5 h-3.5" />
+            <span>Settlements &amp; UTR Ledger</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('gst_report')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer flex items-center gap-2 ${
+              activeSubTab === 'gst_report'
+                ? 'bg-indigo-700 text-white shadow-xs'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            <span>🧾 GSTR-1 Monthly Tax &amp; HSN Report</span>
+          </button>
+        </div>
+
+        {activeSubTab === 'ledger' ? (
+          /* ======================================================== */
+          /* 3. SETTLEMENTS LEDGER TABLE */
+          /* ======================================================== */
+          <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
           {/* Header & Filter Controls */}
           <div className="p-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
@@ -561,6 +627,173 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
             </div>
           )}
         </div>
+        ) : (
+          /* ======================================================== */
+          /* 3B. MONTHLY GSTR-1 & HSN TAX COMPLIANCE REPORT */
+          /* ======================================================== */
+          <div className="space-y-5">
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-indigo-600" />
+                  <span>GSTR-1 B2C Sales &amp; HSN Tax Register</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  GSTIN: <strong className="font-mono text-slate-800">{gstReport?.summary?.gstin || profile?.gstDetails?.gstin || 'UNREGISTERED'}</strong> • Home State: <strong className="text-slate-800">{gstReport?.summary?.supplierState || 'India'}</strong>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  type="month"
+                  value={gstMonth === 'ALL' ? '' : gstMonth}
+                  onChange={(e) => setGstMonth(e.target.value || 'ALL')}
+                  className="h-9 px-3 text-xs font-bold rounded-xl border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setGstMonth('ALL')}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    gstMonth === 'ALL'
+                      ? 'bg-indigo-700 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  All Months
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadGstr1}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download GSTR-1 CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {/* GST Tax KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Taxable Value</span>
+                <p className="text-xl font-black text-slate-900 mt-1">
+                  ₹{Number(gstReport?.summary?.totalTaxableValue || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[11px] text-slate-400">{gstReport?.summary?.totalInvoices || 0} Tax Invoices</span>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-indigo-200/80 shadow-2xs">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">CGST + SGST (Intra)</span>
+                <p className="text-xl font-black text-indigo-700 mt-1">
+                  ₹{Number((gstReport?.summary?.totalCgst || 0) + (gstReport?.summary?.totalSgst || 0)).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[11px] text-slate-400">
+                  CGST ₹{Number(gstReport?.summary?.totalCgst || 0).toLocaleString('en-IN')} + SGST ₹{Number(gstReport?.summary?.totalSgst || 0).toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-purple-200/80 shadow-2xs">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-purple-600">IGST (Inter-State)</span>
+                <p className="text-xl font-black text-purple-700 mt-1">
+                  ₹{Number(gstReport?.summary?.totalIgst || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[11px] text-slate-400">Cross-state supply liability</span>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-emerald-200/80 shadow-2xs">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Gross Invoice Value</span>
+                <p className="text-xl font-black text-emerald-700 mt-1">
+                  ₹{Number(gstReport?.summary?.grossInvoiceValue || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[11px] text-slate-400">
+                  Total GST ₹{Number(gstReport?.summary?.totalGstTax || 0).toLocaleString('en-IN')}
+                </span>
+              </div>
+            </div>
+
+            {/* HSN Summary Pills */}
+            {Array.isArray(gstReport?.hsnSummary) && gstReport.hsnSummary.length > 0 && (
+              <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-2.5">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">HSN-Wise GSTR-1 Summary (Table 12)</h4>
+                <div className="flex flex-wrap gap-2.5">
+                  {gstReport.hsnSummary.map((h, i) => (
+                    <div key={i} className="px-3.5 py-2 rounded-xl bg-indigo-50/60 border border-indigo-200 text-xs">
+                      <span className="font-mono font-black text-indigo-900">HSN {h.hsnCode}</span>
+                      <span className="mx-1.5 text-slate-400">•</span>
+                      <span className="font-bold text-slate-700">{h.gstRate}% GST</span>
+                      <span className="mx-1.5 text-slate-400">•</span>
+                      <span className="text-slate-600">Qty: {h.qty}</span>
+                      <span className="mx-1.5 text-slate-400">•</span>
+                      <span className="font-black text-emerald-700">₹{Number(h.totalValue || 0).toLocaleString('en-IN')}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* GSTR-1 Invoices Table */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+              {loadingGst ? (
+                <div className="p-12 text-center">
+                  <RefreshCw className="w-7 h-7 text-indigo-600 animate-spin mx-auto mb-2" />
+                  <p className="text-xs font-bold text-slate-500">Generating GSTR-1 Tax Ledger...</p>
+                </div>
+              ) : !gstReport?.entries || gstReport.entries.length === 0 ? (
+                <div className="p-12 text-center text-xs text-slate-500">
+                  No active sales invoices found for {gstMonth === 'ALL' ? 'your store' : gstMonth}. Try selecting &quot;All Months&quot;.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-500 uppercase font-bold tracking-wider border-b border-slate-200">
+                      <tr>
+                        <th className="py-3 px-4">Invoice &amp; Date</th>
+                        <th className="py-3 px-4">Item &amp; HSN</th>
+                        <th className="py-3 px-4">Place of Supply</th>
+                        <th className="py-3 px-4">Taxable Value</th>
+                        <th className="py-3 px-4">CGST / SGST / IGST</th>
+                        <th className="py-3 px-4 text-right">Invoice Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {gstReport.entries.map((row, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4">
+                            <span className="font-mono font-bold text-slate-900 block">{row.invoiceNumber}</span>
+                            <span className="text-[11px] text-slate-400">
+                              {new Date(row.orderDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-slate-800 max-w-[200px] truncate">{row.productTitle}</p>
+                            <span className="text-[10.5px] font-mono text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+                              HSN {row.hsnCode} • {row.gstRate}% GST • Qty {row.qty}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className="font-semibold text-slate-800 block">{row.placeOfSupply}</span>
+                            <span className="text-[10px] text-slate-400">{row.taxType === 'INTRA_STATE' ? 'Intra-State' : 'Inter-State'}</span>
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-800">
+                            ₹{Number(row.taxableValue).toLocaleString('en-IN')}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                            {row.taxType === 'INTRA_STATE'
+                              ? `C: ₹${row.cgst} | S: ₹${row.sgst}`
+                              : `IGST: ₹${row.igst}`}
+                          </td>
+                          <td className="py-3 px-4 text-right font-black text-emerald-700">
+                            ₹{Number(row.grossValue).toLocaleString('en-IN')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* ======================================================== */}
         {/* 4. SETTLEMENT POLICIES & TAX INFORMATION */}

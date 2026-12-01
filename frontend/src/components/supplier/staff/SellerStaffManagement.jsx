@@ -214,6 +214,15 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
   const [editingMember, setEditingMember] = useState(null);
   const [editForm, setEditForm] = useState({ name: '', phone: '', station: '' });
 
+  // Reset Staff Password Modal (Store Owner) & Change My Password Modal (Self)
+  const [resetPwdMember, setResetPwdMember] = useState(null);
+  const [resetPwdInput, setResetPwdInput] = useState('');
+  const [resettingPwd, setResettingPwd] = useState(false);
+
+  const [showChangeMyPwdModal, setShowChangeMyPwdModal] = useState(false);
+  const [myPwdForm, setMyPwdForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [changingMyPwd, setChangingMyPwd] = useState(false);
+
   // Staff Activity & Operational Audit Trail State
   const [auditLogs, setAuditLogs] = useState([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -498,6 +507,73 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
     }
   };
 
+  // Handle Resetting Staff Member Password (Store Owner)
+  const handleResetStaffPasswordSubmit = async (e) => {
+    e.preventDefault();
+    if (!resetPwdMember) return;
+    if (resetPwdInput.trim() && resetPwdInput.trim().length < 6) {
+      toast.error('Password must be at least 6 characters long');
+      return;
+    }
+
+    setResettingPwd(true);
+    try {
+      const res = await supplierApiService.resetSupplierStaffPassword(resetPwdMember.id, resetPwdInput.trim());
+      if (res && res.success) {
+        toast.success(`Password reset for ${resetPwdMember.name}!`);
+        setCreatedCredentials({
+          name: res.name || resetPwdMember.name,
+          email: res.email || resetPwdMember.email,
+          phone: resetPwdMember.phone,
+          password: res.newPassword,
+          role: ROLE_PRESET_MAP[resetPwdMember.role]?.label || resetPwdMember.role,
+          station: resetPwdMember.station || 'Warehouse Dispatch Bay',
+          loginUrl: `${window.location.origin}/supplier/auth/login`
+        });
+        setResetPwdMember(null);
+        setResetPwdInput('');
+      } else {
+        throw new Error(res?.error || 'Failed to reset password');
+      }
+    } catch (err) {
+      toast.error('Failed to reset password: ' + err.message);
+    } finally {
+      setResettingPwd(false);
+    }
+  };
+
+  // Handle Changing Own Login Password
+  const handleChangeMyPasswordSubmit = async (e) => {
+    e.preventDefault();
+    if (!myPwdForm.newPassword || myPwdForm.newPassword.trim().length < 6) {
+      toast.error('New password must be at least 6 characters long');
+      return;
+    }
+    if (myPwdForm.newPassword !== myPwdForm.confirmPassword) {
+      toast.error('New password and Confirm password do not match');
+      return;
+    }
+
+    setChangingMyPwd(true);
+    try {
+      const res = await supplierApiService.changeMySupplierPassword(
+        myPwdForm.currentPassword,
+        myPwdForm.newPassword.trim()
+      );
+      if (res && res.success) {
+        toast.success('🔐 Your login password has been updated successfully!');
+        setShowChangeMyPwdModal(false);
+        setMyPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      } else {
+        throw new Error(res?.error || 'Failed to update password');
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to change password');
+    } finally {
+      setChangingMyPwd(false);
+    }
+  };
+
   // Delete / Deactivate staff member
   const handleDeleteStaff = async (id, name) => {
     if (id === currentSupplierId) {
@@ -678,7 +754,17 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
               </select>
             </div>
 
-            <div className="flex items-center gap-2 self-end sm:self-auto">
+            <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowChangeMyPwdModal(true)}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                title="Update your own PostgreSQL login password"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-pink-600" />
+                <span>My Password</span>
+              </button>
+
               <button
                 type="button"
                 onClick={loadStaffProfiles}
@@ -911,16 +997,30 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {isOwner && !isCurrentUser && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditModal(member)}
-                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1 transition cursor-pointer shadow-2xs"
-                          title="Edit Station & Name"
-                        >
-                          <span>Edit</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPwdMember(member);
+                              setResetPwdInput('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                            title="Reset Staff Login Password"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Reset Pwd</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(member)}
+                            className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                            title="Edit Station & Name"
+                          >
+                            <span>Edit</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -1962,6 +2062,161 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
                   className="px-5 py-2 bg-[#b7004d] hover:bg-[#92003d] text-white font-bold rounded-xl transition cursor-pointer shadow-xs active:scale-95"
                 >
                   Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 4B: RESET STAFF PASSWORD MODAL (STORE OWNER)                    */}
+      {/* ===================================================================== */}
+      {resetPwdMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">Reset Staff Password</h3>
+                  <p className="text-[11px] text-slate-500">
+                    {resetPwdMember.name} ({resetPwdMember.email})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetPwdMember(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleResetStaffPasswordSubmit} className="space-y-4 text-xs">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">New Password (Min 6 chars)</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const first = (resetPwdMember.name || 'Staff').trim().split(' ')[0].replace(/[^a-zA-Z]/g, '') || 'Staff';
+                      setResetPwdInput(`${first}@${Math.floor(1000 + Math.random() * 9000)}`);
+                    }}
+                    className="text-[11px] font-bold text-pink-700 hover:underline cursor-pointer"
+                  >
+                    Auto-Generate
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Leave empty to auto-generate (e.g. Staff@1234)"
+                  value={resetPwdInput}
+                  onChange={(e) => setResetPwdInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono font-medium"
+                />
+                <p className="text-[10.5px] text-slate-400 mt-1">
+                  Updates PostgreSQL database immediately. A copyable credential slip will appear after reset.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setResetPwdMember(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resettingPwd}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {resettingPwd ? 'Resetting...' : 'Reset Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 4C: CHANGE MY OWN PASSWORD MODAL                                */}
+      {/* ===================================================================== */}
+      {showChangeMyPwdModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-pink-50 text-pink-700 border border-pink-200 flex items-center justify-center">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">Change My Login Password</h3>
+                  <p className="text-[11px] text-slate-500">Update your supplier / staff portal credentials</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChangeMyPwdModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleChangeMyPasswordSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  value={myPwdForm.currentPassword}
+                  onChange={(e) => setMyPwdForm({ ...myPwdForm, currentPassword: e.target.value })}
+                  placeholder="Enter current password"
+                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">New Password (Min 6 chars) *</label>
+                <input
+                  type="password"
+                  required
+                  value={myPwdForm.newPassword}
+                  onChange={(e) => setMyPwdForm({ ...myPwdForm, newPassword: e.target.value })}
+                  placeholder="Enter new password"
+                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Confirm New Password *</label>
+                <input
+                  type="password"
+                  required
+                  value={myPwdForm.confirmPassword}
+                  onChange={(e) => setMyPwdForm({ ...myPwdForm, confirmPassword: e.target.value })}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-pink-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowChangeMyPwdModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={changingMyPwd}
+                  className="px-5 py-2 bg-[#b7004d] hover:bg-[#92003d] text-white font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {changingMyPwd ? 'Saving...' : 'Update Password'}
                 </button>
               </div>
             </form>

@@ -1,7 +1,7 @@
 import prisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
 import { auth as firebaseAuth } from '../../config/firebaseAdmin.js';
-import { getStoreAuditLogs } from '../../utils/storeAudit.util.js';
+import { getStoreAuditLogs, logStoreStaffAction } from '../../utils/storeAudit.util.js';
 
 export const ALL_SUPPLIER_PERMISSIONS = [
   {
@@ -860,6 +860,181 @@ export const updateSupplierStaffProfile = async (req, res) => {
     return res.status(500).json({
       success: false,
       error: 'Failed to update staff member details',
+      details: err.message
+    });
+  }
+};
+
+/**
+ * PATCH /api/supplier/rbac/staff/:id/reset-password
+ * Store Owner / Admin resets a staff member's direct PostgreSQL login password
+ */
+export const resetSupplierStaffPassword = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { password } = req.body;
+
+    const user = req.user || req.supplier || {};
+    const currentSupplierId = user.id || req.supplierId;
+    const isSuperAdmin = (user.role || '').toUpperCase() === 'ADMIN';
+    const callerSubRole = (user.supplierRole || 'OWNER').toUpperCase();
+    const storeOwnerId = user.parentSupplierId || currentSupplierId;
+
+    if (!isSuperAdmin && callerSubRole !== 'OWNER') {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Denied: Only the Store Owner can reset staff passwords.'
+      });
+    }
+
+    const targetRows = await prisma.$queryRawUnsafe(`
+      SELECT id, full_name AS "fullName", email, parent_supplier_id AS "parentSupplierId", supplier_role AS "supplierRole"
+      FROM profiles
+      WHERE id = $1 AND is_deleted = false
+      LIMIT 1
+    `, id);
+
+    if (!targetRows || targetRows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Staff member not found' });
+    }
+
+    const target = targetRows[0];
+    if (!isSuperAdmin && storeOwnerId && target.id !== storeOwnerId && target.parentSupplierId !== storeOwnerId) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access Denied: Staff member does not belong to your store.'
+      });
+    }
+
+    if (password && typeof password === 'string' && password.trim().length > 0 && password.trim().length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'Password must be at least 6 characters long.'
+      });
+    }
+
+    const firstWord = (target.fullName || 'Staff').trim().split(' ')[0].replace(/[^a-zA-Z]/g, '') || 'Staff';
+    const newPassword = (password && typeof password === 'string' && password.trim().length >= 6)
+      ? password.trim()
+      : `${firstWord}@${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+
+    await prisma.$executeRawUnsafe(`
+      UPDATE profiles
+      SET password_hash = $1, updated_at = NOW()
+      WHERE id = $2
+    `, passwordHash, id);
+
+    // Sync Firebase password if Firebase Admin SDK is configured
+    if (firebaseAuth && target.email) {
+      try {
+        const fbUser = await firebaseAuth.getUserByEmail(target.email);
+        if (fbUser?.uid) {
+          await firebaseAuth.updateUser(fbUser.uid, { password: newPassword });
+        }
+      } catch (_) {}
+    }
+
+    logStoreStaffAction({
+      storeId: storeOwnerId,
+      staffId: user.id,
+      staffName: user.fullName || user.name || 'Store Owner',
+      staffRole: callerSubRole,
+      action: 'STAFF_PASSWORD_RESET',
+      resourceType: 'STAFF',
+      resourceId: id,
+      description: `Reset PostgreSQL login password for ${target.fullName || target.email}`,
+      metadata: { targetEmail: target.email, targetRole: target.supplierRole },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: `Password reset successfully for ${target.fullName || target.email}.`,
+      staffId: id,
+      email: target.email,
+      name: target.fullName,
+      newPassword,
+    });
+  } catch (err) {
+    console.error('resetSupplierStaffPassword error:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to reset staff password',
+      details: err.message
+    });
+  }
+};
+
+/**
+ * PATCH /api/supplier/rbac/change-password
+ * Allows any authenticated supplier or staff member to update their own PostgreSQL login password
+ */
+export const changeOwnSupplierPassword = async (req, res) => {
+  try {
+    const user = req.user || req.supplier || {};
+    const userId = user.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+
+    const { currentPassword, newPassword } = req.body;
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'New password must be at least 6 characters long.'
+      });
+    }
+
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT id, email, password_hash AS "passwordHash"
+      FROM profiles
+      WHERE id = $1
+      LIMIT 1
+    `, userId);
+
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Profile not found' });
+    }
+
+    const profile = rows[0];
+    if (profile.passwordHash) {
+      if (!currentPassword) {
+        return res.status(400).json({ success: false, error: 'Current password is required' });
+      }
+      const matches = await bcrypt.compare(currentPassword, profile.passwordHash);
+      if (!matches) {
+        return res.status(401).json({ success: false, error: 'Current password is incorrect' });
+      }
+    }
+
+    const cleanNew = newPassword.trim();
+    const newHash = await bcrypt.hash(cleanNew, 10);
+
+    await prisma.$executeRawUnsafe(`
+      UPDATE profiles
+      SET password_hash = $1, updated_at = NOW()
+      WHERE id = $2
+    `, newHash, userId);
+
+    if (firebaseAuth && profile.email) {
+      try {
+        const fbUser = await firebaseAuth.getUserByEmail(profile.email);
+        if (fbUser?.uid) {
+          await firebaseAuth.updateUser(fbUser.uid, { password: cleanNew });
+        }
+      } catch (_) {}
+    }
+
+    return res.json({
+      success: true,
+      message: 'Your login password has been updated in database successfully!'
+    });
+  } catch (err) {
+    console.error('changeOwnSupplierPassword error:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to update password',
       details: err.message
     });
   }

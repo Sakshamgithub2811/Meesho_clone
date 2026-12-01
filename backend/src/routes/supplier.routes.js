@@ -16,6 +16,7 @@ import {
   streamSupplierOrders,
   updateOrderStatus,
   getSupplierSettlements,
+  getSupplierGstReport,
   requestSupplierPayout,
   getSupplierAnalytics,
   downloadOrderInvoice,
@@ -49,6 +50,8 @@ import {
   toggleSupplierStaffStatus,
   updateSupplierStaffProfile,
   getSupplierAuditTrail,
+  resetSupplierStaffPassword,
+  changeOwnSupplierPassword,
 } from '../controllers/supplier/supplierRbac.controller.js';
 import { uploadProductMedia, uploadSpfProofMedia } from '../middlewares/upload.middleware.js';
 import { verifySupplier, requireSupplierPermission } from '../middlewares/supplierAuth.middleware.js';
@@ -74,6 +77,7 @@ router.post('/kyc', requireSupplierPermission('kyc'), submitSupplierKyc);
 // Dashboard & Analytics
 router.get('/dashboard-stats', requireSupplierPermission('overview'), getDashboardStats);
 router.get('/finance-settlements', requireSupplierPermission('finance'), getSupplierSettlements);
+router.get('/finance-settlements/gst-report', requireSupplierPermission('finance'), getSupplierGstReport);
 router.post('/finance-settlements/withdraw', requireSupplierPermission('finance'), requestSupplierPayout);
 router.get('/analytics', requireSupplierPermission('analytics'), getSupplierAnalytics);
 
@@ -122,5 +126,7 @@ router.post('/rbac/staff', requireSupplierPermission('staff'), createSupplierSta
 router.delete('/rbac/staff/:id', requireSupplierPermission('staff'), deleteSupplierStaff);
 router.patch('/rbac/staff/:id/status', requireSupplierPermission('staff'), toggleSupplierStaffStatus);
 router.put('/rbac/staff/:id', requireSupplierPermission('staff'), updateSupplierStaffProfile);
+router.patch('/rbac/staff/:id/reset-password', requireSupplierPermission('staff'), resetSupplierStaffPassword);
+router.patch('/rbac/change-password', changeOwnSupplierPassword);
 
 export default router;

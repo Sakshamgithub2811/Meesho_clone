@@ -490,6 +490,13 @@ export async function fetchSupplierSettlements() {
   return data.data;
 }
 
+// Get Monthly GSTR-1 & HSN Tax Report (Finance)
+export async function fetchSupplierGstReport(month = '') {
+  const q = month ? `?month=${encodeURIComponent(month)}` : '';
+  const data = await request(`/supplier/finance-settlements/gst-report${q}`);
+  return data.data;
+}
+
 // Request Escrow / Settled Payout Withdrawal to Registered Bank Account
 export async function requestSupplierPayout(amount, notes = '') {
   const data = await request('/supplier/finance-settlements/withdraw', {
@@ -696,6 +703,26 @@ export async function fetchSupplierAuditTrail(limit = 50) {
   return data.logs || [];
 }
 
+/**
+ * Reset a staff member's PostgreSQL password (Store Owner / Admin)
+ */
+export async function resetSupplierStaffPassword(id, password = '') {
+  return request(`/supplier/rbac/staff/${id}/reset-password`, {
+    method: 'PATCH',
+    body: JSON.stringify({ password: password || undefined }),
+  });
+}
+
+/**
+ * Change own PostgreSQL login password
+ */
+export async function changeMySupplierPassword(currentPassword, newPassword) {
+  return request('/supplier/rbac/change-password', {
+    method: 'PATCH',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
 export default {
   getAuthToken,
   getCurrentSupplier,
@@ -729,6 +756,7 @@ export default {
   fetchSupplierOrders,
   updateOrderStatus,
   fetchSupplierSettlements,
+  fetchSupplierGstReport,
   requestSupplierPayout,
   fetchSupplierAnalytics,
   downloadOrderInvoice,
@@ -750,5 +778,7 @@ export default {
   toggleSupplierStaffStatus,
   updateSupplierStaffProfile,
   fetchSupplierAuditTrail,
+  resetSupplierStaffPassword,
+  changeMySupplierPassword,
   updateSupplierProductStock,
 };
