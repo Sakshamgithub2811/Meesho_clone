@@ -97,6 +97,13 @@ import AffiliateLogin from './pages/Reseller Earnings & Wallets/AffiliateLogin';
 import { LogoutPage, SupplierLogoutPage } from './pages/auth/logout';
 import AdminWebPanel from './pages/admin_panel/admin_web_panel1';
 
+// Standalone Logistics Hub, Courier Rider PWA & Public Tracking Portals
+import LogisticsPortalLogin from './pages/logistics/LogisticsPortalLogin';
+import StandaloneLogisticsPanel from './pages/logistics/StandaloneLogisticsPanel';
+import RiderPortalAuth from './pages/logistics/RiderPortalAuth';
+import RiderAppDashboard from './pages/logistics/RiderAppDashboard';
+import PublicTrackingPage from './pages/logistics/PublicTrackingPage';
+
 // Support & Ticketing Pages
 import SupportCenter from './pages/Community_Social_Chat_&_Customer_Support/support_center';
 import RaiseATicket from './pages/Community_Social_Chat_&_Customer_Support/raise_a_ticket';
@@ -167,6 +174,10 @@ const screenCatalog = [
   { path: '/raise-a-ticket', name: 'Raise Support Ticket', icon: '🎫', group: 'Shopping' },
 
   // 4. Logistics & Driver Fleet
+  { path: '/logistics', name: 'Standalone Logistics Hub', icon: '🏭', group: 'Logistics' },
+  { path: '/rider', name: 'Courier Boy / Rider App', icon: '🛵', group: 'Logistics' },
+  { path: '/rider/register', name: 'Rider Self-Onboarding', icon: '🪪', group: 'Logistics' },
+  { path: '/track', name: 'Live AWB Tracking', icon: '📍', group: 'Logistics' },
   { path: '/driver-dashboard', name: 'Driver Dashboard', icon: '🛵', group: 'Logistics' },
   { path: '/available-tasks', name: 'Available Tasks', icon: '📦', group: 'Logistics' },
   { path: '/order-driver', name: 'Order Details Driver', icon: '📋', group: 'Logistics' },
@@ -900,6 +911,13 @@ function AppRoutes() {
         <Route path="/admin/login" element={<Navigate to="/admin/auth/login" replace />} />
         <Route path="/admin-login" element={<Navigate to="/admin/auth/login" replace />} />
 
+        {/* Standalone Logistics Hub, Rider Auth & Public Tracking */}
+        <Route path="/logistics/login" element={<LogisticsPortalLogin />} />
+        <Route path="/rider/login" element={<RiderPortalAuth />} />
+        <Route path="/rider/register" element={<RiderPortalAuth />} />
+        <Route path="/track" element={<PublicTrackingPage />} />
+        <Route path="/track/:awb" element={<PublicTrackingPage />} />
+
         <Route path="/user/login" element={<UserLogin />} />
         <Route path="/user-login" element={<Navigate to="/user/login" replace />} />
         <Route path="/affiliate/login" element={<AffiliateLogin />} />
@@ -1199,6 +1217,15 @@ function AppRoutes() {
           path="/supplier-register"
           element={<SupplierRegister onNavigate={handleNav} onBack={handleBack} />}
         />
+
+        {/* Standalone Logistics Control Tower & Rider Mobile Portal (Protected) */}
+        <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'LOGISTICS_MANAGER']} redirectTo="/logistics/login" />}>
+          <Route path="/logistics" element={<StandaloneLogisticsPanel />} />
+        </Route>
+
+        <Route element={<ProtectedRoute allowedRoles={['DRIVER', 'ADMIN', 'LOGISTICS_MANAGER']} redirectTo="/rider/login" />}>
+          <Route path="/rider" element={<RiderAppDashboard />} />
+        </Route>
 
         {/* Admin Panel Routes (Protected) */}
 

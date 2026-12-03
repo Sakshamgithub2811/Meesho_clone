@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import prisma from '../../config/prisma.js';
 import { isValidTransition, syncShipmentToParentOrder } from './trackingStateMachine.js';
+import { determineShippingZone, computeQuoteFromRateCard } from './rateEngine.service.js';
 
 export class ShipmentService {
   /**
@@ -24,63 +26,88 @@ export class ShipmentService {
    * Create a new shipment from a confirmed order
    */
   static async createShipment({ orderId, warehouseId, partnerId, shippingMode = 'SURFACE', packages = [] }) {
-    return await prisma.$transaction(async (tx) => {
-      // 1. Validate order exists
-      const order = await tx.order.findUnique({
+    // 1. Pre-flight parallel reads outside interactive transaction to avoid cloud DB timeout
+    const [order, existing, warehouse, partner] = await Promise.all([
+      prisma.order.findUnique({
         where: { id: orderId },
         include: { items: { include: { product: true } } },
-      });
-
-      if (!order) {
-        throw new Error(`Order with ID "${orderId}" not found.`);
-      }
-
-      // Check for duplicate shipment
-      const existing = await tx.logisticsShipment.findFirst({
+      }),
+      prisma.logisticsShipment.findFirst({
         where: { orderId, isDeleted: false, status: { notIn: ['CANCELLED', 'RETURNED_TO_WAREHOUSE'] } },
+      }),
+      prisma.logisticsWarehouse.findUnique({ where: { id: warehouseId } }),
+      partnerId
+        ? prisma.logisticsPartner.findUnique({ where: { id: partnerId } })
+        : prisma.logisticsPartner.findFirst({ where: { status: 'ACTIVE' } }),
+    ]);
+
+    if (!order) {
+      throw new Error(`Order with ID "${orderId}" not found.`);
+    }
+    if (existing) {
+      throw new Error(`Order "${orderId}" already has an active shipment: ${existing.shipmentNumber}`);
+    }
+    if (!warehouse) throw new Error('Selected warehouse does not exist.');
+
+    // 2. Compute dead & volumetric weights
+    let totalDeadWeight = 0;
+    let totalVolumetricWeight = 0;
+
+    const preparedPackages = packages.length > 0 ? packages : [
+      {
+        boxType: 'MEDIUM_BOX',
+        lengthCm: 25.0,
+        widthCm: 18.0,
+        heightCm: 10.0,
+        weightKg: 0.8,
+      },
+    ];
+
+    for (const pkg of preparedPackages) {
+      const dead = Number(pkg.weightKg || 0.5);
+      const vol = (Number(pkg.lengthCm || 20) * Number(pkg.widthCm || 15) * Number(pkg.heightCm || 10)) / 5000;
+      totalDeadWeight += dead;
+      totalVolumetricWeight += vol;
+    }
+
+    const billableWeight = Math.max(totalDeadWeight, totalVolumetricWeight);
+    const shipmentNumber = this.generateShipmentNumber();
+    const awbNumber = this.generateAwbNumber(partner?.partnerCode || 'DEL');
+    const isCod = order.paymentMethod === 'COD';
+
+    // 3. Calculate dynamic freight rate via Zonal Rate Card
+    const shippingAddr = typeof order.shippingAddress === 'object' && order.shippingAddress !== null
+      ? order.shippingAddress
+      : {};
+    const destPincode = shippingAddr.pincode || shippingAddr.pin || warehouse.pincode;
+    const zone = determineShippingZone(warehouse.pincode, destPincode);
+
+    let estimatedShippingCost = 65.0;
+    let expectedSlaDays = 3;
+
+    if (partner) {
+      const rateCard = await prisma.logisticsRateCard.findFirst({
+        where: { partnerId: partner.id, zone, isActive: true },
+        include: { partner: true },
+      }) || await prisma.logisticsRateCard.findFirst({
+        where: { partnerId: partner.id, isActive: true },
+        include: { partner: true },
       });
-      if (existing) {
-        throw new Error(`Order "${orderId}" already has an active shipment: ${existing.shipmentNumber}`);
+
+      if (rateCard) {
+        const quote = computeQuoteFromRateCard(rateCard, {
+          zone,
+          weightKg: billableWeight,
+          paymentMethod: isCod ? 'COD' : 'PREPAID',
+          orderAmount: order.totalAmount,
+        });
+        estimatedShippingCost = quote.totalCost;
+        expectedSlaDays = quote.expectedSlaDays;
       }
+    }
 
-      // 2. Resolve warehouse & partner
-      const warehouse = await tx.logisticsWarehouse.findUnique({ where: { id: warehouseId } });
-      if (!warehouse) throw new Error('Selected warehouse does not exist.');
-
-      let partner = null;
-      if (partnerId) {
-        partner = await tx.logisticsPartner.findUnique({ where: { id: partnerId } });
-      } else {
-        partner = await tx.logisticsPartner.findFirst({ where: { status: 'ACTIVE' } });
-      }
-
-      // 3. Compute dead & volumetric weights
-      let totalDeadWeight = 0;
-      let totalVolumetricWeight = 0;
-
-      const preparedPackages = packages.length > 0 ? packages : [
-        {
-          boxType: 'MEDIUM_BOX',
-          lengthCm: 25.0,
-          widthCm: 18.0,
-          heightCm: 10.0,
-          weightKg: 0.8,
-        },
-      ];
-
-      for (const pkg of preparedPackages) {
-        const dead = Number(pkg.weightKg || 0.5);
-        const vol = (Number(pkg.lengthCm || 20) * Number(pkg.widthCm || 15) * Number(pkg.heightCm || 10)) / 5000;
-        totalDeadWeight += dead;
-        totalVolumetricWeight += vol;
-      }
-
-      const billableWeight = Math.max(totalDeadWeight, totalVolumetricWeight);
-      const shipmentNumber = this.generateShipmentNumber();
-      const awbNumber = this.generateAwbNumber(partner?.partnerCode || 'DEL');
-      const isCod = order.paymentMethod === 'COD';
-
-      // 4. Create master shipment
+    // 4. Atomic shipment creation + parent order sync
+    return await prisma.$transaction(async (tx) => {
       const newShipment = await tx.logisticsShipment.create({
         data: {
           shipmentNumber,
@@ -96,8 +123,8 @@ export class ShipmentService {
           deadWeightKg: Math.round(totalDeadWeight * 1000) / 1000,
           volumetricWeightKg: Math.round(totalVolumetricWeight * 1000) / 1000,
           billableWeightKg: Math.round(billableWeight * 1000) / 1000,
-          estimatedShippingCost: 65.0, // Calculated dynamically in Phase 4
-          estimatedDeliveryDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+          estimatedShippingCost,
+          estimatedDeliveryDate: new Date(Date.now() + expectedSlaDays * 24 * 60 * 60 * 1000),
           shippingAddressSnapshot: order.shippingAddress,
           packages: {
             create: preparedPackages.map((p, idx) => ({
@@ -122,10 +149,20 @@ export class ShipmentService {
               status: 'READY_FOR_DISPATCH',
               eventName: 'SHIPMENT_CREATED',
               location: `${warehouse.city}, ${warehouse.state}`,
-              description: `Shipment packed at ${warehouse.name} and ready for courier pickup.`,
+              description: `Shipment packed at ${warehouse.name} (${zone} • Est. ₹${estimatedShippingCost}). Ready for courier pickup.`,
               source: 'SYSTEM',
             },
           },
+          ...(partner ? {
+            expenses: {
+              create: {
+                partnerId: partner.id,
+                expenseType: 'FORWARD_FREIGHT',
+                estimatedAmount: estimatedShippingCost,
+                reconciliationStatus: 'MATCHED',
+              },
+            },
+          } : {}),
         },
         include: {
           packages: true,
@@ -135,11 +172,11 @@ export class ShipmentService {
         },
       });
 
-      // 5. Sync parent order
+      // 6. Sync parent order
       await syncShipmentToParentOrder(tx, newShipment, 'READY_FOR_DISPATCH');
 
       return newShipment;
-    });
+    }, { maxWait: 10000, timeout: 20000 });
   }
 
   /**
@@ -164,6 +201,9 @@ export class ShipmentService {
       if (targetStatus === 'DELIVERED') {
         updateData.actualDeliveryDate = new Date();
       }
+      if (targetStatus === 'OUT_FOR_DELIVERY' && !shipment.deliveryOtp) {
+        updateData.deliveryOtp = String(crypto.randomInt(1000, 10000));
+      }
 
       const updated = await tx.logisticsShipment.update({
         where: { id: shipmentId },
@@ -187,6 +227,6 @@ export class ShipmentService {
       await syncShipmentToParentOrder(tx, updated, targetStatus);
 
       return updated;
-    });
+    }, { maxWait: 10000, timeout: 20000 });
   }
 }

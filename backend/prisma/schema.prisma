@@ -18,6 +18,7 @@ enum UserRole {
   DRIVER
   ADMIN
   DROPSHIPPER
+  LOGISTICS_MANAGER
 }
 
 enum KYCStatus {
@@ -106,6 +107,7 @@ model Profile {
   marginConfig    DropshipperMarginConfig?
   fcmDevices      FcmDevice[]
   logisticsShipmentsAsDriver LogisticsShipment[] @relation("DriverShipments")
+  riderProfile    LogisticsRider?
 
   // Soft Delete Fields
   isDeleted Boolean   @default(false) @map("is_deleted")
@@ -613,6 +615,8 @@ model LogisticsWarehouse {
   pickupRequests   PickupRequest[]
   manifests        DispatchManifest[]
   fleetVehicles    LogisticsFleetVehicle[]
+  riders           LogisticsRider[]
+  runsheets        DeliveryRunsheet[]
 
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
@@ -740,6 +744,9 @@ model LogisticsShipment {
   actualDeliveryDate    DateTime?                @map("actual_delivery_date")
   assignedDriverId      String?                  @map("assigned_driver_id")
   assignedDriver        Profile?                 @relation("DriverShipments", fields: [assignedDriverId], references: [id])
+  deliveryOtp           String?                  @map("delivery_otp")
+  runsheetId            String?                  @map("runsheet_id")
+  runsheet              DeliveryRunsheet?        @relation(fields: [runsheetId], references: [id])
   shippingAddressSnapshot Json                   @map("shipping_address_snapshot")
   isDeleted             Boolean                  @default(false) @map("is_deleted")
 
@@ -751,6 +758,8 @@ model LogisticsShipment {
   proofOfDelivery       ProofOfDelivery?
   expenses              LogisticsExpense[]
   documents             LogisticsDocument[]
+  cashTransactions      RiderCashTransaction[]
+  riderEarnings         RiderEarning[]
 
   createdAt             DateTime                 @default(now()) @map("created_at")
   updatedAt             DateTime                 @updatedAt @map("updated_at")
@@ -949,4 +958,114 @@ model LogisticsDocument {
   createdAt    DateTime           @default(now()) @map("created_at")
 
   @@map("logistics_documents")
+}
+
+// ── 17. Courier Rider Profile & Dual Onboarding (Self + Hub Manager) ──
+model LogisticsRider {
+  id                  String              @id @default(uuid())
+  profileId           String              @unique @map("profile_id")
+  profile             Profile             @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  riderCode           String              @unique @map("rider_code") // RDR-1001
+  assignedWarehouseId String?             @map("assigned_warehouse_id")
+  assignedWarehouse   LogisticsWarehouse? @relation(fields: [assignedWarehouseId], references: [id])
+  vehicleType         String              @default("TWO_WHEELER") @map("vehicle_type") // TWO_WHEELER | ELECTRIC_SCOOTER | THREE_WHEELER | MINI_VAN
+  vehicleNumber       String?             @map("vehicle_number")
+  drivingLicenseNo    String?             @map("driving_license_no")
+  aadhaarLast4        String?             @map("aadhaar_last4")
+  licenseImageUrl     String?             @map("license_image_url")
+  aadhaarImageUrl     String?             @map("aadhaar_image_url")
+  upiId               String?             @map("upi_id")
+  onboardingSource    String              @default("SELF_REGISTER") @map("onboarding_source") // SELF_REGISTER | HUB_MANAGER
+  kycStatus           String              @default("PENDING_APPROVAL") @map("kyc_status") // PENDING_APPROVAL | APPROVED | REJECTED | SUSPENDED
+  rejectionReason     String?             @map("rejection_reason")
+  approvedBy          String?             @map("approved_by")
+  approvedAt          DateTime?           @map("approved_at")
+  isOnline            Boolean             @default(false) @map("is_online")
+  currentLatitude     Float?              @map("current_latitude")
+  currentLongitude    Float?              @map("current_longitude")
+  lastLocationAt      DateTime?           @map("last_location_at")
+  cashInHand          Float               @default(0.0) @map("cash_in_hand")
+  cashLimit           Float               @default(15000.0) @map("cash_limit")
+  totalDeliveries     Int                 @default(0) @map("total_deliveries")
+  totalEarnings       Float               @default(0.0) @map("total_earnings")
+
+  runsheets           DeliveryRunsheet[]
+  cashTransactions    RiderCashTransaction[]
+  earnings            RiderEarning[]
+
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+
+  @@index([kycStatus])
+  @@index([assignedWarehouseId])
+  @@map("logistics_riders")
+}
+
+// ── 18. Delivery Runsheet (DRS - Flipkart Ekart / Rapido Daily Batch) ──
+model DeliveryRunsheet {
+  id                  String              @id @default(uuid())
+  runsheetNumber      String              @unique @map("runsheet_number") // DRS-YYYYMMDD-XXXX
+  warehouseId         String              @map("warehouse_id")
+  warehouse           LogisticsWarehouse  @relation(fields: [warehouseId], references: [id])
+  riderId             String              @map("rider_id")
+  rider               LogisticsRider      @relation(fields: [riderId], references: [id])
+  totalShipments      Int                 @default(0) @map("total_shipments")
+  deliveredCount      Int                 @default(0) @map("delivered_count")
+  failedCount         Int                 @default(0) @map("failed_count")
+  pendingCount        Int                 @default(0) @map("pending_count")
+  expectedCodAmount   Float               @default(0.0) @map("expected_cod_amount")
+  collectedCodAmount  Float               @default(0.0) @map("collected_cod_amount")
+  settledCodAmount    Float               @default(0.0) @map("settled_cod_amount")
+  status              String              @default("OPEN") // OPEN | IN_PROGRESS | PENDING_SETTLEMENT | CLOSED_SETTLED
+  closedBy            String?             @map("closed_by")
+  closedAt            DateTime?           @map("closed_at")
+  settlementNotes     String?             @map("settlement_notes")
+
+  shipments           LogisticsShipment[]
+  cashTransactions    RiderCashTransaction[]
+
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+
+  @@index([riderId])
+  @@index([warehouseId])
+  @@map("delivery_runsheets")
+}
+
+// ── 19. Rider COD Cash Ledger & Hub Handover ──
+model RiderCashTransaction {
+  id              String             @id @default(uuid())
+  riderId         String             @map("rider_id")
+  rider           LogisticsRider     @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  runsheetId      String?            @map("runsheet_id")
+  runsheet        DeliveryRunsheet?  @relation(fields: [runsheetId], references: [id])
+  shipmentId      String?            @map("shipment_id")
+  shipment        LogisticsShipment? @relation(fields: [shipmentId], references: [id])
+  transactionType String             @default("COD_COLLECTED") @map("transaction_type") // COD_COLLECTED | HUB_DEPOSIT | ADJUSTMENT
+  amount          Float
+  remarks         String?
+  verifiedBy      String?            @map("verified_by")
+
+  createdAt       DateTime           @default(now()) @map("created_at")
+
+  @@index([riderId])
+  @@map("rider_cash_transactions")
+}
+
+// ── 20. Rider Per-Parcel Commission & Payout Earnings ──
+model RiderEarning {
+  id          String             @id @default(uuid())
+  riderId     String             @map("rider_id")
+  rider       LogisticsRider     @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  shipmentId  String?            @map("shipment_id")
+  shipment    LogisticsShipment? @relation(fields: [shipmentId], references: [id])
+  earningType String             @default("BASE_DELIVERY") @map("earning_type") // BASE_DELIVERY | COD_BONUS | RVP_PICKUP | INCENTIVE
+  amount      Float
+  status      String             @default("CREDITED") // PENDING_SETTLEMENT | CREDITED | PAID_OUT
+  remarks     String?
+
+  createdAt   DateTime           @default(now()) @map("created_at")
+
+  @@index([riderId])
+  @@map("rider_earnings")
 }

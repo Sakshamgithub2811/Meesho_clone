@@ -7,7 +7,7 @@ import { isResellerAuthenticated } from '../services/resellerAuthService';
 import { isDropshipperAuthenticated, getDropshipperKycState } from '../services/dropshipperService';
 import KycGateLockScreen from './common/KycGateLockScreen';
 
-const ProtectedRoute = ({ children, role = 'customer', allowedRoles, requiresKyc = false, featureName }) => {
+const ProtectedRoute = ({ children, role = 'customer', allowedRoles, requiresKyc = false, featureName, redirectTo }) => {
   const location = useLocation();
   const { currentUser, isAuthenticated: isReduxAuth } = useSelector((state) => state.user || {});
 
@@ -56,6 +56,9 @@ const ProtectedRoute = ({ children, role = 'customer', allowedRoles, requiresKyc
   }
 
   if (!isAuth) {
+    if (redirectTo) {
+      return <Navigate to={`${redirectTo}?redirect=${encodeURIComponent(location.pathname)}`} replace />;
+    }
     const targetRole = role === 'any' ? 'customer' : role;
     return <Navigate to={`/login?role=${targetRole}&redirect=${encodeURIComponent(location.pathname)}`} replace />;
   }

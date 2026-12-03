@@ -79,7 +79,8 @@ export default function AdminStaffManagement() {
           `${API_V1_BASE}/admin-staff/${editingStaff.id}`,
           {
             role: formData.role,
-            customPermissions: formData.customPermissions
+            customPermissions: formData.customPermissions,
+            password: formData.password
           },
           {
             headers: { Authorization: `Bearer ${token}` }

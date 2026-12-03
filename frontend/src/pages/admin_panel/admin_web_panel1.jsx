@@ -9,6 +9,7 @@ import AdminUsersManagement from '../../components/admin/users/AdminUsersManagem
 import AdminDashboardOverview from '../../components/admin/dashboard/AdminDashboardOverview';
 import AdminKycManagement from '../../components/admin/kyc/AdminKycManagement';
 import AdminOrdersManagement from '../../components/admin/orders/AdminOrdersManagement';
+import AdminLogisticsManagement from '../../components/admin/logistics/AdminLogisticsManagement';
 import AdminReturnsManagement from '../../components/admin/returns/AdminReturnsManagement';
 import AdminProductsManagement from '../../components/admin/products/AdminProductsManagement';
 import AdminSellersManagement from '../../components/admin/sellers/AdminSellersManagement';
@@ -32,7 +33,7 @@ import {
   LayoutDashboard, ShieldCheck, Truck, Users,
   Package, ShoppingCart, RotateCcw, LineChart,
   Wallet, Banknote, Store, Headphones, Layers, Ticket, Image, FileText, Globe, Star, Zap, Sliders, Megaphone,
-  UserCheck, FileClock
+  UserCheck, FileClock, Clock
 } from 'lucide-react';
 // Categorized Nested Admin Master Menu
 const ADMIN_MENU = [
@@ -58,6 +59,7 @@ const ADMIN_MENU = [
     icon: ShoppingCart,
     children: [
       { id: 'orders', label: 'All Orders', icon: ShoppingCart },
+      { id: 'logistics', label: 'Supply Chain & Logistics 🚚', icon: Truck },
       { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw },
     ],
   },
@@ -156,10 +158,27 @@ export default function AdminWebPanel() {
     }
   }, [user?.email]);
 
-  const isSuperAdmin = !staffInfo || staffInfo.role === 'SUPER_ADMIN' || (staffInfo.permissions && staffInfo.permissions.includes('ALL'));
+  const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
+  const isMasterRoot = user?.email?.toLowerCase() === ROOT_MASTER_EMAIL;
+  
+  // Non-master users MUST have active, verified staff record with assigned role
+  const isPendingApproval = !isMasterRoot && (
+    !staffInfo || 
+    staffInfo.role === 'PENDING' || 
+    staffInfo.status === 'PENDING_APPROVAL' || 
+    staffInfo.status === 'PENDING_VERIFICATION' || 
+    staffInfo.isVerified !== true
+  );
+
+  const isSuperAdmin =
+    isMasterRoot ||
+    (!isPendingApproval && (staffInfo?.role === 'SUPER_ADMIN' || (Array.isArray(staffInfo?.permissions) && staffInfo.permissions.includes('ALL'))));
 
   const filteredMenuItems = useMemo(() => {
     if (isSuperAdmin) return ADMIN_MENU;
+    if (isPendingApproval) {
+      return ADMIN_MENU.filter((item) => item.id === 'dashboard');
+    }
     const allowed = Array.isArray(staffInfo?.permissions) ? staffInfo.permissions : [];
     return ADMIN_MENU.map((item) => {
       if (item.id === 'dashboard') return item;
@@ -172,7 +191,7 @@ export default function AdminWebPanel() {
       }
       return allowed.includes(item.id) ? item : null;
     }).filter(Boolean);
-  }, [isSuperAdmin, staffInfo]);
+  }, [isSuperAdmin, isPendingApproval, staffInfo]);
 
   // Helper function to get Title and Subtitle dynamically based on Active Tab
   const getPageHeader = () => {
@@ -214,6 +233,8 @@ export default function AdminWebPanel() {
         return { title: "Admin Activity Audit Logs", subtitle: "Immutable forensic activity trail capturing moderation, settings changes, and privileged updates" };
       case 'orders':
         return { title: "Manage Orders", subtitle: "Track, fulfill, and monitor customer orders" };
+      case 'logistics':
+        return { title: "Supply Chain & Logistics", subtitle: "Manage hubs, courier partners, AWBs, thermal labels, manifests, & NDR exceptions" };
       case 'returns':
         return { title: "Returns & Refunds", subtitle: "Inspect claims, manage pickups, and process customer refunds" };
       case 'sellers':
@@ -247,6 +268,22 @@ export default function AdminWebPanel() {
     >
 
       {/* ===== YAHAN BAAKI PAGES AAYENGE ===== */}
+
+      {isPendingApproval && (
+        <div className="mb-6 p-4 bg-amber-50 border border-amber-300 rounded-2xl flex items-start gap-3 shadow-xs animate-in fade-in">
+          <div className="p-2 bg-amber-100 text-amber-800 rounded-xl mt-0.5 shrink-0">
+            <Clock className="w-5 h-5 text-amber-700" />
+          </div>
+          <div>
+            <h4 className="text-sm font-extrabold text-amber-950">
+              Admin Account Pending Approval & Role Assignment
+            </h4>
+            <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+              Your administrator account registration has been received successfully. A Super Administrator must assign your operational role (Support Agent, Moderator, Finance Officer, or Super Admin) from the Staff & Roles section before access to functional tools will unlock.
+            </p>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'profile' && (
         <UserProfile
@@ -323,6 +360,10 @@ export default function AdminWebPanel() {
 
       {activeTab === 'orders' && (
         <AdminOrdersManagement />
+      )}
+
+      {activeTab === 'logistics' && (
+        <AdminLogisticsManagement />
       )}
 
       {activeTab === 'returns' && (

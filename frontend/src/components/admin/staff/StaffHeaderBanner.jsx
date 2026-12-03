@@ -1,5 +1,5 @@
 import React from 'react';
-import { UserCheck, Shield, Headphones, PackageCheck, UserPlus, RefreshCw } from 'lucide-react';
+import { UserCheck, Shield, Headphones, PackageCheck, UserPlus, RefreshCw, Clock, AlertCircle } from 'lucide-react';
 import { Button } from '../../ui/button';
 
 export default function StaffHeaderBanner({
@@ -10,6 +10,9 @@ export default function StaffHeaderBanner({
 }) {
   const totalCount = staff.length;
   const activeCount = staff.filter((s) => s.status === 'ACTIVE').length;
+  const pendingCount = staff.filter(
+    (s) => s.isVerified === false || s.role === 'PENDING' || s.status === 'PENDING_VERIFICATION' || s.status === 'PENDING_APPROVAL'
+  ).length;
   const supportCount = staff.filter((s) => s.role === 'SUPPORT_AGENT').length;
   const moderatorCount = staff.filter((s) => s.role === 'CATALOG_MODERATOR').length;
 
@@ -21,14 +24,14 @@ export default function StaffHeaderBanner({
             <span className="p-2 bg-[#b7004d] text-white rounded-xl shadow-xs">
               <UserCheck className="w-5 h-5" />
             </span>
-            <h2 className="text-xl font-bold text-gray-900">Staff Roles & Permissions (RBAC)</h2>
+            <h2 className="text-xl font-bold text-gray-900">Admin Staff Roles & RBAC</h2>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              Granular Tab Security
+              Live Access Gate
             </span>
           </div>
           <p className="text-sm text-gray-600 mt-2 max-w-2xl">
-            Delegate operational responsibilities safely. Grant support teams access only to orders and dispute tickets while strictly locking out financial escrow and platform settings.
+            Manage all registered administrators and staff members. Assign operational roles, configure tab-level access rights, or approve new admin signups.
           </p>
         </div>
 
@@ -55,6 +58,21 @@ export default function StaffHeaderBanner({
         </div>
       </div>
 
+      {/* Pending Approvals Notice Banner if any */}
+      {pendingCount > 0 && (
+        <div className="flex items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs font-medium animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>{pendingCount} new administrator registration(s)</strong> awaiting role assignment. Review and assign their roles below.
+            </span>
+          </div>
+          <span className="px-2 py-0.5 bg-amber-200/80 text-amber-900 font-bold rounded-md text-[10px]">
+            Action Required
+          </span>
+        </div>
+      )}
+
       {/* Staff KPI Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
         <div className="bg-white/90 border border-gray-200/70 p-3 rounded-xl shadow-xs flex items-center gap-3">
@@ -62,7 +80,7 @@ export default function StaffHeaderBanner({
             <Shield className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[11px] font-medium text-gray-500">Total Staff Accounts</div>
+            <div className="text-[11px] font-medium text-gray-500">Total Admin Accounts</div>
             <div className="text-sm font-extrabold text-gray-900">{totalCount} Members</div>
           </div>
         </div>
@@ -72,18 +90,20 @@ export default function StaffHeaderBanner({
             <UserCheck className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[11px] font-medium text-gray-500">Active Status</div>
+            <div className="text-[11px] font-medium text-gray-500">Active Accounts</div>
             <div className="text-sm font-extrabold text-gray-900">{activeCount} Active</div>
           </div>
         </div>
 
         <div className="bg-white/90 border border-gray-200/70 p-3 rounded-xl shadow-xs flex items-center gap-3">
-          <div className="p-2 bg-blue-50 text-blue-600 rounded-lg">
-            <Headphones className="w-4 h-4" />
+          <div className={`p-2 rounded-lg ${pendingCount > 0 ? 'bg-amber-100 text-amber-700 animate-pulse' : 'bg-gray-100 text-gray-500'}`}>
+            <Clock className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[11px] font-medium text-gray-500">Support Desk Team</div>
-            <div className="text-sm font-extrabold text-gray-900">{supportCount} Agents</div>
+            <div className="text-[11px] font-medium text-gray-500">Pending Approvals</div>
+            <div className={`text-sm font-extrabold ${pendingCount > 0 ? 'text-amber-700 font-black' : 'text-gray-900'}`}>
+              {pendingCount} Pending
+            </div>
           </div>
         </div>
 
@@ -92,8 +112,8 @@ export default function StaffHeaderBanner({
             <PackageCheck className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-[11px] font-medium text-gray-500">Catalog Moderators</div>
-            <div className="text-sm font-extrabold text-gray-900">{moderatorCount} Moderators</div>
+            <div className="text-[11px] font-medium text-gray-500">Moderators & Support</div>
+            <div className="text-sm font-extrabold text-gray-900">{moderatorCount + supportCount} Staff</div>
           </div>
         </div>
       </div>

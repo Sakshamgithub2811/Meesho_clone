@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { X, Shield, Lock, Mail, User, Check, AlertCircle } from 'lucide-react';
+import { X, Shield, Lock, Mail, User, Check, AlertCircle, Clock, Sparkles, ShieldCheck } from 'lucide-react';
 import { Input } from '../../ui/input';
 import { Button } from '../../ui/button';
 
 const ALL_SYSTEM_TABS = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'orders', label: 'Orders' },
+  { id: 'logistics', label: 'Supply Chain Logistics' },
   { id: 'returns', label: 'Returns & Refunds' },
   { id: 'support', label: 'Support Desk' },
   { id: 'products', label: 'Products Catalog' },
@@ -34,6 +35,7 @@ export default function StaffModal({
 }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState('SUPPORT_AGENT');
   const [customPermissions, setCustomPermissions] = useState([
     'orders',
@@ -41,15 +43,24 @@ export default function StaffModal({
     'support'
   ]);
 
+  const isPendingRegistration = editingStaff?.role === 'PENDING' || editingStaff?.status === 'PENDING_APPROVAL';
+
   useEffect(() => {
     if (editingStaff) {
       setFullName(editingStaff.fullName || '');
       setEmail(editingStaff.email || '');
-      setRole(editingStaff.role || 'SUPPORT_AGENT');
-      setCustomPermissions(editingStaff.permissions || ['orders', 'returns', 'support']);
+      setPassword('');
+      const assignedRole = (!editingStaff.role || editingStaff.role === 'PENDING') ? 'SUPPORT_AGENT' : editingStaff.role;
+      setRole(assignedRole);
+      setCustomPermissions(
+        Array.isArray(editingStaff.permissions) && editingStaff.permissions.length > 0 && !editingStaff.permissions.includes('ALL')
+          ? editingStaff.permissions
+          : ['orders', 'returns', 'support']
+      );
     } else {
       setFullName('');
       setEmail('');
+      setPassword('');
       setRole('SUPPORT_AGENT');
       setCustomPermissions(['orders', 'returns', 'support']);
     }
@@ -70,6 +81,7 @@ export default function StaffModal({
     onSubmit({
       fullName: fullName.trim(),
       email: email.trim().toLowerCase(),
+      password: password.trim() ? password.trim() : undefined,
       role,
       customPermissions: role === 'CUSTOM' ? customPermissions : undefined
     });
@@ -81,15 +93,21 @@ export default function StaffModal({
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-gray-100">
           <div className="flex items-center gap-2.5">
-            <span className="p-2 bg-pink-50 text-[#b7004d] rounded-xl">
-              <Shield className="w-5 h-5" />
+            <span className={`p-2 rounded-xl ${isPendingRegistration ? 'bg-amber-100 text-amber-700' : 'bg-pink-50 text-[#b7004d]'}`}>
+              {isPendingRegistration ? <Clock className="w-5 h-5" /> : <Shield className="w-5 h-5" />}
             </span>
             <div>
               <h3 className="font-extrabold text-base text-gray-900">
-                {editingStaff ? 'Edit Staff Member Permissions' : 'Create New Staff Member'}
+                {isPendingRegistration
+                  ? 'Assign Role & Approve Admin'
+                  : editingStaff
+                  ? 'Edit Admin Role & Permissions'
+                  : 'Create New Staff Member'}
               </h3>
               <p className="text-xs text-gray-500">
-                Assign functional roles and tab-level access rights.
+                {isPendingRegistration
+                  ? 'Select an operational role to activate this administrator account.'
+                  : 'Assign functional roles and tab-level access rights.'}
               </p>
             </div>
           </div>
@@ -100,6 +118,16 @@ export default function StaffModal({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Notice for pending user */}
+        {isPendingRegistration && (
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              This user registered through the Admin Portal. Once you select a role and save, their account will be <strong>activated immediately</strong> with the selected permissions.
+            </span>
+          </div>
+        )}
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -132,11 +160,33 @@ export default function StaffModal({
             </div>
           </div>
 
+          {/* Password Field */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-gray-700">
+                {editingStaff ? 'Reset Login Password (Optional)' : 'Login Password (Firebase Credentials)'}
+              </label>
+              <span className="text-[10px] text-gray-400">Min 6 characters</span>
+            </div>
+            <Input
+              type="text"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={editingStaff ? "Leave blank to keep current password" : "e.g. 1234567890 (or leave empty for default Meesho@123)"}
+              className="text-xs rounded-xl font-mono"
+            />
+          </div>
+
           {/* Role Presets */}
           <div className="space-y-2">
             <label className="text-xs font-bold text-gray-700">Assign Operational Role</label>
             <div className="grid grid-cols-2 gap-2">
               {[
+                {
+                  id: 'SUPER_ADMIN',
+                  label: 'Super Admin 👑',
+                  desc: 'Full unrestricted access to all modules'
+                },
                 {
                   id: 'SUPPORT_AGENT',
                   label: 'Support Agent 🎧',
@@ -163,7 +213,7 @@ export default function StaffModal({
                   onClick={() => setRole(opt.id)}
                   className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
                     role === opt.id
-                      ? 'border-[#b7004d] bg-pink-50/50 shadow-xs'
+                      ? 'border-[#b7004d] bg-pink-50/50 shadow-xs ring-1 ring-[#b7004d]'
                       : 'border-gray-200 bg-white hover:bg-gray-50'
                   }`}
                 >
@@ -202,9 +252,9 @@ export default function StaffModal({
                         type="checkbox"
                         checked={checked}
                         onChange={() => handleToggleTab(tab.id)}
-                        className="w-3.5 h-3.5 rounded accent-[#b7004d]"
+                        className="rounded text-[#b7004d] focus:ring-[#b7004d] cursor-pointer"
                       />
-                      <span className="truncate">{tab.label}</span>
+                      <span>{tab.label}</span>
                     </label>
                   );
                 })}
@@ -212,30 +262,27 @@ export default function StaffModal({
             </div>
           )}
 
-          {/* Safety Notice */}
-          <div className="flex items-start gap-2 bg-blue-50/80 p-3 rounded-xl border border-blue-100 text-[11px] text-blue-800">
-            <AlertCircle className="w-4 h-4 shrink-0 text-blue-600 mt-0.5" />
-            <span>
-              Staff members can only view and modify the functional tabs permitted above. Access to Super Admin security features remains strictly restricted.
-            </span>
-          </div>
-
           {/* Action Buttons */}
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-100">
             <Button
               type="button"
               variant="outline"
               onClick={onClose}
-              className="rounded-xl text-xs h-9"
+              className="rounded-xl text-xs h-9 cursor-pointer"
             >
               Cancel
             </Button>
             <Button
               type="submit"
               disabled={loading || !fullName.trim() || !email.trim()}
-              className="rounded-xl bg-[#b7004d] hover:bg-[#9a0041] text-white text-xs font-bold h-9 px-4 cursor-pointer"
+              className={`rounded-xl text-white text-xs font-bold h-9 px-4 cursor-pointer flex items-center gap-1.5 ${
+                isPendingRegistration
+                  ? 'bg-emerald-600 hover:bg-emerald-700 shadow-sm'
+                  : 'bg-[#b7004d] hover:bg-[#9a0041]'
+              }`}
             >
-              {loading ? 'Saving...' : editingStaff ? 'Update Permissions' : 'Create Staff Member'}
+              {isPendingRegistration && <ShieldCheck className="w-3.5 h-3.5" />}
+              {loading ? 'Saving...' : isPendingRegistration ? 'Verify & Activate Admin' : editingStaff ? 'Save Changes' : 'Create Staff Member'}
             </Button>
           </div>
         </form>
@@ -243,4 +290,3 @@ export default function StaffModal({
     </div>
   );
 }
-

@@ -2,14 +2,15 @@ import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
-import { loginSuccess } from '../../redux/userSlice';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
+import { loginSuccess, logout } from '../../redux/userSlice';
+import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth } from '../../utils/firebase';
 import axios from 'axios';
 import AuthLayout from '../../components/layout/AuthLayout';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { toast } from "sonner";
 
 export default function AdminLogin() {
   const navigate = useNavigate();
@@ -56,14 +57,39 @@ export default function AdminLogin() {
         fullName: fullName
       });
 
+      if (isRegistering) {
+        if (response.data?.isPendingVerification) {
+          await signOut(auth).catch(() => {});
+          dispatch(logout());
+          toast.info('Admin registered successfully! Awaiting Master Admin verification.');
+          setError('Registration successful! Your account is pending verification and role assignment by the Master Admin. You will be able to log in once approved.');
+          return;
+        }
+        toast.success(response.data?.message || 'Master Admin registered successfully!');
+      } else {
+        toast.success('Welcome back, Admin!');
+      }
+
       dispatch(loginSuccess(response.data.user));
-      navigate('/admin'); // Clean standard admin routing
+      navigate('/admin');
 
     } catch (err) {
       console.error(err);
-      if (err.code === 'auth/email-already-in-use') setError('Email is already registered.');
-      else if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') setError('Invalid Login Credentials!');
-      else setError(err.message || 'Authentication failed.');
+      await signOut(auth).catch(() => {});
+      dispatch(logout());
+      if (err.response?.data?.code === 'ACCOUNT_PENDING_VERIFICATION') {
+        setError(err.response.data.error || 'Aapka admin account abhi verify nahi hua hai. Kripya Master Admin se account verify aur role assign karwayein.');
+        toast.warning('Account Pending Verification: Super Admin approval required.');
+      } else if (err.response?.data?.code === 'ACCOUNT_DEACTIVATED') {
+        setError(err.response.data.error || 'Aapka admin account inactive hai.');
+        toast.error('Account Deactivated');
+      } else if (err.code === 'auth/email-already-in-use') {
+        setError('Email is already registered.');
+      } else if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
+        setError('Invalid Login Credentials!');
+      } else {
+        setError(err.response?.data?.error || err.message || 'Authentication failed.');
+      }
     } finally {
       setLoading(false);
     }

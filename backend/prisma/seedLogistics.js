@@ -111,36 +111,60 @@ async function main() {
   }
   console.log(`✅ Seeded ${partners.length} Logistics Partners.`);
 
-  // 3. Seed Rate Cards (Zone A to Zone E for Delhivery)
-  const delhivery = createdPartners.find((p) => p.partnerCode === 'DELHIVERY');
-  if (delhivery) {
-    const rateCards = [
-      { zone: 'ZONE_A', baseRate: 35.0, incrementalSlabRate: 20.0, expectedSlaDays: 1 },
-      { zone: 'ZONE_B', baseRate: 45.0, incrementalSlabRate: 25.0, expectedSlaDays: 2 },
-      { zone: 'ZONE_C', baseRate: 55.0, incrementalSlabRate: 30.0, expectedSlaDays: 3 },
-      { zone: 'ZONE_D', baseRate: 65.0, incrementalSlabRate: 35.0, expectedSlaDays: 4 },
-      { zone: 'ZONE_E', baseRate: 90.0, incrementalSlabRate: 50.0, expectedSlaDays: 6 },
-    ];
+  // 3. Seed Rate Cards (Zone A to Zone E across all active partners)
+  const partnerRateSchedules = {
+    DELHIVERY: [
+      { zone: 'ZONE_A', baseRate: 35.0, incrementalSlabRate: 20.0, codChargeFixed: 30.0, fuelSurchargePercentage: 5.0, expectedSlaDays: 1 },
+      { zone: 'ZONE_B', baseRate: 45.0, incrementalSlabRate: 25.0, codChargeFixed: 30.0, fuelSurchargePercentage: 5.0, expectedSlaDays: 2 },
+      { zone: 'ZONE_C', baseRate: 55.0, incrementalSlabRate: 30.0, codChargeFixed: 35.0, fuelSurchargePercentage: 6.0, expectedSlaDays: 3 },
+      { zone: 'ZONE_D', baseRate: 65.0, incrementalSlabRate: 35.0, codChargeFixed: 35.0, fuelSurchargePercentage: 6.0, expectedSlaDays: 4 },
+      { zone: 'ZONE_E', baseRate: 90.0, incrementalSlabRate: 50.0, codChargeFixed: 45.0, fuelSurchargePercentage: 8.0, expectedSlaDays: 6 },
+    ],
+    BLUEDART: [
+      { zone: 'ZONE_A', baseRate: 55.0, incrementalSlabRate: 30.0, codChargeFixed: 40.0, fuelSurchargePercentage: 8.0, expectedSlaDays: 1 },
+      { zone: 'ZONE_B', baseRate: 68.0, incrementalSlabRate: 35.0, codChargeFixed: 40.0, fuelSurchargePercentage: 8.0, expectedSlaDays: 1 },
+      { zone: 'ZONE_C', baseRate: 85.0, incrementalSlabRate: 45.0, codChargeFixed: 45.0, fuelSurchargePercentage: 10.0, expectedSlaDays: 2 },
+      { zone: 'ZONE_D', baseRate: 105.0, incrementalSlabRate: 55.0, codChargeFixed: 50.0, fuelSurchargePercentage: 10.0, expectedSlaDays: 2 },
+      { zone: 'ZONE_E', baseRate: 140.0, incrementalSlabRate: 70.0, codChargeFixed: 60.0, fuelSurchargePercentage: 12.0, expectedSlaDays: 3 },
+    ],
+    SHADOWFAX: [
+      { zone: 'ZONE_A', baseRate: 30.0, incrementalSlabRate: 18.0, codChargeFixed: 25.0, fuelSurchargePercentage: 4.0, expectedSlaDays: 1 },
+      { zone: 'ZONE_B', baseRate: 42.0, incrementalSlabRate: 22.0, codChargeFixed: 28.0, fuelSurchargePercentage: 5.0, expectedSlaDays: 2 },
+      { zone: 'ZONE_C', baseRate: 60.0, incrementalSlabRate: 32.0, codChargeFixed: 32.0, fuelSurchargePercentage: 5.0, expectedSlaDays: 3 },
+      { zone: 'ZONE_D', baseRate: 74.0, incrementalSlabRate: 38.0, codChargeFixed: 35.0, fuelSurchargePercentage: 6.0, expectedSlaDays: 5 },
+      { zone: 'ZONE_E', baseRate: 110.0, incrementalSlabRate: 55.0, codChargeFixed: 50.0, fuelSurchargePercentage: 8.0, expectedSlaDays: 7 },
+    ],
+    FLEET_INTERNAL: [
+      { zone: 'ZONE_A', baseRate: 25.0, incrementalSlabRate: 12.0, codChargeFixed: 15.0, codChargePercentage: 0.5, fuelSurchargePercentage: 2.0, expectedSlaDays: 1 },
+      { zone: 'ZONE_B', baseRate: 38.0, incrementalSlabRate: 20.0, codChargeFixed: 20.0, codChargePercentage: 1.0, fuelSurchargePercentage: 3.0, expectedSlaDays: 2 },
+      { zone: 'ZONE_C', baseRate: 52.0, incrementalSlabRate: 26.0, codChargeFixed: 25.0, codChargePercentage: 1.0, fuelSurchargePercentage: 4.0, expectedSlaDays: 3 },
+    ],
+  };
 
-    for (const rc of rateCards) {
+  let totalRateCardsSeeded = 0;
+  for (const partner of createdPartners) {
+    const cards = partnerRateSchedules[partner.partnerCode] || [];
+    for (const rc of cards) {
       await prisma.logisticsRateCard.upsert({
         where: {
           partnerId_zone: {
-            partnerId: delhivery.id,
+            partnerId: partner.id,
             zone: rc.zone,
           },
         },
         update: rc,
         create: {
-          partnerId: delhivery.id,
+          partnerId: partner.id,
           ...rc,
         },
       });
+      totalRateCardsSeeded += 1;
     }
-    console.log(`✅ Seeded ${rateCards.length} Zonal Rate Cards for Delhivery.`);
   }
+  console.log(`✅ Seeded ${totalRateCardsSeeded} Zonal Rate Cards across ${createdPartners.length} partners.`);
 
   // 4. Seed sample Serviceable PIN Codes
+  const delhivery = createdPartners.find((p) => p.partnerCode === 'DELHIVERY');
   const samplePincodes = [
     { pincode: '110001', city: 'New Delhi', state: 'Delhi', zone: 'ZONE_A', deliverySlaDays: 1 },
     { pincode: '110020', city: 'New Delhi', state: 'Delhi', zone: 'ZONE_A', deliverySlaDays: 1 },
