@@ -247,6 +247,62 @@ export function exportSettlementsToCsv(transactions = [], summary = {}) {
 }
 
 /**
+ * 3B. Export Monthly GSTR-1 Tax & HSN Sales Report to CSV
+ */
+export function exportGstr1ToCsv(report = {}, monthLabel = 'ALL') {
+  const entries = Array.isArray(report.entries) ? report.entries : [];
+  if (entries.length === 0) return 0;
+
+  const summary = report.summary || {};
+  const headers = [
+    'Supplier GSTIN',
+    'Invoice Number',
+    'Invoice Date',
+    'Order ID',
+    'Product Title',
+    'HSN Code',
+    'Qty',
+    'GST Rate (%)',
+    'Place of Supply (State)',
+    'Supply Type',
+    'Taxable Value (INR)',
+    'CGST (INR)',
+    'SGST (INR)',
+    'IGST (INR)',
+    '1% TCS/TDS (INR)',
+    'Gross Invoice Value (INR)',
+    'Platform Commission (0%)',
+    'Order Status',
+  ];
+
+  const rows = entries.map((e) => [
+    summary.gstin || 'UNREGISTERED',
+    e.invoiceNumber,
+    formatDate(e.orderDate),
+    `#${String(e.orderId || '').toUpperCase()}`,
+    e.productTitle,
+    e.hsnCode,
+    e.qty,
+    `${e.gstRate}%`,
+    e.placeOfSupply,
+    e.taxType,
+    Number(e.taxableValue || 0).toFixed(2),
+    Number(e.cgst || 0).toFixed(2),
+    Number(e.sgst || 0).toFixed(2),
+    Number(e.igst || 0).toFixed(2),
+    Number(e.tdsAmount || 0).toFixed(2),
+    Number(e.grossValue || 0).toFixed(2),
+    '0.00',
+    e.status,
+  ]);
+
+  const safeMonth = String(monthLabel || 'ALL').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const filename = `mshoppy_gstr1_tax_report_${safeMonth}.csv`;
+  exportToCsv(filename, headers, rows);
+  return rows.length;
+}
+
+/**
  * 4. Export Returns & RTO Claims Data to CSV
  */
 export function exportReturnsToCsv(returns = []) {

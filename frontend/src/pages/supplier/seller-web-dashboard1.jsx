@@ -2,11 +2,26 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
-import supplierApiService, { clearAuthSession, getCurrentSupplier, fetchSupplierKyc } from '../../services/supplierApiService';
+import supplierApiService, {
+  clearAuthSession,
+  getCurrentSupplier,
+  fetchSupplierKyc,
+  getAuthToken,
+  getImpersonatedStore,
+  setImpersonatedStore,
+  clearImpersonatedStore,
+} from '../../services/supplierApiService';
+import { API_BASE } from '../../config/apiConfig';
 import { auth } from '../../utils/firebase';
 import { signOut } from 'firebase/auth';
 import { toast } from 'sonner';
-import { playOrderChime } from '../../utils/orderSoundChime';
+import {
+  playOrderChime,
+  isSoundAlertEnabled,
+  setSoundAlertEnabled,
+  playTestChime,
+  subscribeChimeState
+} from '../../utils/orderSoundChime';
 
 import {
   SUPPLIER_MENU,
@@ -18,9 +33,10 @@ import {
   getSupplierMenuForRole,
   isTabAllowedForRole,
 } from './supplierNavConfig';
-import { Sparkles, ShieldAlert } from 'lucide-react';
+import { Sparkles, ShieldAlert, Volume2, VolumeX, Bell, Radio, Crown, ArrowLeft, Store } from 'lucide-react';
 
 // Tab Components (Mounted inside the persistent DashboardLayout without flickers)
+import SupplierSuperAdminConsole from '../../components/supplier/superadmin/SupplierSuperAdminConsole';
 import SupplierDashboardOverview from '../../components/supplier/dashboard/SupplierDashboardOverview';
 import SellerInventory1 from './SellerInventory1';
 import SellerOrders1 from './SellerOrders1';
@@ -46,12 +62,28 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
       if (tabParam) return tabParam;
     } catch (_) {}
     const path = window.location.pathname;
+    if (path === '/supplier/super-admin') return 'super-admin';
     const match = SUPPLIER_MENU.find((m) => m.path === path);
-    return match ? match.id : 'overview';
+    if (match) {
+      if (
+        match.id === 'overview' &&
+        getStoredSupplierSubRole() === 'SUPPLIER_SUPER_ADMIN' &&
+        !getImpersonatedStore()
+      ) {
+        return 'super-admin';
+      }
+      return match.id;
+    }
+    if (getStoredSupplierSubRole() === 'SUPPLIER_SUPER_ADMIN' && !getImpersonatedStore()) {
+      return 'super-admin';
+    }
+    return 'overview';
   }, [initialTab]);
 
   const [activeTab, setActiveTab] = useState(getTabFromLocation);
   const [currentSubRole, setCurrentSubRole] = useState(getStoredSupplierSubRole);
+  const [impersonatedStore, setImpersonatedStoreState] = useState(() => getImpersonatedStore());
+  const [superAdminOwnersList, setSuperAdminOwnersList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
@@ -147,6 +179,28 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
       window.removeEventListener('supplier_permissions_changed', handlePermissionsChanged);
     };
   }, [activeTab, currentSubRole, handleTabChange]);
+
+  // Sync Super Admin Store Impersonation & Load Store List for Switcher
+  useEffect(() => {
+    const handleImpersonationChange = (e) => {
+      setImpersonatedStoreState(e?.detail ?? getImpersonatedStore());
+    };
+    window.addEventListener('supplier-impersonation-changed', handleImpersonationChange);
+    return () => window.removeEventListener('supplier-impersonation-changed', handleImpersonationChange);
+  }, []);
+
+  useEffect(() => {
+    if (currentSubRole === 'SUPPLIER_SUPER_ADMIN') {
+      supplierApiService
+        .fetchSuperAdminOwners({ status: 'ALL' })
+        .then((res) => {
+          if (res?.owners) {
+            setSuperAdminOwnersList(res.owners.filter((o) => o.approvalStatus === 'APPROVED'));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [currentSubRole]);
 
   // Load active supplier permissions from database on dashboard mount
   useEffect(() => {
@@ -281,7 +335,7 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
 
   useEffect(() => {
     loadDashboardData();
-  }, [loadDashboardData]);
+  }, [loadDashboardData, impersonatedStore?.id]);
 
   // Radar tracking in Master Hub
   const knownOrderIdsRef = useRef(new Set());
@@ -356,6 +410,85 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
     };
   }, [loadDashboardData]);
 
+  // Live Sound Chime Preferences & Audio Test
+  const [soundEnabled, setSoundEnabled] = useState(() => isSoundAlertEnabled());
+  const [isSseConnected, setIsSseConnected] = useState(false);
+
+  const toggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    setSoundAlertEnabled(next);
+    if (next) {
+      toast.success('🔊 Order sound chime enabled! You will hear a pleasant chime on every new order.');
+      playTestChime();
+    } else {
+      toast('🔇 Order sound chime muted');
+    }
+  };
+
+  const handleTestChime = () => {
+    playTestChime();
+    toast('🎵 Playing test order chime (3s bell)...', { duration: 3500 });
+  };
+
+  // Live Server-Sent Events (SSE) Stream Connection for Cross-Device / Cross-Browser Orders
+  useEffect(() => {
+    let es = null;
+    const token = getAuthToken();
+    if (!token) return;
+
+    try {
+      const cleanToken = encodeURIComponent(token);
+      const impParam =
+        currentSubRole === 'SUPPLIER_SUPER_ADMIN' && impersonatedStore?.id
+          ? `&supplierId=${encodeURIComponent(impersonatedStore.id)}`
+          : '';
+      const streamUrl = `${API_BASE}/supplier/orders/live-stream?token=${cleanToken}${impParam}`;
+      es = new EventSource(streamUrl);
+
+      es.addEventListener('connected', () => {
+        setIsSseConnected(true);
+      });
+
+      es.addEventListener('NEW_ORDER', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          const ord = payload.order;
+          if (ord?.id) {
+            knownOrderIdsRef.current.add(ord.id);
+          }
+          playOrderChime();
+          loadDashboardData(false);
+          const displayId = ord.displayId || String(ord.id).slice(-8).toUpperCase();
+          const amt = Number(ord.totalAmount || 0).toLocaleString('en-IN');
+          toast.success(
+            `🔔 New Order Received! #${displayId} (₹${amt})`,
+            {
+              duration: 10000,
+              description: `Customer: ${ord.customerName} • 1-Click to view in Orders & Dispatch`,
+              action: {
+                label: 'View in Orders',
+                onClick: () => handleTabChange('orders'),
+              },
+            }
+          );
+        } catch (parseErr) {
+          console.warn('SSE event parse error:', parseErr);
+        }
+      });
+
+      es.onerror = () => {
+        setIsSseConnected(false);
+      };
+    } catch (sseErr) {
+      console.warn('SSE stream error:', sseErr);
+    }
+
+    return () => {
+      if (es) es.close();
+    };
+  }, [loadDashboardData, handleTabChange, currentSubRole, impersonatedStore?.id]);
+
   // Safe Logout Handler
   const performLogout = async () => {
     try {
@@ -379,7 +512,9 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
     }
   };
 
+  const isSupplierSuperAdmin = currentSubRole === 'SUPPLIER_SUPER_ADMIN';
   const supplierDisplayName =
+    (isSupplierSuperAdmin && impersonatedStore?.storeName) ||
     (typeof profile?.storeName === 'string' && profile.storeName.trim()) ||
     (typeof profile?.fullName === 'string' && profile.fullName.trim()) ||
     (typeof profile?.name === 'string' && profile.name.trim()) ||
@@ -392,6 +527,8 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
     return getSupplierMenuForRole(currentSubRole);
   }, [currentSubRole]);
 
+  const storeScopeKey = impersonatedStore?.id || 'self';
+
   return (
     <DashboardLayout
       menuItems={activeMenuItems}
@@ -401,6 +538,71 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
       userName={supplierDisplayName}
       onLogout={() => setShowLogoutConfirm(true)}
     >
+      {/* Supplier Super Admin Command Banner */}
+      {isSupplierSuperAdmin && (
+        <div className="mb-3 bg-gradient-to-r from-slate-950 via-[#3b1227] to-slate-900 text-white border border-amber-400/50 rounded-xl px-4 py-2.5 shadow-md flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 bg-amber-400 text-slate-950 font-black px-2.5 py-0.5 rounded-full text-[10px] uppercase tracking-wider">
+              <Crown className="w-3 h-3" />
+              <span>SUPPLIER SUPER ADMIN MODE</span>
+            </span>
+            <span className="text-amber-100 font-semibold">
+              {impersonatedStore ? (
+                <>
+                  Operating: <strong className="text-white underline decoration-amber-400">{impersonatedStore.storeName}</strong> (100% Access)
+                </>
+              ) : (
+                'Master Console — Select any Store Owner to operate or manage all stores & teams'
+              )}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 bg-white/10 border border-white/20 rounded-lg px-2 py-1">
+              <Store className="w-3.5 h-3.5 text-amber-300" />
+              <select
+                value={impersonatedStore?.id || ''}
+                onChange={(e) => {
+                  const selectedId = e.target.value;
+                  if (!selectedId) {
+                    clearImpersonatedStore();
+                    handleTabChange('super-admin');
+                    return;
+                  }
+                  const found = superAdminOwnersList.find((o) => o.id === selectedId);
+                  if (found) {
+                    setImpersonatedStore(found);
+                    if (activeTab === 'super-admin') handleTabChange('overview');
+                    toast.success(`Switched to "${found.storeName}"`);
+                  }
+                }}
+                className="bg-transparent text-white text-xs font-bold focus:outline-none cursor-pointer pr-2"
+              >
+                <option value="" className="text-slate-900">
+                  -- Switch Store (Master View) --
+                </option>
+                {superAdminOwnersList.map((o) => (
+                  <option key={o.id} value={o.id} className="text-slate-900">
+                    {o.storeName} ({o.fullName})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {activeTab !== 'super-admin' && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('super-admin')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Super Admin Hub</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Active Sub-Role Status Pill Banner */}
       <div className="mb-4 bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2">
@@ -415,14 +617,50 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => handleTabChange('staff')}
-          className="inline-flex items-center gap-1.5 font-bold text-pink-700 hover:text-pink-800 bg-pink-50 hover:bg-pink-100 px-3 py-1 rounded-lg transition cursor-pointer text-xs"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>Switch / Test RBAC Roles</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Live Order Audio Chime Controls */}
+          <button
+            type="button"
+            onClick={toggleSound}
+            className={`inline-flex items-center gap-1.5 font-bold px-3 py-1 rounded-lg transition text-xs cursor-pointer border ${
+              soundEnabled
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
+            }`}
+            title={soundEnabled ? 'Order sound chime is active (Plays on incoming orders)' : 'Order sound chime is muted'}
+          >
+            {soundEnabled ? (
+              <>
+                <Volume2 className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
+                <span>Chime: ON</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+                <span>Chime: MUTED</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTestChime}
+            className="inline-flex items-center gap-1.5 font-bold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg transition text-xs cursor-pointer shadow-2xs"
+            title="Test the 3-second merchant order notification sound"
+          >
+            <Bell className="w-3.5 h-3.5 text-[#b7004d]" />
+            <span>Test Chime 🎵</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleTabChange('staff')}
+            className="inline-flex items-center gap-1.5 font-bold text-pink-700 hover:text-pink-800 bg-pink-50 hover:bg-pink-100 px-3 py-1 rounded-lg transition cursor-pointer text-xs"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Switch / Test RBAC Roles</span>
+          </button>
+        </div>
       </div>
 
       {!isAllowed ? (
@@ -465,9 +703,17 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
         </div>
       ) : (
         <>
+          {/* 0. Exclusive Supplier Super Admin Master Console */}
+          {activeTab === 'super-admin' && isSupplierSuperAdmin && (
+            <SupplierSuperAdminConsole
+              onEnterStore={() => handleTabChange('overview')}
+            />
+          )}
+
           {/* 1. Overview Tab */}
           {activeTab === 'overview' && (
             <SupplierDashboardOverview
+              key={`overview-${storeScopeKey}`}
               onNavigateTab={handleTabChange}
               stats={stats}
               products={products}
@@ -482,57 +728,58 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
 
           {/* 2. Inventory / Products Catalog Tab */}
           {activeTab === 'inventory' && (
-            <SellerInventory1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerInventory1 key={`inv-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 3. Orders & Dispatch Tab */}
           {activeTab === 'orders' && (
-            <SellerOrders1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerOrders1 key={`ord-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 4. Settlements & Payouts Tab */}
           {activeTab === 'finance' && (
-            <SellerSettlements1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerSettlements1 key={`fin-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 5. Dropship Fulfillment Tab */}
           {activeTab === 'dropship' && (
-            <SellerDropship1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerDropship1 key={`drop-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 6. Returns & RTO Hub Tab */}
           {activeTab === 'returns' && (
-            <SellerReturns1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerReturns1 key={`ret-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 6b. Customer Ratings & Reviews Tab */}
           {activeTab === 'reviews' && (
-            <SellerReviews1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerReviews1 key={`rev-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 7. Add Product Tab */}
           {activeTab === 'add-product' && (
-            <SellerAddProduct1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerAddProduct1 key={`add-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 8. Supplier KYC Hub Tab */}
           {activeTab === 'kyc' && (
-            <SellerKyc1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerKyc1 key={`kyc-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 9. Sales Analytics Tab */}
           {activeTab === 'analytics' && (
-            <SellerAnalytics1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerAnalytics1 key={`ana-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 10. Store Profile & Bank Tab */}
           {activeTab === 'profile' && (
-            <SellerProfile1 embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
+            <SellerProfile1 key={`prof-${storeScopeKey}`} embedded onNavigate={handleNav} onNavigateTab={handleTabChange} />
           )}
 
           {/* 11. Team & RBAC Permissions Tab */}
           {activeTab === 'staff' && (
             <SellerStaffManagement
+              key={`staff-${storeScopeKey}`}
               currentSubRole={currentSubRole}
               onRoleChange={(newRole) => {
                 setStoredSupplierSubRole(newRole);

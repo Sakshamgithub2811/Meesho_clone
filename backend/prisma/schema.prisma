@@ -89,6 +89,8 @@ model Profile {
   permissions      Json?    @default("[]")
   station          String?  @default("Main Office & Hub")
   parentSupplierId String?  @map("parent_supplier_id")
+  approvalStatus   String?  @default("APPROVED") @map("approval_status")
+  rejectionReason  String?  @map("rejection_reason")
 
   addresses       Address[]
   orders          Order[]

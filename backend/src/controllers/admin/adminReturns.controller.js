@@ -354,3 +354,239 @@ export const updateReturnStatus = async (req, res) => {
     });
   }
 };
+
+/**
+ * 4. GET ALL SPF (SUPPLIER PROTECTION FUND) CLAIMS FOR ADMIN
+ * GET /api/v1/admin-returns/spf-claims
+ */
+export const getAllSpfClaims = async (req, res) => {
+  try {
+    const { status, search } = req.query;
+
+    const params = [];
+    const conditions = [];
+
+    if (status && status.toUpperCase() !== 'ALL') {
+      params.push(status.toUpperCase());
+      conditions.push(`c.status = $${params.length}`);
+    }
+
+    if (search && search.trim()) {
+      params.push(`%${search.trim()}%`);
+      const idx = `$${params.length}`;
+      conditions.push(`(
+        c.id ILIKE ${idx}
+        OR c.order_id ILIKE ${idx}
+        OR c.product_title ILIKE ${idx}
+        OR c.claim_type ILIKE ${idx}
+        OR COALESCE(p.store_name, '') ILIKE ${idx}
+        OR COALESCE(p.full_name, '') ILIKE ${idx}
+      )`);
+    }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT
+        c.id,
+        c.store_id AS "storeId",
+        c.order_id AS "orderId",
+        c.return_request_id AS "returnRequestId",
+        c.product_title AS "productTitle",
+        c.product_image AS "productImage",
+        c.claim_type AS "claimType",
+        c.claim_amount AS "claimAmount",
+        c.description,
+        c.unboxing_proof_urls AS "proofUrls",
+        c.status,
+        c.compensation_utr AS "compensationUtr",
+        c.reviewer_notes AS "reviewerNotes",
+        c.created_at AS "createdAt",
+        c.updated_at AS "updatedAt",
+        COALESCE(p.store_name, p.full_name, 'Supplier Store') AS "storeName",
+        p.email AS "storeEmail",
+        p.phone AS "storePhone"
+      FROM store_spf_claims c
+      LEFT JOIN profiles p ON p.id = c.store_id
+      ${whereSql}
+      ORDER BY
+        CASE WHEN c.status = 'UNDER_REVIEW' THEN 0 ELSE 1 END,
+        c.created_at DESC
+    `, ...params);
+
+    const allStatsRows = await prisma.$queryRawUnsafe(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status = 'UNDER_REVIEW')::int AS "underReview",
+        COUNT(*) FILTER (WHERE status = 'APPROVED')::int AS approved,
+        COUNT(*) FILTER (WHERE status = 'REJECTED')::int AS rejected,
+        COALESCE(SUM(claim_amount) FILTER (WHERE status = 'APPROVED'), 0)::float AS "totalApprovedAmount"
+      FROM store_spf_claims
+    `);
+
+    const claims = rows.map((r) => {
+      let urls = r.proofUrls;
+      if (typeof urls === 'string') {
+        try { urls = JSON.parse(urls); } catch (_) { urls = []; }
+      }
+      return {
+        ...r,
+        claimAmount: Number(r.claimAmount || 0),
+        proofUrls: Array.isArray(urls) ? urls : [],
+      };
+    });
+
+    const s = allStatsRows?.[0] || {};
+    return res.status(200).json({
+      success: true,
+      stats: {
+        totalClaims: Number(s.total || 0),
+        underReview: Number(s.underReview || 0),
+        approved: Number(s.approved || 0),
+        rejected: Number(s.rejected || 0),
+        totalApprovedAmount: Number(s.totalApprovedAmount || 0),
+      },
+      claims,
+    });
+  } catch (error) {
+    console.error('Error fetching admin SPF claims:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch SPF protection claims',
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * 5. RESOLVE (APPROVE / REJECT) AN SPF CLAIM WITH WALLET REIMBURSEMENT + UTR
+ * PATCH /api/v1/admin-returns/spf-claims/:id
+ */
+export const resolveSpfClaim = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { action, approvedAmount, utrNumber, reviewerNotes } = req.body;
+
+    const normalizedAction = String(action || '').trim().toUpperCase();
+    if (!['APPROVE', 'APPROVED', 'REJECT', 'REJECTED'].includes(normalizedAction)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid action. Use APPROVE or REJECT.',
+      });
+    }
+
+    const isApprove = normalizedAction.startsWith('APPROV');
+
+    const existingRows = await prisma.$queryRawUnsafe(`
+      SELECT
+        id, store_id AS "storeId", order_id AS "orderId",
+        claim_type AS "claimType", claim_amount AS "claimAmount",
+        status, product_title AS "productTitle"
+      FROM store_spf_claims
+      WHERE id = $1
+      LIMIT 1
+    `, id);
+
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'SPF claim not found' });
+    }
+
+    const existing = existingRows[0];
+    if (existing.status === 'APPROVED' && isApprove) {
+      return res.status(400).json({
+        success: false,
+        message: 'This SPF claim has already been approved and reimbursed.',
+      });
+    }
+
+    const creditAmount = approvedAmount !== undefined && !isNaN(parseFloat(approvedAmount))
+      ? Math.max(0, parseFloat(approvedAmount))
+      : Number(existing.claimAmount || 0);
+
+    const cleanUtr = isApprove
+      ? (utrNumber && utrNumber.trim()
+          ? utrNumber.trim().toUpperCase()
+          : `SPF-UTR-${Date.now().toString().slice(-8)}`)
+      : `SPF-REJ-${Date.now().toString().slice(-6)}`;
+
+    const finalStatus = isApprove ? 'APPROVED' : 'REJECTED';
+    const finalNotes = (reviewerNotes && reviewerNotes.trim())
+      || (isApprove
+        ? `Approved for 100% SPF Protection payout (₹${creditAmount.toLocaleString('en-IN')}).`
+        : 'Claim rejected after unboxing evidence review.');
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`
+        UPDATE store_spf_claims
+        SET status = $1,
+            claim_amount = $2,
+            compensation_utr = $3,
+            reviewer_notes = $4,
+            updated_at = NOW()
+        WHERE id = $5
+      `, finalStatus, creditAmount, cleanUtr, finalNotes, id);
+
+      if (isApprove && existing.storeId && creditAmount > 0) {
+        const wallet = await tx.wallet.upsert({
+          where: { userId: existing.storeId },
+          update: { balance: { increment: creditAmount } },
+          create: { userId: existing.storeId, balance: creditAmount, pending: 0.0 },
+        });
+
+        await tx.walletTransaction.create({
+          data: {
+            walletId: wallet.id,
+            amount: creditAmount,
+            type: 'credit',
+            description: `SPF Protection Compensation Credited (UTR: ${cleanUtr}) | Claim #${id.slice(-8).toUpperCase()} | Order #${String(existing.orderId || '').slice(-8).toUpperCase()}`,
+            orderId: existing.orderId || null,
+          },
+        });
+      }
+
+      if (existing.storeId) {
+        await tx.notification.create({
+          data: {
+            userId: existing.storeId,
+            title: isApprove ? '🛡️ SPF Claim Approved & Credited!' : '🛡️ SPF Claim Review Update',
+            body: isApprove
+              ? `₹${creditAmount.toLocaleString('en-IN')} has been credited to your supplier ledger for "${existing.productTitle || 'Return Item'}" (UTR: ${cleanUtr}).`
+              : `Your SPF claim #${id.slice(-8).toUpperCase()} was rejected. Reason: ${finalNotes}`,
+            type: 'earning',
+            data: { claimId: id, orderId: existing.orderId, status: finalStatus, utr: cleanUtr, amount: creditAmount },
+          },
+        }).catch(() => {});
+      }
+    });
+
+    await logAdminAction({
+      adminEmail: req.user?.email || 'admin@meesho.com',
+      adminName: req.user?.fullName || 'Super Admin',
+      action: `SPF_CLAIM_${finalStatus}`,
+      targetType: 'SPF_CLAIM',
+      targetId: id,
+      details: `SPF Claim #${id.slice(-8)} (${existing.claimType}) marked ${finalStatus}. Amount: ₹${creditAmount}, UTR: ${cleanUtr}`,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: isApprove
+        ? `SPF Claim approved! ₹${creditAmount.toLocaleString('en-IN')} credited to supplier wallet (UTR: ${cleanUtr}).`
+        : 'SPF Claim rejected and supplier notified.',
+      claim: {
+        id,
+        status: finalStatus,
+        claimAmount: creditAmount,
+        compensationUtr: cleanUtr,
+        reviewerNotes: finalNotes,
+      },
+    });
+  } catch (error) {
+    console.error('Error resolving SPF claim:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to resolve SPF protection claim',
+      error: error.message,
+    });
+  }
+};

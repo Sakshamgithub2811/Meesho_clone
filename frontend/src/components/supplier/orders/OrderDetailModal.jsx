@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, User, MapPin, Printer } from 'lucide-react';
+import { X, User, MapPin, Printer, ShieldCheck, Truck, Clock } from 'lucide-react';
 
 export default function OrderDetailModal({
   order,
@@ -9,6 +9,10 @@ export default function OrderDetailModal({
   onPrintSlip,
 }) {
   if (!order) return null;
+
+  const shippingObj = typeof order.shippingAddress === 'string'
+    ? (() => { try { return JSON.parse(order.shippingAddress); } catch (_) { return {}; } })()
+    : (order.shippingAddress || {});
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
@@ -50,6 +54,38 @@ export default function OrderDetailModal({
               </div>
             )}
           </div>
+
+          {/* Staff Fulfillment & Dispatch Audit Trail */}
+          {(shippingObj.dispatchedBy || shippingObj.awb) && (
+            <div className="p-4 rounded-2xl bg-slate-900 text-white space-y-2 border border-slate-800 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Staff Fulfillment &amp; Dispatch Audit
+                </span>
+                {shippingObj.dispatchedAt && (
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    {new Date(shippingObj.dispatchedAt).toLocaleString('en-IN')}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs pt-1 border-t border-slate-800">
+                <div>
+                  <span className="text-slate-400 block text-[10px]">Packed &amp; Dispatched By:</span>
+                  <span className="font-bold text-slate-100">{shippingObj.dispatchedBy || 'Warehouse Team'}</span>
+                  {shippingObj.dispatchedStation && (
+                    <span className="block text-[10px] text-indigo-300 font-medium">📍 {shippingObj.dispatchedStation}</span>
+                  )}
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px]">Logistics Partner &amp; AWB:</span>
+                  <span className="font-mono font-bold text-emerald-400">{shippingObj.awb || 'Auto Assigned'}</span>
+                  <span className="block text-[10px] text-slate-400">🚚 {shippingObj.courierPartner || 'Surface Logistics'}</span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Items in Order (with Per-Item Status Control) */}
           <div>

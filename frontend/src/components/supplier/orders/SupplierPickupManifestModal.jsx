@@ -218,7 +218,7 @@ export default function SupplierPickupManifestModal({
                     const firstItem = ord.items?.[0] || {};
                     const title = firstItem.product?.title || firstItem.productTitle || 'Catalog Product';
                     const displayId = String(ord.id || ord.orderId || '').slice(-8).toUpperCase();
-                    const awb = ord.awb || `AWB-${displayId}-DEL`;
+                    const awb = ord.shippingAddress?.awb || ord.shippingAddress?.trackingNumber || ord.awb || `DEL-${displayId}`;
                     const city = ord.shippingAddress?.city || ord.city || 'India';
                     const payment = (ord.paymentMethod || 'PREPAID').toUpperCase();
                     const price = ord.totalAmount || ord.price || 0;

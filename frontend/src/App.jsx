@@ -71,19 +71,8 @@ import SwiftRoute from './pages/delivery & driver logistics/swiftroute';
 import DriverReversePickup from './pages/delivery & driver logistics/driver_reverse_pickup';
 
 // Supplier Hub Pages
-import AddCategorySupplier from './pages/supplier/add_category_supplier';
+// Seller & Supplier Portal Pages (Mehak Branch)
 import SellerWebDashboard1 from './pages/supplier/seller-web-dashboard1';
-import SellerInventory1 from './pages/supplier/SellerInventory1';
-import SellerOrders1 from './pages/supplier/SellerOrders1';
-import SellerDropship1 from './pages/supplier/SellerDropship1';
-import SellerReturns1 from './pages/supplier/SellerReturns1';
-import SellerAddProduct1 from './pages/supplier/SellerAddProduct1';
-import SellerProfile1 from './pages/supplier/SellerProfile1';
-import SellerKyc1 from './pages/supplier/SellerKyc1';
-import SellerSettlements1 from './pages/supplier/SellerSettlements1';
-import SellerAnalytics1 from './pages/supplier/SellerAnalytics1';
-import SupplierReturnsRTO from './pages/supplier/SupplierReturnsRTO';
-import SupplierRotLedger from './pages/supplier/SupplierRotLedger';
 import CustomerOrderSupplierFulfilment from './pages/supplier/CustomerOrderSupplierFulfilment';
 import SupplierLogin from './pages/supplier/SupplierLogin';
 import SupplierRegister from './pages/supplier/SupplierRegister';
@@ -1120,7 +1109,8 @@ function AppRoutes() {
         <Route path="/supplier/analytics" element={<SellerWebDashboard1 initialTab="analytics" onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/supplier/profile" element={<SellerWebDashboard1 initialTab="profile" onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/supplier/staff" element={<SellerWebDashboard1 initialTab="staff" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/add-category" element={<AddCategorySupplier onBack={handleBack} onSaveCategory={() => handleNav('/supplier/inventory')} />} />
+        <Route path="/supplier/super-admin" element={<SellerWebDashboard1 initialTab="super-admin" onNavigate={handleNav} onBack={handleBack} />} />
+        <Route path="/add-category" element={<Navigate to="/supplier/products/add" replace />} />
 
         {/* ── LEGACY SUPPLIER HYPHENATED ROUTE REDIRECTS (FOR ZERO BROKEN LINKS) ── */}
         <Route path="/seller-web-dashboard1" element={<Navigate to="/supplier/dashboard" replace />} />
@@ -1169,10 +1159,7 @@ function AppRoutes() {
         <Route path="/supplier-profile" element={<Navigate to="/supplier/profile" replace />} />
         <Route path="/supplier-profile1" element={<Navigate to="/supplier/profile" replace />} />
         <Route path="/seller-profile1" element={<Navigate to="/supplier/profile" replace />} />
-        <Route
-          path="/supplier-rot-ledger"
-          element={<SupplierRotLedger onNavigate={handleNav} onBack={handleBack} />}
-        />
+        <Route path="/supplier-rot-ledger" element={<Navigate to="/supplier/returns" replace />} />
         <Route
           path="/dropship-fulfilment"
           element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}

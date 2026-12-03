@@ -10,6 +10,8 @@ import ReturnsStatsGrid from './ReturnsStatsGrid';
 import FilterBar from '../../common/FilterBar';
 import ReturnsTable from './ReturnsTable';
 import ReturnReviewModal from './ReturnReviewModal';
+import AdminSpfClaimsSection from './AdminSpfClaimsSection';
+import { RotateCcw, ShieldAlert } from 'lucide-react';
 
 const RETURN_STATUS_TABS = [
   { id: 'ALL', label: 'All Requests' },
@@ -42,6 +44,8 @@ export default function AdminReturnsManagement() {
   // Selected Return for review modal
   const [selectedReturn, setSelectedReturn] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [sectionMode, setSectionMode] = useState('returns'); // 'returns' | 'spf_claims'
+  const [spfPendingCount, setSpfPendingCount] = useState(0);
 
   // Format currency helper
   const formatCurrency = (amount) => {
@@ -107,6 +111,16 @@ export default function AdminReturnsManagement() {
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
       fetchReturns();
+      // Sync pending SPF claims badge on mount
+      Promise.resolve(auth.currentUser?.getIdToken() || currentUser?.id).then((tok) => {
+        if (!tok) return;
+        axios
+          .get(`${API_V1_BASE}/admin-returns/spf-claims`, { headers: { Authorization: `Bearer ${tok}` } })
+          .then((r) => {
+            if (r.data?.stats) setSpfPendingCount(Number(r.data.stats.underReview || 0));
+          })
+          .catch(() => {});
+      });
     }
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {
@@ -188,44 +202,88 @@ export default function AdminReturnsManagement() {
 
   return (
     <div className="space-y-6">
-      {/* ── 1. KPI STATS CARDS ────────────────────────────────────────── */}
-      <ReturnsStatsGrid stats={stats} />
+      {/* Mode Switcher: Customer Returns vs Supplier SPF Claims */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setSectionMode('returns')}
+          className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 transition cursor-pointer ${
+            sectionMode === 'returns'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>Customer Return Requests</span>
+        </button>
 
-      {/* ── 2. FILTER & SEARCH BAR ────────────────────────────────────── */}
-      <FilterBar
-        searchPlaceholder="Search by claim ID, order ID, customer, or reason..."
-        searchValue={searchTerm}
-        onSearchChange={setSearchTerm}
-        tabs={RETURN_STATUS_TABS}
-        activeTab={statusFilter}
-        onTabChange={setStatusFilter}
-        totalCount={returns.length}
-        countLabel="Return Claims"
-        onRefresh={() => fetchReturns(true)}
-        refreshing={refreshing}
-        onExport={handleExportReturns}
-        exportLabel="Export Returns"
-      />
+        <button
+          type="button"
+          onClick={() => setSectionMode('spf_claims')}
+          className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 transition cursor-pointer ${
+            sectionMode === 'spf_claims'
+              ? 'bg-purple-700 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <ShieldAlert className="w-3.5 h-3.5" />
+          <span>Supplier SPF Protection Claims</span>
+          {spfPendingCount > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-400 text-slate-900 font-black">
+              {spfPendingCount} Pending
+            </span>
+          )}
+        </button>
+      </div>
 
-      {/* ── 3. RETURNS DATA TABLE ─────────────────────────────────────── */}
-      <ReturnsTable
-        returns={returns}
-        loading={loading}
-        onOpenReview={(ret) => setSelectedReturn(ret)}
-        formatDate={formatDate}
-        formatCurrency={formatCurrency}
-      />
-
-      {/* ── 4. RETURN REVIEW & CLAIM MODAL ────────────────────────────── */}
-      {selectedReturn && (
-        <ReturnReviewModal
-          returnReq={selectedReturn}
-          onClose={() => setSelectedReturn(null)}
-          onUpdateStatus={handleUpdateStatus}
-          actionLoading={actionLoading}
-          formatDate={formatDate}
+      {sectionMode === 'spf_claims' ? (
+        <AdminSpfClaimsSection
           formatCurrency={formatCurrency}
+          formatDate={formatDate}
+          onStatsSync={(s) => setSpfPendingCount(Number(s?.underReview || 0))}
         />
+      ) : (
+        <>
+          {/* ── 1. KPI STATS CARDS ────────────────────────────────────────── */}
+          <ReturnsStatsGrid stats={stats} />
+
+          {/* ── 2. FILTER & SEARCH BAR ────────────────────────────────────── */}
+          <FilterBar
+            searchPlaceholder="Search by claim ID, order ID, customer, or reason..."
+            searchValue={searchTerm}
+            onSearchChange={setSearchTerm}
+            tabs={RETURN_STATUS_TABS}
+            activeTab={statusFilter}
+            onTabChange={setStatusFilter}
+            totalCount={returns.length}
+            countLabel="Return Claims"
+            onRefresh={() => fetchReturns(true)}
+            refreshing={refreshing}
+            onExport={handleExportReturns}
+            exportLabel="Export Returns"
+          />
+
+          {/* ── 3. RETURNS DATA TABLE ─────────────────────────────────────── */}
+          <ReturnsTable
+            returns={returns}
+            loading={loading}
+            onOpenReview={(ret) => setSelectedReturn(ret)}
+            formatDate={formatDate}
+            formatCurrency={formatCurrency}
+          />
+
+          {/* ── 4. RETURN REVIEW & CLAIM MODAL ────────────────────────────── */}
+          {selectedReturn && (
+            <ReturnReviewModal
+              returnReq={selectedReturn}
+              onClose={() => setSelectedReturn(null)}
+              onUpdateStatus={handleUpdateStatus}
+              actionLoading={actionLoading}
+              formatDate={formatDate}
+              formatCurrency={formatCurrency}
+            />
+          )}
+        </>
       )}
     </div>
   );

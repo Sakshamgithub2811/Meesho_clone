@@ -54,6 +54,7 @@ app.use(cors({
     'x-user-phone',
     'x-user-email',
     'x-requested-with',
+    'x-impersonate-supplier-id',
     'Accept',
     'Origin'
   ],
@@ -61,11 +62,13 @@ app.use(cors({
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// Static uploads directory for product images (supports local & Vercel /tmp)
+// Static uploads directory for product images & SPF proofs (supports local, cwd, & Vercel /tmp)
 const localUploads = path.join(__dirname, 'uploads');
+const cwdUploads = path.resolve('uploads');
 const tmpUploads = path.join(os.tmpdir(), 'uploads');
-if (fs.existsSync(localUploads)) {
-  app.use('/uploads', express.static(localUploads));
+app.use('/uploads', express.static(localUploads));
+if (cwdUploads !== localUploads) {
+  app.use('/uploads', express.static(cwdUploads));
 }
 app.use('/uploads', express.static(tmpUploads));
 

@@ -93,6 +93,11 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
   const [manifestModalOpen, setManifestModalOpen] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
 
+  // Multi-Order Batch Selection & Bulk Actions
+  const [selectedOrderIds, setSelectedOrderIds] = useState(new Set());
+  const [isBatchPrinting, setIsBatchPrinting] = useState(false);
+  const [isBulkUpdating, setIsBulkUpdating] = useState(false);
+
   // Real-Time Radar & Sound Chime Alert States
   const [soundEnabled, setSoundEnabled] = useState(isSoundAlertEnabled);
   const [isChimeRinging, setIsChimeRinging] = useState(false);
@@ -345,6 +350,84 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
       loadOrders(true);
     } catch (err) {
       console.warn('Batch handover error:', err);
+    }
+  };
+
+  // Toggle single order selection
+  const handleToggleSelectOrder = (id) => {
+    setSelectedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Toggle select all filtered orders
+  const handleToggleSelectAll = () => {
+    if (selectedOrderIds.size === filteredOrders.length && filteredOrders.length > 0) {
+      setSelectedOrderIds(new Set());
+    } else {
+      setSelectedOrderIds(new Set(filteredOrders.map((o) => o.id)));
+    }
+  };
+
+  // Batch Print 4x6 Labels (Single consolidated PDF)
+  const handleBatchPrintLabels = async () => {
+    const ids = Array.from(selectedOrderIds);
+    if (ids.length === 0) {
+      toast.error('Please select at least one order to print labels.');
+      return;
+    }
+    try {
+      setIsBatchPrinting(true);
+      toast.info(`Generating consolidated 4x6 thermal labels for ${ids.length} orders...`);
+      await supplierApiService.downloadBatchShippingLabels(ids);
+      toast.success(`Successfully downloaded single combined PDF with ${ids.length} shipping labels!`);
+    } catch (err) {
+      console.error('Batch print error:', err);
+      toast.error(err.message || 'Failed to download batch shipping labels');
+    } finally {
+      setIsBatchPrinting(false);
+    }
+  };
+
+  // Bulk Mark as Shipped
+  const handleBulkMarkShipped = async () => {
+    const ids = Array.from(selectedOrderIds);
+    if (ids.length === 0) {
+      toast.error('Please select at least one order to mark as shipped.');
+      return;
+    }
+    try {
+      setIsBulkUpdating(true);
+      const res = await supplierApiService.bulkUpdateSupplierOrderStatus(ids, 'SHIPPED');
+      toast.success(res.message || `Successfully marked ${ids.length} orders as SHIPPED with AWB tracking!`);
+      setSelectedOrderIds(new Set());
+      await loadOrders(true);
+    } catch (err) {
+      console.error('Bulk ship error:', err);
+      toast.error(err.message || 'Failed to bulk update orders to shipped');
+    } finally {
+      setIsBulkUpdating(false);
+    }
+  };
+
+  // Bulk Confirm
+  const handleBulkConfirm = async () => {
+    const ids = Array.from(selectedOrderIds);
+    if (ids.length === 0) return;
+    try {
+      setIsBulkUpdating(true);
+      const res = await supplierApiService.bulkUpdateSupplierOrderStatus(ids, 'CONFIRMED');
+      toast.success(res.message || `Successfully confirmed ${ids.length} orders!`);
+      setSelectedOrderIds(new Set());
+      await loadOrders(true);
+    } catch (err) {
+      console.error('Bulk confirm error:', err);
+      toast.error(err.message || 'Failed to bulk confirm orders');
+    } finally {
+      setIsBulkUpdating(false);
     }
   };
 
@@ -624,7 +707,16 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50/70 text-slate-400 font-semibold uppercase tracking-wider border-b border-slate-100">
-                    <th className="py-4 px-5">Order ID & Date</th>
+                    <th className="py-4 px-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        title="Select all filtered orders"
+                        checked={filteredOrders.length > 0 && selectedOrderIds.size === filteredOrders.length}
+                        onChange={handleToggleSelectAll}
+                        className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-4 px-4">Order ID & Logistics</th>
                     <th className="py-4 px-4">Customer</th>
                     <th className="py-4 px-4">Ordered Items</th>
                     <th className="py-4 px-4">Total Amount</th>
@@ -645,9 +737,22 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
                     const itemTitle = firstItem?.product?.title || firstItem?.productTitle || 'Catalog Product';
                     const itemsCount = itemsList.length || 1;
 
+                    const shippingAwb = ord.shippingAddress?.awb || ord.shippingAddress?.trackingNumber;
+                    const shippingCourier = ord.shippingAddress?.courierPartner || ord.shippingAddress?.courier;
+                    const isSelected = selectedOrderIds.has(ord.id);
+
                     return (
-                      <tr key={ord.id} className="hover:bg-slate-50/60 transition-colors group">
-                        <td className="py-4 px-5">
+                      <tr key={ord.id} className={`hover:bg-slate-50/60 transition-colors group ${isSelected ? 'bg-indigo-50/40' : ''}`}>
+                        <td className="py-4 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            title={`Select order #${String(ord.id).slice(-8).toUpperCase()}`}
+                            checked={isSelected}
+                            onChange={() => handleToggleSelectOrder(ord.id)}
+                            className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-4 px-4">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono font-bold text-slate-900 block text-xs">
                               #{String(ord.id).slice(-8).toUpperCase()}
@@ -659,9 +764,23 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
                               </span>
                             )}
                           </div>
-                          <span className="text-[11px] text-slate-400 font-medium">
+                          <span className="text-[11px] text-slate-400 font-medium block">
                             {ord.createdAt ? new Date(ord.createdAt).toLocaleDateString('en-IN') : 'Recent'}
                           </span>
+                          {/* Courier Partner & AWB Tracking Badge */}
+                          {shippingAwb && (
+                            <div className="mt-1 flex items-center gap-1 flex-wrap">
+                              <span className="inline-flex items-center gap-1 font-mono text-[9px] font-bold bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded border border-indigo-100" title={`AWB Tracking: ${shippingAwb}`}>
+                                <Truck className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                                <span>{shippingAwb}</span>
+                              </span>
+                              {shippingCourier && (
+                                <span className="text-[9px] text-slate-400 font-medium truncate max-w-[120px]" title={shippingCourier}>
+                                  {shippingCourier}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-4 px-4">
@@ -767,6 +886,79 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
             </div>
           )}
         </div>
+
+        {/* Sticky Floating Bulk Action Bar (Meesho Batch Operations) */}
+        {selectedOrderIds.size > 0 && (
+          <div className="sticky bottom-6 z-40 mx-auto max-w-4xl bg-slate-900/95 backdrop-blur-md text-white px-5 py-3.5 rounded-2xl shadow-2xl border border-slate-700 flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200">
+            <div className="flex items-center gap-3">
+              <span className="px-3 py-1 rounded-full bg-indigo-500 text-white text-xs font-black shadow-xs">
+                {selectedOrderIds.size} Selected
+              </span>
+              <span className="text-xs text-slate-300 hidden sm:inline">
+                Batch operations for high-volume order dispatch
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Batch Print 4x6 Labels (Single consolidated PDF) */}
+              <button
+                type="button"
+                disabled={isBatchPrinting}
+                onClick={handleBatchPrintLabels}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs transition shadow-md shadow-indigo-600/30 cursor-pointer disabled:opacity-50"
+                title="Download single combined PDF with 4x6 thermal shipping labels for all selected orders"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{isBatchPrinting ? 'Generating PDF...' : 'Batch Print 4x6 Labels (Single PDF)'}</span>
+              </button>
+
+              {/* Bulk Ship */}
+              <button
+                type="button"
+                disabled={isBulkUpdating}
+                onClick={handleBulkMarkShipped}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-xs transition shadow-md shadow-blue-600/30 cursor-pointer disabled:opacity-50"
+                title="Assign AWB & Mark all selected orders as SHIPPED"
+              >
+                <Truck className="w-3.5 h-3.5" />
+                <span>{isBulkUpdating ? 'Updating...' : 'Bulk Ship'}</span>
+              </button>
+
+              {/* Bulk Confirm */}
+              <button
+                type="button"
+                disabled={isBulkUpdating}
+                onClick={handleBulkConfirm}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 font-bold text-xs transition border border-slate-700 cursor-pointer"
+                title="Confirm all selected orders"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Confirm</span>
+              </button>
+
+              {/* Pickup Manifest */}
+              <button
+                type="button"
+                onClick={() => setManifestModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-amber-300 font-bold text-xs transition border border-slate-700 cursor-pointer"
+                title="Open Logistics Courier Handover Manifest"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Manifest</span>
+              </button>
+
+              {/* Deselect All */}
+              <button
+                type="button"
+                onClick={() => setSelectedOrderIds(new Set())}
+                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                title="Clear selection"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Detailed Order Modal */}
         <OrderDetailModal

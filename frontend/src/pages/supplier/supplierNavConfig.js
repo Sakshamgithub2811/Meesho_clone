@@ -11,9 +11,32 @@ import {
   LineChart,
   Star,
   Users,
+  Crown,
 } from 'lucide-react';
 
 export const SUPPLIER_ROLES = {
+  SUPPLIER_SUPER_ADMIN: {
+    id: 'SUPPLIER_SUPER_ADMIN',
+    label: 'Supplier Super Admin',
+    shortLabel: 'Super Admin',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
+    description: 'Platform-wide Supplier Command: Manage all Store Owners, approve registrations, inspect teams & operate any store with 100% access.',
+    allowedTabs: [
+      'super-admin',
+      'overview',
+      'inventory',
+      'orders',
+      'finance',
+      'dropship',
+      'returns',
+      'reviews',
+      'add-product',
+      'kyc',
+      'analytics',
+      'profile',
+      'staff',
+    ],
+  },
   OWNER: {
     id: 'OWNER',
     label: 'Store Owner (Admin)',
@@ -84,6 +107,14 @@ export const SUPPLIER_ROLES = {
   },
 };
 
+// Exclusive Super Admin Menu Item (Rendered ONLY for SUPPLIER_SUPER_ADMIN)
+export const SUPPLIER_SUPER_ADMIN_MENU_ITEM = {
+  id: 'super-admin',
+  label: '👑 Super Admin: Stores & Teams',
+  icon: Crown,
+  path: '/supplier/super-admin',
+};
+
 // Categorized Nested Supplier Master Menu (Collapsible Category-Wise Groups)
 export const SUPPLIER_MENU = [
   // 1. Overview Hub
@@ -140,6 +171,9 @@ export const SUPPLIER_MENU = [
 // Deep find extension on SUPPLIER_MENU so existing single-level lookups match children seamlessly
 const _originalFind = SUPPLIER_MENU.find.bind(SUPPLIER_MENU);
 SUPPLIER_MENU.find = function (predicate, thisArg) {
+  if (predicate.call(thisArg, SUPPLIER_SUPER_ADMIN_MENU_ITEM)) {
+    return SUPPLIER_SUPER_ADMIN_MENU_ITEM;
+  }
   const match = _originalFind(predicate, thisArg);
   if (match) return match;
   for (const item of this) {
@@ -166,8 +200,11 @@ export function getStoredSupplierSubRole() {
         const u = JSON.parse(rawUser);
         if (u && u.supplierRole && SUPPLIER_ROLES[u.supplierRole]) {
           const storedSubRole = localStorage.getItem(SUBROLE_STORAGE_KEY);
-          // If stored subrole is stale and user is an OWNER, heal localStorage immediately
-          if (!storedSubRole || (u.supplierRole === 'OWNER' && storedSubRole !== 'OWNER')) {
+          if (
+            !storedSubRole ||
+            u.supplierRole === 'SUPPLIER_SUPER_ADMIN' ||
+            (u.supplierRole === 'OWNER' && storedSubRole !== 'OWNER')
+          ) {
             localStorage.setItem(SUBROLE_STORAGE_KEY, u.supplierRole);
             return u.supplierRole;
           }
@@ -227,7 +264,8 @@ export function setStoredSupplierPermissions(permissions) {
  * Get filtered supplier navigation menu based on active role and optional custom permissions
  */
 export function getSupplierMenuForRole(role = 'OWNER', customPermissions = null) {
-  const perms = customPermissions || getStoredSupplierPermissions();
+  const isSuperAdmin = String(role).toUpperCase() === 'SUPPLIER_SUPER_ADMIN';
+  const perms = isSuperAdmin ? null : (customPermissions || getStoredSupplierPermissions());
   const roleConfig = SUPPLIER_ROLES[role] || SUPPLIER_ROLES.OWNER;
   const allowed = new Set(
     Array.isArray(perms) && perms.length > 0
@@ -235,7 +273,7 @@ export function getSupplierMenuForRole(role = 'OWNER', customPermissions = null)
       : roleConfig.allowedTabs
   );
 
-  return SUPPLIER_MENU.map((item) => {
+  const baseItems = SUPPLIER_MENU.map((item) => {
     if (item.id === 'overview') {
       return allowed.has('overview') ? item : null;
     }
@@ -248,12 +286,21 @@ export function getSupplierMenuForRole(role = 'OWNER', customPermissions = null)
     }
     return allowed.has(item.id) ? item : null;
   }).filter(Boolean);
+
+  if (isSuperAdmin) {
+    return [SUPPLIER_SUPER_ADMIN_MENU_ITEM, ...baseItems];
+  }
+
+  return baseItems;
 }
 
 /**
  * Check if a tab is allowed for a given role and optional custom permissions
  */
 export function isTabAllowedForRole(tabId, role = 'OWNER', customPermissions = null) {
+  const isSuperAdmin = String(role).toUpperCase() === 'SUPPLIER_SUPER_ADMIN';
+  if (tabId === 'super-admin') return isSuperAdmin;
+  if (isSuperAdmin) return true;
   if (tabId === 'staff') return true;
   const perms = customPermissions || getStoredSupplierPermissions();
   if (Array.isArray(perms) && perms.length > 0) {

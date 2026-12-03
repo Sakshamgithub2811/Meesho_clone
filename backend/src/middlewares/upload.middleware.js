@@ -131,8 +131,39 @@ export const uploadAvatar = multer({
   },
 });
 
+// SPF Claim Unboxing Evidence Storage (Photos + Videos up to 25MB)
+const spfProofFileFilter = (req, file, cb) => {
+  const allowedMimeTypes = [
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/jpg',
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'video/x-msvideo',
+    'video/mpeg',
+    'video/3gpp',
+  ];
+  if (allowedMimeTypes.includes(file.mimetype) || file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')) {
+    cb(null, true);
+  } else {
+    cb(new Error('Only image (JPG, PNG, WEBP) or video (MP4, MOV, WEBM) proof files are allowed!'), false);
+  }
+};
+
+export const uploadSpfProofMedia = multer({
+  storage,
+  fileFilter: spfProofFileFilter,
+  limits: {
+    fileSize: 25 * 1024 * 1024, // 25MB per unboxing photo/video
+    files: 5,
+  },
+});
+
 export default {
   uploadProductMedia,
   uploadAvatar,
+  uploadSpfProofMedia,
   getUploadDir
 };
