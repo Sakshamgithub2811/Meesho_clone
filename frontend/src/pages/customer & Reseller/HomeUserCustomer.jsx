@@ -626,8 +626,11 @@ export default function HomeUserCustomer() {
       list.sort((a, b) => (b.reviewsCount || 0) - (a.reviewsCount || 0));
     } else if (curatedFilter === 'Essentials') {
       list = list.filter((p) => {
-        const cat = (p.category || p.categoryName || '').toLowerCase();
-        return cat.includes('home') || cat.includes('kitchen') || cat.includes('beauty') || cat.includes('personal');
+        const rawCat = typeof p.category === 'object'
+          ? (p.category?.name || p.category?.slug || '')
+          : (p.category || '');
+        const cat = `${rawCat} ${p.categoryName || ''} ${p.categorySlug || ''} ${p.subCategory || ''}`.toLowerCase();
+        return cat.includes('home') || cat.includes('kitchen') || cat.includes('beauty') || cat.includes('personal') || cat.includes('essential');
       });
     }
 

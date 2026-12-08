@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BrowserRouter, Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
+import ErrorBoundary from './components/common/ErrorBoundary';
 import { recordAffiliateClick } from './services/affiliateAuthService';
 
 // Reseller & Fintech Pages (Shruti Branch)
@@ -784,6 +785,7 @@ function AppRoutes() {
     <div className="relative min-h-screen bg-[#f8f9fb] w-full max-w-full overflow-x-hidden">
       <FloatingNavigator />
 
+      <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
       <Routes>
         {/* Reseller & Fintech Routes (Shruti Flow) */}
         <Route path="/reseller-home" element={<HomeUserReseller />} />
@@ -1285,6 +1287,7 @@ function AppRoutes() {
         {/* Fallback Catch-all Route to prevent blank screens on unknown paths */}
         <Route path="*" element={<Navigate to="/user-home" replace />} />
       </Routes>
+      </ErrorBoundary>
     </div>
   );
 }

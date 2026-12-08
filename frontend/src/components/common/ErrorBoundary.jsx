@@ -11,6 +11,26 @@ export default class ErrorBoundary extends React.Component {
     return { hasError: true, error };
   }
 
+  componentDidMount() {
+    window.addEventListener('popstate', this.handleRouteReset);
+  }
+
+  componentWillUnmount() {
+    window.removeEventListener('popstate', this.handleRouteReset);
+  }
+
+  componentDidUpdate(prevProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: null });
+    }
+  }
+
+  handleRouteReset = () => {
+    if (this.state.hasError) {
+      this.setState({ hasError: false, error: null });
+    }
+  };
+
   componentDidCatch(error, errorInfo) {
     console.error('Captured in ErrorBoundary:', error, errorInfo);
   }

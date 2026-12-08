@@ -94,7 +94,7 @@ const CATEGORY_META = {
 };
 
 const getCategoryMeta = (catSlug) => {
-  const slug = (catSlug || '').toLowerCase().trim();
+  const slug = (typeof catSlug === 'object' ? (catSlug?.slug || catSlug?.name || '') : String(catSlug || '')).toLowerCase().trim();
   return CATEGORY_META[slug] || {
     sizeLabel: 'Select Size',
     colorLabel: 'Select Color',

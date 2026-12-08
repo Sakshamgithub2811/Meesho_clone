@@ -158,10 +158,12 @@ export default function FlashSaleLandingPage({ onNavigate = () => { }, onBack })
 
   const filteredProducts = productSource
     .filter((p) => {
-      const matchesCategory = activeFilter === 'All Deals' || p.category === activeFilter;
+      const catText = typeof p.category === 'object' ? (p.category?.name || p.category?.slug || '') : String(p.category || '');
+      const matchesCategory = activeFilter === 'All Deals' || catText === activeFilter;
+      const q = (searchQuery || '').toLowerCase();
       const matchesSearch =
-        p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.category.toLowerCase().includes(searchQuery.toLowerCase());
+        String(p.title || '').toLowerCase().includes(q) ||
+        catText.toLowerCase().includes(q);
       return matchesCategory && matchesSearch;
     })
     .sort((a, b) => {
