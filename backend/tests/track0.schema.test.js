@@ -186,4 +186,22 @@ test('Track 0 Migration: SQL migration covers all new tables and reverse logisti
   for (const token of requiredTokens) {
     assert.ok(sql.includes(token), `Expected migration.sql to contain "${token}"`);
   }
+
+  assert.equal(
+    sql.includes('idempotent for fresh and existing DBs'),
+    false,
+    'migration.sql must not claim to initialize fresh DBs standalone without baseline'
+  );
+  assert.ok(
+    sql.includes('npx prisma db push') &&
+      sql.includes('npx prisma migrate resolve --applied 20261210040937_serverless_persistence_and_reverse_logistics'),
+    'Expected migration.sql header to document fresh-DB bootstrap order'
+  );
+
+  for (const col of ['"qc_photos"', '"reverse_qc_photos"', '"photo_urls"', '"featured_product_ids"']) {
+    assert.ok(
+      sql.includes(`${col} TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[]`),
+      `Expected ${col} in migration.sql to be TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[]`
+    );
+  }
 });

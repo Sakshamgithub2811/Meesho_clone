@@ -1,5 +1,9 @@
 -- Migration: serverless_persistence_and_reverse_logistics
--- Matches backend/prisma/schema.prisma 1:1 for PostgreSQL (idempotent for fresh and existing DBs)
+-- Incremental PostgreSQL migration matching backend/prisma/schema.prisma 1:1.
+-- Applies idempotently onto an existing baseline schema (where the 23 pre-existing core & logistics tables already exist).
+-- Fresh empty DB bootstrap order:
+--   1) npx prisma db push
+--   2) npx prisma migrate resolve --applied 20261210040937_serverless_persistence_and_reverse_logistics
 
 -- ── 1. Extend existing tables for Reverse Logistics, Rider QC & Track C Ops ──
 
@@ -9,7 +13,7 @@ ALTER TABLE "return_requests"
   ADD COLUMN IF NOT EXISTS "qc_status" TEXT,
   ADD COLUMN IF NOT EXISTS "qc_checklist" JSONB,
   ADD COLUMN IF NOT EXISTS "qc_notes" TEXT,
-  ADD COLUMN IF NOT EXISTS "qc_photos" TEXT[] DEFAULT ARRAY[]::TEXT[],
+  ADD COLUMN IF NOT EXISTS "qc_photos" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
   ADD COLUMN IF NOT EXISTS "refund_eligible" BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS "hub_received_at" TIMESTAMP(3);
 
@@ -21,7 +25,7 @@ ALTER TABLE "logistics_shipments"
   ADD COLUMN IF NOT EXISTS "reverse_qc_status" TEXT,
   ADD COLUMN IF NOT EXISTS "reverse_qc_checklist" JSONB,
   ADD COLUMN IF NOT EXISTS "reverse_qc_notes" TEXT,
-  ADD COLUMN IF NOT EXISTS "reverse_qc_photos" TEXT[] DEFAULT ARRAY[]::TEXT[],
+  ADD COLUMN IF NOT EXISTS "reverse_qc_photos" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
   ADD COLUMN IF NOT EXISTS "reverse_qc_completed_at" TIMESTAMP(3),
   ADD COLUMN IF NOT EXISTS "reverse_qc_completed_by" TEXT,
   ADD COLUMN IF NOT EXISTS "hub_inbound_disposition" TEXT,
@@ -37,7 +41,7 @@ ALTER TABLE "proof_of_delivery"
   ADD COLUMN IF NOT EXISTS "qc_passed" BOOLEAN,
   ADD COLUMN IF NOT EXISTS "qc_checklist" JSONB,
   ADD COLUMN IF NOT EXISTS "qc_notes" TEXT,
-  ADD COLUMN IF NOT EXISTS "photo_urls" TEXT[] DEFAULT ARRAY[]::TEXT[];
+  ADD COLUMN IF NOT EXISTS "photo_urls" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 
 ALTER TABLE "logistics_fleet_vehicles"
   ADD COLUMN IF NOT EXISTS "assigned_rider_id" TEXT,
@@ -117,7 +121,7 @@ CREATE TABLE IF NOT EXISTS "flash_sale_configs" (
   "end_time" TIMESTAMP(3) NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'ACTIVE',
   "min_discount" INTEGER NOT NULL DEFAULT 40,
-  "featured_product_ids" TEXT[] DEFAULT ARRAY[]::TEXT[],
+  "featured_product_ids" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
   "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
