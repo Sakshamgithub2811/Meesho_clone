@@ -4,6 +4,7 @@ import {
   buildVerifiedFallbackUser,
   sendAuthError,
 } from '../utils/tokenVerifier.util.js';
+import { normalizeRole, getEffectiveRoles } from './ownership.middleware.js';
 
 const AUTH_PROFILE_SELECT = {
   id: true,
@@ -12,6 +13,9 @@ const AUTH_PROFILE_SELECT = {
   phone: true,
   avatarUrl: true,
   role: true,
+  supplierRole: true,
+  parentSupplierId: true,
+  approvalStatus: true,
   isActive: true,
   isDeleted: true,
 };
@@ -65,8 +69,25 @@ export function createAuthMiddleware(deps = {}) {
         });
       }
 
+      let parentSupplier = undefined;
+      if (profile && normalizeRole(profile.role) === 'SUPPLIER' && profile.parentSupplierId) {
+        parentSupplier = await prismaClient.profile.findFirst({
+          where: { id: profile.parentSupplierId },
+          select: {
+            id: true,
+            isActive: true,
+            isDeleted: true,
+            approvalStatus: true,
+          },
+        });
+      }
+
       req.user = profile
-        ? { ...profile, uid: profile.id }
+        ? {
+            ...profile,
+            uid: profile.id,
+            ...(parentSupplier !== undefined ? { parentSupplier: parentSupplier || null } : {}),
+          }
         : buildVerifiedFallbackUser(verified, {
             useCleanUid: true,
             emailDomain: 'meesho.clone',
@@ -95,14 +116,9 @@ export const authorizeRole = (...allowedRoles) => {
       });
     }
 
-    const userRole = (req.user.role || '').toUpperCase();
-    const formattedAllowed = allowedRoles.map((r) => r.toUpperCase());
-
-    // Allow RESELLER if looking for AFFILIATE, or vice-versa
-    const effectiveRoles = [userRole];
-    if (userRole === 'RESELLER') effectiveRoles.push('AFFILIATE');
-    if (userRole === 'AFFILIATE') effectiveRoles.push('RESELLER');
-    if (userRole === 'ADMIN') effectiveRoles.push('CUSTOMER', 'RESELLER', 'AFFILIATE', 'SUPPLIER');
+    const userRole = normalizeRole(req.user.role);
+    const formattedAllowed = allowedRoles.map((r) => normalizeRole(r));
+    const effectiveRoles = getEffectiveRoles(userRole);
 
     const hasPermission = effectiveRoles.some((r) => formattedAllowed.includes(r));
 

@@ -98,10 +98,12 @@ export default function QuickEmailOtpModal({
           role: 'CUSTOMER'
         };
 
-        // Persist customer session in localStorage
+        // Persist customer session in localStorage using server-signed JWT
         try {
           localStorage.setItem('mshoppy_customer_user', JSON.stringify(verifiedUser));
-          localStorage.setItem('mshoppy_customer_token', verifiedUser.id || 'cust_token_' + Date.now());
+          if (res.data.token) {
+            localStorage.setItem('mshoppy_customer_token', res.data.token);
+          }
         } catch (e) {}
 
         if (onSuccess) {

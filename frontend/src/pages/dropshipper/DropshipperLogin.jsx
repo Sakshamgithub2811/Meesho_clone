@@ -82,6 +82,7 @@ export default function DropshipperLogin() {
         // Firebase Client Register
         const userCredential = await createUserWithEmailAndPassword(auth, email, password);
         const firebaseUser = userCredential.user;
+        const idToken = await firebaseUser.getIdToken();
 
         // Backend Database Sync with DROPSHIPPER role
         await registerDropshipperApi({
@@ -89,7 +90,8 @@ export default function DropshipperLogin() {
           email: firebaseUser.email,
           fullName: registerName.trim() || 'Verified Dropshipper',
           phone: registerPhone.trim() || null,
-          businessName: registerName.trim() || 'Direct Store'
+          businessName: registerName.trim() || 'Direct Store',
+          idToken
         });
 
         // Registration complete: User must NOT go to dashboard immediately.
@@ -116,11 +118,13 @@ export default function DropshipperLogin() {
         // Firebase Client Sign In
         const userCredential = await signInWithEmailAndPassword(auth, email, password);
         const firebaseUser = userCredential.user;
+        const idToken = await firebaseUser.getIdToken();
 
         // Backend Database Role Verification
         const dbResponse = await loginDropshipperApi({
           firebaseUid: firebaseUser.uid,
-          email: firebaseUser.email
+          email: firebaseUser.email,
+          idToken
         });
 
         const userData = dbResponse.user;
@@ -135,7 +139,7 @@ export default function DropshipperLogin() {
 
         // Save session in Redux & Storage with Remember Me duration support
         dispatch(loginSuccess(userData));
-        setDropshipperSession(userData, rememberMe);
+        setDropshipperSession(userData, rememberMe, dbResponse.token || idToken);
 
         // Manage Remembered Email for faster subsequent logins
         if (rememberMe) {

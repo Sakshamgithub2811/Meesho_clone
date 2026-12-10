@@ -92,7 +92,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
         });
         if (dbRes && dbRes.success && dbRes.user) {
           res = dbRes;
-          sessionToken = dbRes.token || dbRes.user.id;
+          sessionToken = dbRes.token;
         }
       } catch (dbErr) {
         const msg = dbErr.message || '';
@@ -135,12 +135,13 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
           firebaseUid: firebaseUser.uid,
           email: firebaseUser.email,
           password: password,
+          idToken,
         });
-        sessionToken = idToken || firebaseUser.uid;
+        sessionToken = res.token || idToken;
       }
 
       // 3. Save Session & Sync Redux Store
-      supplierApiService.saveAuthSession(sessionToken || res.user.id, res.user);
+      supplierApiService.saveAuthSession(sessionToken, res.user);
       dispatch(loginSuccess(res.user));
 
       // 4. Sync Role & Permissions locally
@@ -266,6 +267,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
         storeName: `${regData.fullName.trim()}'s Store`,
         phone: cleanPhone,
         password: regData.password,
+        idToken,
       });
 
       if (res.pendingApproval || res.approvalStatus === 'PENDING') {
@@ -281,7 +283,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
       }
 
       // 3. Save Session & Sync Redux Store (Pre-authorized staff linking)
-      supplierApiService.saveAuthSession(idToken || firebaseUser.uid, res.user);
+      supplierApiService.saveAuthSession(res.token || idToken, res.user);
       dispatch(loginSuccess(res.user));
 
       // 4. Sync Role & Permissions locally

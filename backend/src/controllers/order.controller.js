@@ -864,6 +864,7 @@ export const sendOtpEmail = async (req, res) => {
     const { orderId, email } = req.body || {};
     const role = getAuthenticatedUserRole(req);
     const isOpsUser = isAdminUser(req) || ['LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(role);
+    let resolvedDestinationEmail = email;
 
     if (orderId) {
       const order = await prisma.order.findUnique({
@@ -886,32 +887,71 @@ export const sendOtpEmail = async (req, res) => {
         return;
       }
 
-      if (!isOpsUser && email && typeof email === 'string') {
-        const requested = email.trim().toLowerCase();
-        const allowedEmails = [req.user?.email, order.user?.email, order.shippingAddress?.email]
-          .filter(Boolean)
-          .map((e) => String(e).trim().toLowerCase());
-        if (allowedEmails.length > 0 && !allowedEmails.includes(requested)) {
+      if (!isOpsUser) {
+        let parsedShipping = order.shippingAddress;
+        if (typeof parsedShipping === 'string') {
+          try {
+            parsedShipping = JSON.parse(parsedShipping);
+          } catch {
+            parsedShipping = {};
+          }
+        }
+        const allowedEmails = [req.user?.email, order.user?.email, parsedShipping?.email]
+          .filter((e) => typeof e === 'string' && e.trim().includes('@'))
+          .map((e) => e.trim().toLowerCase());
+
+        if (allowedEmails.length === 0) {
           return res.status(403).json({
             success: false,
-            error: 'Forbidden: Cannot dispatch order OTP to an unrelated email address'
+            error: 'Forbidden: No verified destination email is associated with this order or account'
           });
+        }
+
+        if (email && typeof email === 'string') {
+          const requested = email.trim().toLowerCase();
+          if (!allowedEmails.includes(requested)) {
+            return res.status(403).json({
+              success: false,
+              error: 'Forbidden: Cannot dispatch order OTP to an unrelated email address'
+            });
+          }
+          resolvedDestinationEmail = requested;
+        } else {
+          resolvedDestinationEmail = allowedEmails[0];
         }
       }
     } else if (!isOpsUser) {
-      if (email && req.user?.email && String(email).trim().toLowerCase() !== req.user.email.trim().toLowerCase()) {
+      const verifiedUserEmail =
+        typeof req.user?.email === 'string' && req.user.email.trim().includes('@')
+          ? req.user.email.trim().toLowerCase()
+          : '';
+
+      if (!verifiedUserEmail) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: A verified account email or owned orderId is required to send OTP email'
+        });
+      }
+
+      if (email && String(email).trim().toLowerCase() !== verifiedUserEmail) {
         return res.status(403).json({
           success: false,
           error: 'Forbidden: Cannot dispatch OTP email to another user without order ownership'
         });
       }
+
+      resolvedDestinationEmail = verifiedUserEmail;
     }
 
     const payload = isOpsUser
       ? req.body
-      : { ...req.body, email: req.body?.email || req.user?.email };
+      : { ...req.body, email: resolvedDestinationEmail };
 
     const result = await dispatchDeliveryOtpEmail(payload);
+    if (!isOpsUser && result && typeof result === 'object') {
+      const { otp: _omittedOtp, ...safeResult } = result;
+      return res.status(200).json(safeResult);
+    }
     return res.status(200).json(result);
   } catch (error) {
     console.error('Error sending OTP email:', error);

@@ -2,6 +2,16 @@ import fs from 'fs';
 import { uploadFileToSupabase, uploadBase64ToSupabase } from '../../services/supabaseStorage.service.js';
 import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
+function cleanupTempFile(file) {
+  try {
+    if (file?.path && fs.existsSync(file.path)) {
+      fs.unlinkSync(file.path);
+    }
+  } catch (cleanupErr) {
+    console.warn('Temporary file cleanup warning:', cleanupErr.message);
+  }
+}
+
 /**
  * Universal Dropshipper Asset Upload Controller (Supabase Storage)
  * Supports: Avatars, Store Logos, KYC documents, Dispute photos, and Export feeds
@@ -26,15 +36,6 @@ export const uploadDropshipperAsset = async (req, res) => {
         mimeType,
         folder
       });
-
-      // Cleanup local temp file if exists
-      try {
-        if (fs.existsSync(req.file.path)) {
-          fs.unlinkSync(req.file.path);
-        }
-      } catch (cleanupErr) {
-        console.warn('Temporary file cleanup warning:', cleanupErr.message);
-      }
 
       return res.status(200).json({
         success: true,
@@ -74,5 +75,7 @@ export const uploadDropshipperAsset = async (req, res) => {
       success: false,
       message: error.message || 'Failed to upload asset to Supabase Storage'
     });
+  } finally {
+    cleanupTempFile(req.file);
   }
 };

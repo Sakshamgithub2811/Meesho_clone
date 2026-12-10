@@ -108,7 +108,7 @@ router.put('/orders/:orderId/cancel', cancelDropshipperOrder);
 router.put('/orders/:orderId/archive', archiveDropshipperOrder);
 router.delete('/orders/:orderId', deleteDropshipperOrder);
 router.post('/orders/:orderId/send-tracking-alert', sendOrderTrackingAlert);
-router.post('/orders/:orderId/simulate-status', simulateCourierStatus);
+router.post('/orders/:orderId/simulate-status', authorizeRole('ADMIN'), simulateCourierStatus);
 
 // 5. Helpdesk & Support Dispute Endpoints (Database Integrated)
 router.post('/tickets', requireBodyOwner, createDropshipperTicket);
@@ -144,7 +144,7 @@ router.post('/rot/plan', requireBodyOwner, updateDropshipperRotPlan);
 router.post('/rot/dispute', requireBodyOwner, submitRotDispute);
 
 // 11. Automated Email Notification & Live Preview Testing
-router.post('/email/test', testDropshipperEmail);
+router.post('/email/test', authorizeRole('ADMIN'), testDropshipperEmail);
 
 // 12. FCM WebPush & In-App Notification Center Endpoints
 router.post('/fcm/register', requireBodyOwner, registerDropshipperFcmToken);

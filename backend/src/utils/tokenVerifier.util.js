@@ -320,6 +320,104 @@ export async function authenticateRequestToken(req, options = {}) {
 }
 
 /**
+ * Cryptographically verify a login/registration Bearer token and validate optional `body.firebaseUid` consistency.
+ * When `allowMissing` is true and no Authorization header is present, returns `{ provided: false, verified: null }`.
+ * On missing/invalid/forged token, sends 401/403 response and returns `null`.
+ * @param {object} req
+ * @param {object} res
+ * @param {{ allowMissing?: boolean, firebaseAuth?: object|null, jwtSecret?: string }} [options]
+ */
+export async function authenticateLoginToken(req, res, options = {}) {
+  const { allowMissing = false, ...verifierOptions } = options;
+  const rawAuthHeader = req?.headers?.authorization ?? req?.headers?.Authorization;
+  const hasAuthHeader = typeof rawAuthHeader === 'string' && rawAuthHeader.trim().length > 0;
+
+  if (!hasAuthHeader && allowMissing) {
+    return { provided: false, verified: null };
+  }
+
+  let verified;
+  try {
+    verified = await authenticateRequestToken(req, verifierOptions);
+  } catch (error) {
+    sendAuthError(res, error, 'Unauthorized: Invalid Authentication Token');
+    return null;
+  }
+
+  const bodyUid = typeof req?.body?.firebaseUid === 'string' ? req.body.firebaseUid.trim() : '';
+  if (bodyUid && bodyUid !== verified.uid && bodyUid !== verified.cleanUid) {
+    res.status(403).json({
+      success: false,
+      error: 'Forbidden: Authenticated token identity does not match firebaseUid',
+    });
+    return null;
+  }
+
+  const uid = verified.cleanUid || verified.uid;
+  const candidateIds =
+    verified.cleanUid && verified.cleanUid !== verified.uid
+      ? [verified.uid, verified.cleanUid]
+      : [verified.uid];
+  const tokenEmail =
+    typeof verified.email === 'string' && verified.email.trim().length > 0
+      ? verified.email.trim().toLowerCase()
+      : null;
+  const isEmailTrusted = Boolean(
+    tokenEmail && (verified.authSource === 'jwt' || verified.claims?.email_verified === true)
+  );
+  const verifiedEmail = isEmailTrusted ? tokenEmail : null;
+  const rawPhone = typeof verified.claims?.phone_number === 'string' ? verified.claims.phone_number : '';
+  const verifiedPhone = rawPhone.replace(/\D/g, '').slice(-10);
+
+  return {
+    provided: true,
+    verified,
+    uid,
+    candidateIds,
+    tokenEmail,
+    isEmailTrusted,
+    verifiedEmail,
+    verifiedPhone,
+  };
+}
+
+/**
+ * Deterministic profile lookup strictly bound to a cryptographically verified token context.
+ * Prioritizes `verified.uid`/`cleanUid`, and falls back to email ONLY when `email_verified === true` or HS256 JWT.
+ * @param {object} prismaClient
+ * @param {object} authCtx
+ * @param {{ include?: object, select?: object, allowPhoneFallback?: boolean }} [options]
+ */
+export async function resolveLoginProfileByVerifiedToken(prismaClient, authCtx, options = {}) {
+  const { include, select, allowPhoneFallback = false } = options;
+  const queryOpts = {
+    ...(include ? { include } : {}),
+    ...(select ? { select } : {}),
+  };
+
+  let profile = await prismaClient.profile.findFirst({
+    where: { id: { in: authCtx.candidateIds } },
+    ...queryOpts,
+  });
+
+  if (!profile && authCtx.isEmailTrusted && authCtx.verifiedEmail) {
+    profile = await prismaClient.profile.findFirst({
+      where: { email: { equals: authCtx.verifiedEmail, mode: 'insensitive' } },
+      ...queryOpts,
+    });
+  }
+
+  if (!profile && allowPhoneFallback && authCtx.verifiedPhone && authCtx.verifiedPhone.length === 10) {
+    profile = await prismaClient.profile.findFirst({
+      where: { phone: authCtx.verifiedPhone },
+      ...queryOpts,
+    });
+  }
+
+  return profile;
+}
+
+/**
  * Construct a least-privilege req.user object strictly from cryptographically verified claims
  * when a verified user does not yet have a PostgreSQL profile row.
  * Never grants or infers privileged roles from token claims; always assigns 'CUSTOMER'.
@@ -360,6 +458,8 @@ export default {
   signOptionalServerToken,
   verifyBearerToken,
   authenticateRequestToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
   buildVerifiedFallbackUser,
   sendAuthError,
 };

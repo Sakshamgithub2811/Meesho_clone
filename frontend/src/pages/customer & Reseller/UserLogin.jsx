@@ -86,14 +86,23 @@ export default function UserLogin() {
       // 1. Create user in Firebase Auth
       const userCredential = await createUserWithEmailAndPassword(auth, registerEmail, registerPassword);
       const firebaseUser = userCredential.user;
+      const idToken = await firebaseUser.getIdToken();
 
       // 2. Register user profile in backend database (backend automatically dispatches custom branded HTML verification email via SMTP)
       const endpoint = `${apiBase}/user-auth/register`;
-      const response = await axios.post(endpoint, {
-        firebaseUid: firebaseUser.uid,
-        email: firebaseUser.email,
-        fullName: registerName
-      });
+      const response = await axios.post(
+        endpoint,
+        {
+          firebaseUid: firebaseUser.uid,
+          email: firebaseUser.email,
+          fullName: registerName
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`
+          }
+        }
+      );
 
       const userData = {
         ...response.data.user,
@@ -133,7 +142,8 @@ export default function UserLogin() {
         await auth.currentUser.reload();
 
         if (auth.currentUser.emailVerified) {
-          // Email successfully verified! Proceed to login & dashboard
+          // Email successfully verified! Refresh ID token & proceed to login & dashboard
+          const idToken = await auth.currentUser.getIdToken(true);
           const userToSave = pendingRegisteredUser || {
             id: auth.currentUser.uid,
             email: auth.currentUser.email,
@@ -145,6 +155,7 @@ export default function UserLogin() {
           await loginCustomer({
             email: userToSave.email,
             fullName: userToSave.fullName,
+            idToken,
           }).catch(() => { });
 
           navigate(redirectParam);
@@ -197,13 +208,27 @@ export default function UserLogin() {
       // 1. Verify credentials directly with Firebase Auth
       const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, loginPassword);
       const firebaseUser = userCredential.user;
+      const idToken = await firebaseUser.getIdToken();
 
       // 2. Fetch / sync user profile from database
       const loginEndpoint = `${apiBase}/user-auth/login`;
-      const response = await axios.post(loginEndpoint, {
-        firebaseUid: firebaseUser.uid,
-        email: firebaseUser.email || cleanEmail
-      });
+      const response = await axios.post(
+        loginEndpoint,
+        {
+          firebaseUid: firebaseUser.uid,
+          email: firebaseUser.email || cleanEmail
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`
+          }
+        }
+      );
+
+      const sessionToken = response.data?.token || idToken;
+      if (sessionToken) {
+        localStorage.setItem('mshoppy_customer_token', sessionToken);
+      }
 
       const userData = {
         ...(response.data?.user || {}),
@@ -218,6 +243,7 @@ export default function UserLogin() {
       const custLoginRes = await loginCustomer({
         email: userData.email,
         fullName: userData.fullName,
+        idToken: sessionToken,
       }).catch(() => null);
 
       if (custLoginRes?.user) {

@@ -3,10 +3,19 @@ import path from 'path';
 import prisma from '../../config/prisma.js';
 import { uploadFileToSupabase } from '../../services/supabaseStorage.service.js';
 import {
+  requireAuthenticatedUser,
   resolveTargetUserId,
   assertHasRole,
   isAdminUser,
 } from '../../middlewares/ownership.middleware.js';
+
+function cleanupTempFile(file) {
+  try {
+    if (file?.path && fs.existsSync(file.path)) {
+      fs.unlinkSync(file.path);
+    }
+  } catch (_) {}
+}
 
 /**
  * 1. GET DROPSHIPPER PROFILE
@@ -216,9 +225,12 @@ export const updateDropshipperProfile = async (req, res) => {
  * Multipart Form Data: { firebaseUid, avatar (file) }
  */
 export const uploadDropshipperAvatar = async (req, res) => {
+  let keepLocalAvatar = false;
   try {
     const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
-    if (!firebaseUid) return;
+    if (!firebaseUid) {
+      return;
+    }
 
     if (!req.file) {
       return res.status(400).json({ error: "No image file provided for avatar upload" });
@@ -257,6 +269,10 @@ export const uploadDropshipperAvatar = async (req, res) => {
       console.warn('[AvatarUpload] Supabase auto-upload failed, using local storage fallback:', sbErr.message);
     }
 
+    if (storageEngine === 'local') {
+      keepLocalAvatar = true;
+    }
+
     const updatedProfile = await prisma.profile.update({
       where: { id: firebaseUid },
       data: {
@@ -284,6 +300,10 @@ export const uploadDropshipperAvatar = async (req, res) => {
   } catch (error) {
     console.error("Upload Avatar Error:", error);
     return res.status(500).json({ error: error.message || "Failed to upload avatar" });
+  } finally {
+    if (!keepLocalAvatar) {
+      cleanupTempFile(req.file);
+    }
   }
 };
 
@@ -294,23 +314,36 @@ export const uploadDropshipperAvatar = async (req, res) => {
  */
 export const deactivateDropshipperAccount = async (req, res) => {
   try {
-    const targetUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
-    if (!targetUid) return;
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
 
-    const { reason, email } = req.body || {};
+    const { reason, email, firebaseUid } = req.body || {};
+    let profile = null;
 
-    if (!isAdminUser(req) && email && req.user?.email && String(email).trim().toLowerCase() !== req.user.email.trim().toLowerCase()) {
-      return res.status(403).json({ error: "Forbidden: Cannot deactivate another user's account" });
-    }
-
-    let profile = await prisma.profile.findUnique({
-      where: { id: targetUid }
-    });
-
-    if (!profile && isAdminUser(req) && email) {
+    if (isAdminUser(req) && email && !firebaseUid) {
       profile = await prisma.profile.findFirst({
-        where: { email: { equals: email.trim(), mode: 'insensitive' } }
+        where: { email: { equals: String(email).trim(), mode: 'insensitive' } }
       });
+    } else {
+      const targetUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+      if (!targetUid) return;
+
+      if (!isAdminUser(req) && email) {
+        const callerEmail = req.user?.email ? String(req.user.email).trim().toLowerCase() : '';
+        if (!callerEmail || String(email).trim().toLowerCase() !== callerEmail) {
+          return res.status(403).json({ error: "Forbidden: Cannot deactivate another user's account" });
+        }
+      }
+
+      profile = await prisma.profile.findUnique({
+        where: { id: targetUid }
+      });
+
+      if (!profile && isAdminUser(req) && email) {
+        profile = await prisma.profile.findFirst({
+          where: { email: { equals: String(email).trim(), mode: 'insensitive' } }
+        });
+      }
     }
 
     if (!profile) {

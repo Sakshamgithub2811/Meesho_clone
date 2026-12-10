@@ -1,8 +1,11 @@
 import prisma from '../../config/prisma.js';
 import { sendSupportTicketActivityEmail } from '../../services/dropshipperEmail.service.js';
 import {
+  requireAuthenticatedUser,
   resolveTargetUserId,
   assertResourceOwnership,
+  isAdminUser,
+  parsePrefixedHexId,
 } from '../../middlewares/ownership.middleware.js';
 
 /**
@@ -141,19 +144,53 @@ export const createDropshipperTicket = async (req, res) => {
 };
 
 /**
- * Helper to resolve db ticket id from TCK- or direct UUID
+ * Shared ownership-enforcing ticket resolver for dropshipper ticket endpoints.
+ * Validates `TCK-` hex suffix >= 6 chars and scopes prefix lookup to the caller's userId when non-admin.
  */
-const resolveTicketDbId = async (ticketId) => {
-  if (!ticketId) return null;
-  if (ticketId.startsWith('TCK-')) {
-    const hex = ticketId.replace('TCK-', '').toLowerCase();
-    const matched = await prisma.supportTicket.findFirst({
-      where: { id: { startsWith: hex, mode: 'insensitive' } }
+async function resolveOwnedDropshipperTicket(req, res, ticketId) {
+  const callerId = requireAuthenticatedUser(req, res);
+  if (!callerId) return null;
+
+  const parsed = parsePrefixedHexId(ticketId, 'TCK');
+  if (!parsed.valid) {
+    res.status(400).json({
+      success: false,
+      message: parsed.isPrefixed ? 'Invalid ticket ID format' : 'ticketId param is required',
     });
-    return matched ? matched.id : null;
+    return null;
   }
-  return ticketId;
-};
+
+  let ticket = null;
+  if (parsed.isPrefixed) {
+    ticket = await prisma.supportTicket.findFirst({
+      where: {
+        id: { startsWith: parsed.hex, mode: 'insensitive' },
+        ...(isAdminUser(req) ? {} : { userId: callerId }),
+      },
+    });
+
+    if (!ticket && !isAdminUser(req)) {
+      const otherTicket = await prisma.supportTicket.findFirst({
+        where: { id: { startsWith: parsed.hex, mode: 'insensitive' } },
+        select: { id: true, userId: true },
+      });
+      if (otherTicket) {
+        res.status(403).json({ success: false, error: 'Forbidden: You do not have permission to access this ticket' });
+        return null;
+      }
+    }
+  } else {
+    ticket = await prisma.supportTicket.findUnique({
+      where: { id: parsed.id },
+    });
+  }
+
+  if (!assertResourceOwnership(req, res, ticket, { ownerField: 'userId', resourceName: 'Ticket' })) {
+    return null;
+  }
+
+  return ticket;
+}
 
 /**
  * 2. Get All Tickets for Dropshipper
@@ -260,18 +297,9 @@ export const replyDropshipperTicket = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Reply text cannot be empty' });
     }
 
-    const dbId = await resolveTicketDbId(ticketId);
-    if (!dbId) {
-      return res.status(404).json({ success: false, message: 'Ticket not found' });
-    }
-
-    const ticket = await prisma.supportTicket.findUnique({
-      where: { id: dbId }
-    });
-
-    if (!assertResourceOwnership(req, res, ticket, { ownerField: 'userId', resourceName: 'Ticket' })) {
-      return;
-    }
+    const ticket = await resolveOwnedDropshipperTicket(req, res, ticketId);
+    if (!ticket) return;
+    const dbId = ticket.id;
 
     let meta = null;
     try {
@@ -379,17 +407,9 @@ export const updateDropshipperTicketStatus = async (req, res) => {
       });
     }
 
-    const dbId = await resolveTicketDbId(ticketId);
-    if (!dbId) {
-      return res.status(404).json({ success: false, message: 'Ticket not found' });
-    }
-
-    const existing = await prisma.supportTicket.findUnique({
-      where: { id: dbId }
-    });
-    if (!assertResourceOwnership(req, res, existing, { ownerField: 'userId', resourceName: 'Ticket' })) {
-      return;
-    }
+    const existing = await resolveOwnedDropshipperTicket(req, res, ticketId);
+    if (!existing) return;
+    const dbId = existing.id;
 
     const updated = await prisma.supportTicket.update({
       where: { id: dbId },

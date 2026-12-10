@@ -22,6 +22,10 @@ export const useLogout = (redirectPath = '/') => {
       // 3. Complete auth session & user cache cleanup
       const authKeysToRemove = [
         'token',
+        'adminToken',
+        'dropshipperToken',
+        'supplier_token',
+        'mshoppy_supplier_token',
         'user',
         'persist:root',
         'mshoppy_customer_token',
@@ -33,6 +37,7 @@ export const useLogout = (redirectPath = '/') => {
         'mshoppy_user_pincode',
         'mshoppy_affiliate_token',
         'mshoppy_affiliate_user',
+        'mshoppy_affiliate_stats',
         'mshoppy_reseller_token',
         'mshoppy_reseller_user',
         'meesho_admin_token',

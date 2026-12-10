@@ -173,6 +173,144 @@ function createInitialDbState() {
         createdAt: new Date('2026-01-09T00:00:00Z'),
       },
     ],
+    [
+      'super_admin_1',
+      {
+        id: 'super_admin_1',
+        email: 'superadmin@example.com',
+        phone: '9999999998',
+        fullName: 'Super Admin',
+        role: 'SUPER_ADMIN',
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T01:00:00Z'),
+      },
+    ],
+    [
+      'staff_sup_a',
+      {
+        id: 'staff_sup_a',
+        email: 'staff_a@factory.com',
+        phone: '9666666661',
+        fullName: 'Staff Alpha',
+        role: 'SUPPLIER',
+        supplierRole: 'MANAGER',
+        parentSupplierId: 'sup_a',
+        approvalStatus: 'APPROVED',
+        permissions: ['orders'],
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T02:00:00Z'),
+      },
+    ],
+    [
+      'sup_suspended',
+      {
+        id: 'sup_suspended',
+        email: 'sup_suspended@factory.com',
+        phone: '9666666662',
+        fullName: 'Suspended Supplier',
+        role: 'SUPPLIER',
+        supplierRole: 'OWNER',
+        approvalStatus: 'APPROVED',
+        isActive: false,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T03:00:00Z'),
+      },
+    ],
+    [
+      'staff_suspended',
+      {
+        id: 'staff_suspended',
+        email: 'staff_susp@factory.com',
+        phone: '9666666663',
+        fullName: 'Staff Under Suspended Parent',
+        role: 'SUPPLIER',
+        supplierRole: 'MANAGER',
+        parentSupplierId: 'sup_suspended',
+        approvalStatus: 'APPROVED',
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T04:00:00Z'),
+      },
+    ],
+    [
+      'sup_rejected',
+      {
+        id: 'sup_rejected',
+        email: 'sup_rejected@factory.com',
+        phone: '9666666664',
+        fullName: 'Rejected Supplier',
+        role: 'SUPPLIER',
+        supplierRole: 'OWNER',
+        approvalStatus: 'REJECTED',
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T05:00:00Z'),
+      },
+    ],
+    [
+      'staff_rejected',
+      {
+        id: 'staff_rejected',
+        email: 'staff_rej@factory.com',
+        phone: '9666666665',
+        fullName: 'Staff Under Rejected Parent',
+        role: 'SUPPLIER',
+        supplierRole: 'MANAGER',
+        parentSupplierId: 'sup_rejected',
+        approvalStatus: 'APPROVED',
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T06:00:00Z'),
+      },
+    ],
+    [
+      'staff_unclaimed_1',
+      {
+        id: 'staff_unclaimed_1',
+        email: 'staff_unclaimed@factory.com',
+        phone: '9666666667',
+        fullName: 'Unclaimed Staff',
+        role: 'SUPPLIER',
+        supplierRole: 'MANAGER',
+        parentSupplierId: 'sup_a',
+        approvalStatus: 'APPROVED',
+        passwordHash: bcrypt.hashSync('StaffPass@123', 4),
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T07:00:00Z'),
+      },
+    ],
+    [
+      'sup_nopass',
+      {
+        id: 'sup_nopass',
+        email: 'sup_nopass@factory.com',
+        phone: '9666666668',
+        fullName: 'No Password Supplier',
+        role: 'SUPPLIER',
+        supplierRole: 'OWNER',
+        approvalStatus: 'APPROVED',
+        passwordHash: null,
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T08:00:00Z'),
+      },
+    ],
+    [
+      'cust_no_email',
+      {
+        id: 'cust_no_email',
+        email: null,
+        phone: '9000090000',
+        fullName: 'Phone Only Customer',
+        role: 'CUSTOMER',
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T09:00:00Z'),
+      },
+    ],
   ]);
 
   const products = new Map([
@@ -302,6 +440,28 @@ function createInitialDbState() {
         returnRequest: null,
       },
     ],
+    [
+      'ord_no_email',
+      {
+        id: 'ord_no_email',
+        userId: 'cust_no_email',
+        totalAmount: 399,
+        shippingAddress: {
+          name: 'Phone Only Customer',
+          phone: '9000090000',
+        },
+        paymentMethod: 'COD',
+        paymentStatus: 'PENDING',
+        orderStatus: 'ORDERED',
+        isDeleted: false,
+        createdAt: new Date('2026-02-05T00:00:00Z'),
+        updatedAt: new Date('2026-02-05T00:00:00Z'),
+        items: [],
+        deliveryTask: null,
+        logisticsShipments: [],
+        returnRequest: null,
+      },
+    ],
   ]);
 
   const wallets = new Map([
@@ -332,6 +492,34 @@ function createInitialDbState() {
         updatedAt: new Date(),
       },
     ],
+    [
+      'abcdef12-0000-0000-0000-000000000001',
+      {
+        id: 'abcdef12-0000-0000-0000-000000000001',
+        userId: 'drop_b',
+        subject: 'Beta Colliding Prefix',
+        description: JSON.stringify({ messages: [] }),
+        category: 'COURIER_DELAY',
+        priority: 'high',
+        status: 'OPEN',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ],
+    [
+      'abcdef12-0000-0000-0000-000000000002',
+      {
+        id: 'abcdef12-0000-0000-0000-000000000002',
+        userId: 'drop_a',
+        subject: 'Alpha Colliding Prefix',
+        description: JSON.stringify({ messages: [] }),
+        category: 'COURIER_DELAY',
+        priority: 'high',
+        status: 'OPEN',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ],
   ]);
   const notifications = new Map([
     [
@@ -351,6 +539,8 @@ function createInitialDbState() {
   const webhookLogs = [];
   const marginConfigs = new Map();
   const loginOtps = new Map();
+  const codOtps = new Map();
+  const firebaseTokens = new Map();
 
   return {
     profiles,
@@ -365,6 +555,8 @@ function createInitialDbState() {
     webhookLogs,
     marginConfigs,
     loginOtps,
+    codOtps,
+    firebaseTokens,
   };
 }
 
@@ -473,6 +665,7 @@ async function withMockServer(fn) {
     deliveryTask: prisma.deliveryTask,
     referral: prisma.referral,
     coupon: prisma.coupon,
+    codOtpVerification: prisma.codOtpVerification,
     $transaction: prisma.$transaction,
     $executeRaw: prisma.$executeRaw,
     $queryRaw: prisma.$queryRaw,
@@ -480,7 +673,13 @@ async function withMockServer(fn) {
     $queryRawUnsafe: prisma.$queryRawUnsafe,
   };
 
-  const authMock = mock.method(admin, 'auth', () => null);
+  const authMock = mock.method(admin, 'auth', () => ({
+    verifyIdToken: async (tok) => {
+      const claims = state.firebaseTokens.get(tok);
+      if (!claims) throw new Error('Invalid Firebase ID token');
+      return claims;
+    },
+  }));
   const mailMock = mock.method(transporter, 'sendMail', async () => ({ messageId: 'mock_mail_1' }));
 
   const txClient = {
@@ -830,8 +1029,43 @@ async function withMockServer(fn) {
   };
 
   prisma.deliveryTask = { updateMany: async () => ({ count: 1 }) };
-  prisma.referral = { findFirst: async () => null };
+  prisma.referral = { findFirst: async () => null, findMany: async () => [] };
   prisma.coupon = { updateMany: async () => ({ count: 0 }) };
+  prisma.codOtpVerification = {
+    findUnique: async ({ where }) => state.codOtps.get(where.lookupKey) || null,
+    upsert: async ({ where, update, create }) => {
+      const existing = state.codOtps.get(where.lookupKey);
+      if (existing) {
+        Object.assign(existing, update, { updatedAt: new Date() });
+        return existing;
+      }
+      const rec = { id: crypto.randomUUID(), attempts: 0, verified: false, ...create, createdAt: new Date(), updatedAt: new Date() };
+      state.codOtps.set(where.lookupKey, rec);
+      return rec;
+    },
+    update: async ({ where, data }) => {
+      const existing = where.lookupKey
+        ? state.codOtps.get(where.lookupKey)
+        : Array.from(state.codOtps.values()).find((x) => x.id === where.id);
+      if (!existing) throw new Error('CodOtpVerification not found');
+      if (data.attempts?.increment !== undefined) {
+        existing.attempts = (existing.attempts || 0) + data.attempts.increment;
+        const { attempts: _a, ...rest } = data;
+        Object.assign(existing, rest, { updatedAt: new Date() });
+      } else {
+        Object.assign(existing, data, { updatedAt: new Date() });
+      }
+      return existing;
+    },
+    delete: async ({ where }) => {
+      if (where.lookupKey) {
+        const existing = state.codOtps.get(where.lookupKey);
+        state.codOtps.delete(where.lookupKey);
+        return existing;
+      }
+      return null;
+    },
+  };
 
   txClient.profile = prisma.profile;
   txClient.product = prisma.product;
@@ -885,6 +1119,14 @@ async function withMockServer(fn) {
 
   const tokenFor = (uid, role = 'CUSTOMER') =>
     signServerToken({ uid, sub: uid, role }, { jwtSecret: TEST_JWT_SECRET });
+  const firebaseTokenFor = (claims) => {
+    const tok = `fb_tok_${crypto.randomUUID()}`;
+    state.firebaseTokens.set(tok, {
+      email_verified: true,
+      ...claims,
+    });
+    return tok;
+  };
 
   function request(method, path, { token, headers = {}, body } = {}) {
     return new Promise((resolve, reject) => {
@@ -962,7 +1204,7 @@ async function withMockServer(fn) {
   }
 
   try {
-    await fn({ state, request, tokenFor });
+    await fn({ state, request, tokenFor, firebaseTokenFor });
   } finally {
     authMock.mock.restore();
     mailMock.mock.restore();
@@ -1322,92 +1564,355 @@ test('dropshipper routes: preserve public landing/webhook boundaries, reject una
   });
 });
 
-test('server login endpoints issue cryptographically signed HS256 JWTs (never raw profile.id) compatible with strict auth middlewares', async () => {
-  await withMockServer(async ({ request }) => {
-    // 1. supplierAuth1.controller.js: loginSupplier
+test('server login endpoints require cryptographic proof (Firebase Bearer token, password, or stored OTP) and block escalation', async () => {
+  await withMockServer(async ({ state, request, tokenFor, firebaseTokenFor }) => {
+    // 1. Unauthenticated / credential-free login & register attempts MUST be rejected with 401
+    for (const [path, body] of [
+      ['/admin-auth/login', { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' }],
+      ['/admin-auth/register', { firebaseUid: 'evil_adm', email: 'evil_adm@example.com', fullName: 'Evil' }],
+      ['/dropshipper/auth/login', { firebaseUid: 'drop_a', email: 'drop_a@store.com' }],
+      ['/dropshipper/auth/register', { firebaseUid: 'drop_a', email: 'drop_a@store.com' }],
+      ['/affiliate/auth/login', { firebaseUid: 'cust_a', email: 'cust_a@example.com' }],
+      ['/affiliate/auth/register', { firebaseUid: 'cust_a', email: 'cust_a@example.com' }],
+      ['/user/auth/login', { firebaseUid: 'cust_a', email: 'cust_a@example.com' }],
+      ['/user/auth/register', { firebaseUid: 'cust_a', email: 'cust_a@example.com' }],
+      ['/auth/google', { firebaseUid: 'cust_a', email: 'cust_a@example.com', role: 'ADMIN' }],
+      ['/auth/customer-login', { email: 'cust_a@example.com' }],
+      ['/auth/customer-login', { email: 'cust_a@example.com', otp: '123456' }],
+      ['/auth/reseller-login', { phone: '9333333333' }],
+      ['/auth/reseller-login', { phone: '9333333333', otp: '123456' }],
+      ['/auth/affiliate-login', { phone: '9111111111', email: 'cust_a@example.com' }],
+      ['/supplier/auth/login', { email: 'sup_a@factory.com' }],
+      ['/supplier/auth/login', { firebaseUid: 'sup_a', email: 'sup_a@factory.com' }],
+      ['/supplier/auth/login', { email: 'sup_nopass@factory.com', password: 'anything' }],
+      ['/supplier/auth/login', { firebaseUid: 'attacker_uid', email: 'staff_unclaimed@factory.com' }],
+      ['/supplier/auth/register', { firebaseUid: 'attacker_uid', email: 'staff_unclaimed@factory.com' }],
+    ]) {
+      const r = await request('POST', path, { body });
+      assert.equal(r.status, 401, `Unauthenticated ${path} (${JSON.stringify(body)}) must return 401`);
+      assert.equal(r.body?.token, undefined, `${path} must never mint a token on failure`);
+    }
+    assert.ok(state.profiles.has('staff_unclaimed_1'), 'staff_unclaimed_1 PK must remain untouched without verified Firebase token');
+
+    // 2. Spoofed firebaseUid mismatch with another user's valid Firebase token -> 403
+    const custAFb = firebaseTokenFor({ uid: 'cust_a', email: 'cust_a@example.com', email_verified: true });
+    assert.equal(
+      (await request('POST', '/admin-auth/login', { token: custAFb, body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' } })).status,
+      403
+    );
+    assert.equal(
+      (await request('POST', '/dropshipper/auth/login', { token: custAFb, body: { firebaseUid: 'drop_a', email: 'drop_a@store.com' } })).status,
+      403
+    );
+    assert.equal(
+      (await request('POST', '/user/auth/login', { token: custAFb, body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' } })).status,
+      403
+    );
+
+    // 3. Unverified email_verified: false Firebase token MUST NOT match admin_1 / drop_a / sup_a by email
+    const unverifiedAdminFb = firebaseTokenFor({
+      uid: 'attacker_uid_1',
+      email: 'sakshamshrivastava2811@gmail.com',
+      email_verified: false,
+    });
+    const unverifiedAdminAttempt = await request('POST', '/admin-auth/login', {
+      token: unverifiedAdminFb,
+      body: { firebaseUid: 'attacker_uid_1', email: 'sakshamshrivastava2811@gmail.com' },
+    });
+    assert.notEqual(unverifiedAdminAttempt.status, 200);
+    assert.equal(unverifiedAdminAttempt.body?.token, undefined);
+
+    // 4. Verified Firebase tokens succeed on Firebase-backed login portals & issue HS256 JWTs
+    const adminFb = firebaseTokenFor({ uid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com', email_verified: true });
+    const adminLogin = await request('POST', '/admin-auth/login', {
+      token: adminFb,
+      body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' },
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.ok(adminLogin.body.token);
+    assert.equal((await verifyBearerToken(adminLogin.body.token, { firebaseAuth: null, jwtSecret: TEST_JWT_SECRET })).uid, 'admin_1');
+
+    const dropAFb = firebaseTokenFor({ uid: 'drop_a', email: 'drop_a@store.com', email_verified: true });
+    const dropLogin = await request('POST', '/dropshipper/auth/login', {
+      token: dropAFb,
+      body: { firebaseUid: 'drop_a', email: 'drop_a@store.com' },
+    });
+    assert.equal(dropLogin.status, 200);
+    assert.ok(dropLogin.body.token);
+    assert.equal((await verifyBearerToken(dropLogin.body.token, { firebaseAuth: null, jwtSecret: TEST_JWT_SECRET })).uid, 'drop_a');
+
+    const affLogin = await request('POST', '/affiliate/auth/login', {
+      token: custAFb,
+      body: { firebaseUid: 'cust_a', email: 'cust_a@example.com' },
+    });
+    assert.equal(affLogin.status, 200);
+    assert.ok(affLogin.body.token);
+    assert.equal((await verifyBearerToken(affLogin.body.token, { firebaseAuth: null, jwtSecret: TEST_JWT_SECRET })).role, 'AFFILIATE');
+
+    const userLogin = await request('POST', '/user/auth/login', {
+      token: custAFb,
+      body: { firebaseUid: 'cust_a', email: 'cust_a@example.com' },
+    });
+    assert.equal(userLogin.status, 200);
+    assert.ok(userLogin.body.token);
+
+    // 5. Role-escalation guards on /affiliate/auth/login, /auth/google, /auth/customer-login, /auth/reseller-login, /auth/affiliate-login
+    assert.equal((await request('POST', '/affiliate/auth/login', { token: adminFb, body: {} })).status, 403);
+    assert.equal((await request('POST', '/auth/google', { token: adminFb, body: { role: 'ADMIN' } })).status, 403);
+    assert.equal((await request('POST', '/auth/google', { token: dropAFb, body: {} })).status, 403);
+    const supAFb = firebaseTokenFor({ uid: 'sup_a', email: 'sup_a@factory.com', email_verified: true });
+    assert.equal((await request('POST', '/auth/google', { token: supAFb, body: {} })).status, 403);
+    assert.equal((await request('POST', '/auth/customer-login', { token: adminFb, body: {} })).status, 403);
+    assert.equal((await request('POST', '/auth/customer-login', { token: supAFb, body: {} })).status, 403);
+    assert.equal((await request('POST', '/auth/affiliate-login', { token: adminFb, body: {} })).status, 403);
+    // Customer without reseller/affiliate KYC approval cannot escalate to RESELLER via /auth/reseller-login
+    assert.equal((await request('POST', '/auth/reseller-login', { token: custAFb, body: { phone: '9111111111' } })).status, 403);
+
+    // /auth/google with body role: 'ADMIN' for customer never elevates role
+    const googleCust = await request('POST', '/auth/google', {
+      token: custAFb,
+      body: { firebaseUid: 'cust_a', email: 'cust_a@example.com', name: 'Customer Alpha', role: 'ADMIN' },
+    });
+    assert.equal(googleCust.status, 200);
+    assert.equal(googleCust.body.user.role, 'CUSTOMER');
+    assert.ok(googleCust.body.token);
+
+    // Post-Firebase sync calls with verified Bearer token succeed
+    const custSync = await request('POST', '/auth/customer-login', {
+      token: custAFb,
+      body: { email: 'cust_a@example.com', fullName: 'Customer Alpha' },
+    });
+    assert.equal(custSync.status, 200);
+    assert.ok(custSync.body.token);
+    assert.equal((await request('GET', '/orders', { token: custSync.body.token })).status, 200);
+
+    const affSync = await request('POST', '/auth/affiliate-login', {
+      token: custAFb,
+      body: { email: 'cust_a@example.com', fullName: 'Customer Alpha' },
+    });
+    assert.equal(affSync.status, 200);
+    assert.ok(affSync.body.token);
+
+    // 6. Server-stored OTP login on /auth/send-otp -> /auth/reseller-login & /auth/customer-login (single-use)
+    const sendResOtp = await request('POST', '/auth/send-otp', { body: { phone: '9333333333' } });
+    assert.equal(sendResOtp.status, 200);
+    assert.equal(sendResOtp.body.otp, undefined, 'send-otp must never leak plaintext OTP in response');
+    const storedResOtp = state.codOtps.get('auth:phone:9333333333')?.otp;
+    assert.ok(storedResOtp, 'OTP must be persisted in CodOtpVerification');
+
+    const resOtpLogin = await request('POST', '/auth/reseller-login', {
+      body: { phone: '9333333333', otp: storedResOtp },
+    });
+    assert.equal(resOtpLogin.status, 200);
+    assert.ok(resOtpLogin.body.token);
+    assert.equal(resOtpLogin.body.user.role, 'RESELLER');
+    // Replay of same OTP must fail
+    assert.equal(
+      (await request('POST', '/auth/reseller-login', { body: { phone: '9333333333', otp: storedResOtp } })).status,
+      401
+    );
+
+    // 7. supplierAuth1.controller.js: password branch & Firebase fallback branch
     const supLogin = await request('POST', '/supplier/auth/login', {
       body: { email: 'sup_a@factory.com', password: 'SecretPass@123' },
     });
     assert.equal(supLogin.status, 200);
-    assert.ok(supLogin.body.token, 'loginSupplier must return token');
-    assert.notEqual(supLogin.body.token, 'sup_a', 'loginSupplier must never return raw profile.id');
-    assert.equal(supLogin.body.token.split('.').length, 3, 'loginSupplier token must be a 3-part JWT');
-    const verifiedSup = await verifyBearerToken(supLogin.body.token, { firebaseAuth: null, jwtSecret: TEST_JWT_SECRET });
-    assert.equal(verifiedSup.uid, 'sup_a');
-
-    // Verify signed token works against protected supplier endpoint (/supplier/auth/me)
+    assert.ok(supLogin.body.token);
     const supMe = await request('GET', '/supplier/auth/me', { token: supLogin.body.token });
     assert.equal(supMe.status, 200);
     assert.equal(supMe.body.supplier.id, 'sup_a');
 
-    // 2. auth.controller.js: customerLogin, resellerLogin, affiliateLogin, googleAuth
-    for (const [path, body, expectedRole] of [
-      ['/auth/customer-login', { email: 'cust_a@example.com' }, 'CUSTOMER'],
-      ['/auth/reseller-login', { phone: '9333333333' }, 'RESELLER'],
-      ['/auth/affiliate-login', { phone: '9111111111', email: 'cust_a@example.com' }, 'AFFILIATE'],
-      ['/auth/google', { firebaseUid: 'cust_a', email: 'cust_a@example.com', name: 'Customer Alpha' }, 'CUSTOMER'],
-    ]) {
-      const loginRes = await request('POST', path, { body });
-      assert.equal(loginRes.status, 200, `${path} login failed`);
-      assert.ok(loginRes.body.token, `${path} must return signed token`);
-      assert.equal(loginRes.body.token.split('.').length, 3, `${path} token must be a 3-part JWT`);
-      const verified = await verifyBearerToken(loginRes.body.token, { firebaseAuth: null, jwtSecret: TEST_JWT_SECRET });
-      assert.ok(verified.uid);
-      assert.equal(verified.authSource, 'jwt');
-      if (expectedRole) assert.equal(verified.role, expectedRole);
-      const ordersRes = await request('GET', '/orders', { token: loginRes.body.token });
-      assert.equal(ordersRes.status, 200, `Token from ${path} must authenticate /orders`);
-    }
+    // Wrong password -> 401
+    assert.equal(
+      (await request('POST', '/supplier/auth/login', { body: { email: 'sup_a@factory.com', password: 'WrongPassword' } })).status,
+      401
+    );
 
-    // 3. userAuth.controller.js: verifyLoginOtp
+    // Firebase fallback branch for supplier without passwordHash
+    const supNoPassFb = firebaseTokenFor({ uid: 'sup_nopass', email: 'sup_nopass@factory.com', email_verified: true });
+    const supFbLogin = await request('POST', '/supplier/auth/login', {
+      token: supNoPassFb,
+      body: { firebaseUid: 'sup_nopass', email: 'sup_nopass@factory.com' },
+    });
+    assert.equal(supFbLogin.status, 200);
+    assert.ok(supFbLogin.body.token);
+
+    // 8. userAuth.controller.js: verifyLoginOtp ignores req.body.firebaseUid, blocks ADMIN, fails closed without JWT_SECRET
     const otpReq = await request('POST', '/user/auth/send-login-otp', {
       body: { email: 'cust_a@example.com' },
     });
     assert.equal(otpReq.status, 200);
     const otpVerify = await request('POST', '/user/auth/verify-login-otp', {
-      body: { email: 'cust_a@example.com', otp: otpReq.body.devOtp },
+      body: { email: 'cust_a@example.com', otp: otpReq.body.devOtp, firebaseUid: 'cust_b' },
     });
     assert.equal(otpVerify.status, 200);
-    assert.ok(otpVerify.body.token, 'verifyLoginOtp must return signed JWT when JWT_SECRET is set');
-    assert.notEqual(otpVerify.body.token, 'cust_a');
-    assert.equal(otpVerify.body.token.split('.').length, 3);
-    const ordersWithOtpToken = await request('GET', '/orders', { token: otpVerify.body.token });
-    assert.equal(ordersWithOtpToken.status, 200);
+    assert.equal(otpVerify.body.user.id, 'cust_a', 'verifyLoginOtp must ignore req.body.firebaseUid');
+    assert.ok(otpVerify.body.token);
+    assert.equal(
+      (await verifyBearerToken(otpVerify.body.token, { firebaseAuth: null, jwtSecret: TEST_JWT_SECRET })).uid,
+      'cust_a'
+    );
 
-    // 4. adminAuth.controller.js, affiliateAuth.controller.js, dropshipperAuth.controller.js
-    const adminLogin = await request('POST', '/admin-auth/login', {
-      body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' },
+    const adminOtpReq = await request('POST', '/user/auth/send-login-otp', {
+      body: { email: 'sakshamshrivastava2811@gmail.com' },
     });
-    assert.equal(adminLogin.status, 200);
-    assert.ok(adminLogin.body.token, 'loginAdmin must return signed JWT when JWT_SECRET is set');
-    assert.equal(adminLogin.body.token.split('.').length, 3);
-
-    const affLogin = await request('POST', '/affiliate/auth/login', {
-      body: { firebaseUid: 'cust_a', email: 'cust_a@example.com' },
+    assert.equal(adminOtpReq.status, 200);
+    const adminOtpVerify = await request('POST', '/user/auth/verify-login-otp', {
+      body: { email: 'sakshamshrivastava2811@gmail.com', otp: adminOtpReq.body.devOtp },
     });
-    assert.equal(affLogin.status, 200);
-    assert.ok(affLogin.body.token, 'loginAffiliate must return signed JWT when JWT_SECRET is set');
-    assert.equal(affLogin.body.token.split('.').length, 3);
+    assert.equal(adminOtpVerify.status, 403, 'ADMIN accounts must be rejected from passwordless email OTP login');
 
-    const dropLogin = await request('POST', '/dropshipper/auth/login', {
-      body: { firebaseUid: 'drop_a', email: 'drop_a@store.com' },
-    });
-    assert.equal(dropLogin.status, 200);
-    assert.ok(dropLogin.body.token, 'loginDropshipper must return signed JWT when JWT_SECRET is set');
-    assert.equal(dropLogin.body.token.split('.').length, 3);
-
-    // 5. Fail-closed check when JWT_SECRET is missing on password/server login
-    delete process.env.JWT_SECRET;
-    const noSecretSupLogin = await request('POST', '/supplier/auth/login', {
-      body: { email: 'sup_a@factory.com', password: 'SecretPass@123' },
-    });
-    assert.equal(noSecretSupLogin.status, 500);
-    assert.equal(noSecretSupLogin.body.token, undefined);
-
-    const noSecretCustLogin = await request('POST', '/auth/customer-login', {
+    // 9. Fail-closed checks when JWT_SECRET is missing
+    const custOtp2 = await request('POST', '/user/auth/send-login-otp', {
       body: { email: 'cust_a@example.com' },
     });
-    assert.equal(noSecretCustLogin.status, 500);
-    assert.equal(noSecretCustLogin.body.token, undefined);
+    delete process.env.JWT_SECRET;
+    assert.equal(
+      (await request('POST', '/supplier/auth/login', { body: { email: 'sup_a@factory.com', password: 'SecretPass@123' } })).status,
+      500
+    );
+    assert.equal(
+      (await request('POST', '/user/auth/verify-login-otp', { body: { email: 'cust_a@example.com', otp: custOtp2.body.devOtp } })).status,
+      500
+    );
+    assert.equal(
+      (await request('POST', '/auth/google', { token: custAFb, body: { email: 'cust_a@example.com' } })).status,
+      500
+    );
+  });
+});
+
+test('fix-round-1 security regressions: DSP-/TCK- prefixes, dropshipper self-delivery, supplier staff/parent suspension, OTP bombing/leak, email relay, admin deactivate, minor cleanups', async () => {
+  await withMockServer(async ({ state, request, tokenFor }) => {
+    const dropAToken = tokenFor('drop_a', 'DROPSHIPPER');
+    const adminToken = tokenFor('admin_1', 'ADMIN');
+    const superAdminToken = tokenFor('super_admin_1', 'SUPER_ADMIN');
+    const staffSupAToken = tokenFor('staff_sup_a', 'SUPPLIER');
+    const staffSuspendedToken = tokenFor('staff_suspended', 'SUPPLIER');
+    const staffRejectedToken = tokenFor('staff_rejected', 'SUPPLIER');
+    const custAToken = tokenFor('cust_a', 'CUSTOMER');
+    const custNoEmailToken = tokenFor('cust_no_email', 'CUSTOMER');
+
+    // Critical #2: Empty/short DSP- and TCK- prefixes return 400 (never match arbitrary rows) + TCK scoped by userId
+    for (const [method, path, body] of [
+      ['PUT', '/dropshipper/orders/DSP-', { customerName: 'Hack' }],
+      ['PUT', '/dropshipper/orders/DSP-a', { customerName: 'Hack' }],
+      ['PUT', '/dropshipper/orders/DSP-zzzzzz', { customerName: 'Hack' }],
+      ['POST', '/dropshipper/tickets/TCK-/reply', { text: 'hi' }],
+      ['POST', '/dropshipper/tickets/TCK-a/reply', { text: 'hi' }],
+      ['PUT', '/dropshipper/tickets/TCK-a/status', { status: 'CLOSED' }],
+    ]) {
+      const r = await request(method, path, { token: dropAToken, body });
+      assert.equal(r.status, 400, `${method} ${path} must return 400`);
+    }
+    // Colliding 8-char hex prefix ABCDEF12 resolves drop_a's own ticket, not drop_b's
+    const ownTicketReply = await request('POST', '/dropshipper/tickets/TCK-ABCDEF12/reply', {
+      token: dropAToken,
+      body: { text: 'Looking into this' },
+    });
+    assert.equal(ownTicketReply.status, 200);
+    assert.equal(state.supportTickets.get('abcdef12-0000-0000-0000-000000000002').description.includes('Looking into this'), true);
+    assert.equal(state.supportTickets.get('abcdef12-0000-0000-0000-000000000001').description.includes('Looking into this'), false);
+
+    // Important #2: Dropshipper self-delivery privilege escalation blocked
+    assert.equal(
+      (await request('POST', '/dropshipper/orders/11223344-aaaa-bbbb-cccc-ddddeeeeffff/simulate-status', {
+        token: dropAToken,
+        body: { status: 'DELIVERED', instantSettlement: true },
+      })).status,
+      403
+    );
+    assert.equal(state.wallets.get('drop_a').balance, 8000, 'Dropshipper must not self-release wallet margin');
+
+    assert.equal(
+      (await request('PUT', '/dropshipper/orders/11223344-aaaa-bbbb-cccc-ddddeeeeffff', {
+        token: dropAToken,
+        body: { orderStatus: 'DELIVERED' },
+      })).status,
+      403
+    );
+    assert.equal(
+      (await request('PUT', '/dropshipper/orders/11223344-aaaa-bbbb-cccc-ddddeeeeffff', {
+        token: dropAToken,
+        body: { paymentStatus: 'PAID' },
+      })).status,
+      403
+    );
+    const modeEdit = await request('PUT', '/dropshipper/orders/11223344-aaaa-bbbb-cccc-ddddeeeeffff', {
+      token: dropAToken,
+      body: { paymentMode: 'UPI' },
+    });
+    assert.equal(modeEdit.status, 200);
+    assert.equal(state.orders.get('11223344-aaaa-bbbb-cccc-ddddeeeeffff').paymentStatus, 'PENDING', 'Non-admin paymentMode change must not flip paymentStatus to PAID');
+
+    assert.equal(
+      (await request('POST', '/dropshipper/orders/11223344-aaaa-bbbb-cccc-ddddeeeeffff/simulate-status', {
+        token: adminToken,
+        body: { status: 'DELIVERED', instantSettlement: true },
+      })).status,
+      200
+    );
+
+    // Important #3: Supplier staff works on /orders/* when parent is active/approved, blocked when parent is suspended or rejected
+    assert.equal((await request('GET', '/orders/ord_cust_a_1', { token: staffSupAToken })).status, 200);
+    assert.equal((await request('PATCH', '/orders/ord_cust_a_1/status', { token: staffSupAToken, body: { status: 'CONFIRMED' } })).status, 200);
+    assert.equal((await request('GET', '/orders/ord_cust_a_1', { token: staffSuspendedToken })).status, 403);
+    assert.equal((await request('PATCH', '/orders/ord_cust_a_1/status', { token: staffSuspendedToken, body: { status: 'SHIPPED' } })).status, 403);
+    assert.equal((await request('GET', '/orders/ord_cust_a_1', { token: staffRejectedToken })).status, 403);
+
+    // Important #4: sendOtpEmail rejects empty/missing email & strips plaintext otp from CUSTOMER/SUPPLIER responses
+    assert.equal(
+      (await request('POST', '/orders/send-otp-email', {
+        token: custNoEmailToken,
+        body: { email: 'victim@evil.com', otp: '123456' },
+      })).status,
+      403
+    );
+    assert.equal(
+      (await request('POST', '/orders/send-otp-email', {
+        token: custNoEmailToken,
+        body: { orderId: 'ord_no_email', email: 'victim@evil.com', otp: '123456' },
+      })).status,
+      403
+    );
+    const custOtpRes = await request('POST', '/orders/send-otp-email', {
+      token: custAToken,
+      body: { orderId: 'ord_cust_a_1' },
+    });
+    assert.equal(custOtpRes.status, 200);
+    assert.equal(custOtpRes.body.otp, undefined, 'CUSTOMER must never receive plaintext otp in HTTP response');
+
+    // Important #5: POST /dropshipper/email/test restricted to ADMIN
+    assert.equal((await request('POST', '/dropshipper/email/test', { token: dropAToken, body: { to: 'victim@evil.com' } })).status, 403);
+    assert.equal((await request('POST', '/dropshipper/email/test', { token: adminToken, body: { to: 'admin@example.com' } })).status, 200);
+
+    // Important #6: Admin deactivateDropshipperAccount by email without firebaseUid
+    const adminDeactivate = await request('POST', '/dropshipper/profile/deactivate', {
+      token: adminToken,
+      body: { email: 'drop_b@store.com', reason: 'Compliance check' },
+    });
+    assert.equal(adminDeactivate.status, 200);
+    assert.equal(state.profiles.get('drop_b').isDeleted, true);
+    assert.equal(state.profiles.get('admin_1').isDeleted, false);
+
+    // Minor cleanups: SUPER_ADMIN passes authorizeRole('ADMIN'), auth.routes stats/payout protected with verifyAuth, ensureAuthenticatedProfile coerces role
+    assert.equal((await request('GET', '/dropshipper/dashboard/overview/drop_a', { token: superAdminToken })).status, 200);
+    assert.equal((await request('GET', '/auth/affiliate-stats', { headers: { 'x-user-id': 'cust_b' } })).status, 401);
+    assert.equal((await request('GET', '/affiliate/auth/stats', { headers: { 'x-user-id': 'cust_b' } })).status, 401);
+    assert.equal((await request('GET', '/auth/payout-settings', { headers: { 'x-user-id': 'cust_b' } })).status, 401);
+    assert.equal((await request('PUT', '/auth/payout-settings', { headers: { 'x-user-id': 'cust_b' }, body: { upiId: 'evil@upi' } })).status, 401);
+    assert.equal((await request('PUT', '/auth/payout-settings', { token: custAToken, body: { userId: 'cust_b', upiId: 'evil@upi' } })).status, 403);
+
+    const ownership = await import('../src/middlewares/ownership.middleware.js');
+    const affProfile = await ownership.ensureAuthenticatedProfile(prisma, 'new_aff_1', {
+      email: 'new_aff_1@example.com',
+      role: 'AFFILIATE',
+    });
+    assert.equal(affProfile.role, 'CUSTOMER', 'AFFILIATE must coerce to valid UserRole enum');
+    const superProfile = await ownership.ensureAuthenticatedProfile(prisma, 'new_sa_1', {
+      email: 'new_sa_1@example.com',
+      role: 'SUPER_ADMIN',
+    });
+    assert.equal(superProfile.role, 'ADMIN', 'SUPER_ADMIN must coerce to valid UserRole enum');
   });
 });

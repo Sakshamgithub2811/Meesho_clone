@@ -1,26 +1,33 @@
 import prisma from '../../config/prisma.js';
 import { getDirectStaff, saveStaff } from './adminStaff.controller.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
-import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
+import {
+  signOptionalServerToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
+} from '../../utils/tokenVerifier.util.js';
 
 export const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
 
 // 1. REGISTER ADMIN
 export const registerAdmin = async (req, res) => {
   try {
-    const { firebaseUid, email, fullName } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
+    const { fullName } = req.body || {};
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
+
+    if (!cleanEmail) {
+      return res.status(400).json({ error: "Verified email is required in authentication token" });
     }
-
-    const cleanEmail = email.trim().toLowerCase();
 
     let profile = await prisma.profile.findFirst({
       where: {
         OR: [
-          { id: firebaseUid },
-          { email: cleanEmail }
+          { id: { in: authCtx.candidateIds } },
+          { email: { equals: cleanEmail, mode: 'insensitive' } }
         ]
       }
     });
@@ -86,30 +93,28 @@ export const registerAdmin = async (req, res) => {
 // 2. LOGIN ADMIN (Strict Verification Gate)
 export const loginAdmin = async (req, res) => {
   try {
-    const { firebaseUid, email } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
-    }
-
-    const cleanEmail = email.trim().toLowerCase();
-
-    const profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: firebaseUid },
-          { email: cleanEmail }
-        ]
-      }
-    });
+    const profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx);
 
     if (!profile) {
       return res.status(404).json({ error: "Admin Profile not found in database" });
     }
 
+    if (profile.isActive === false || profile.isDeleted === true) {
+      return res.status(403).json({
+        success: false,
+        error: "Aapka admin account inactive/deactivated hai. Kripya Master Admin se contact karein.",
+        code: "ACCOUNT_DEACTIVATED"
+      });
+    }
+
     if (profile.role !== 'ADMIN' && profile.role !== 'SUPER_ADMIN') {
       return res.status(403).json({ error: 'Access Denied: Your account does not have ADMIN privileges.' });
     }
+
+    const cleanEmail = (profile.email || authCtx.verifiedEmail || '').trim().toLowerCase();
 
     // Exclusive Root Master Admin is permanently verified
     const isMaster = cleanEmail === ROOT_MASTER_EMAIL;
@@ -117,7 +122,7 @@ export const loginAdmin = async (req, res) => {
     if (!isMaster) {
       const staffList = getDirectStaff();
       const staffMember = staffList.find(
-        (s) => s.email?.toLowerCase() === cleanEmail || s.firebaseUid === firebaseUid
+        (s) => s.email?.toLowerCase() === cleanEmail || s.firebaseUid === profile.id
       );
 
       // If user is not yet verified or role is still PENDING

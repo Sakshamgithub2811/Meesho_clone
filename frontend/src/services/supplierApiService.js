@@ -231,13 +231,14 @@ async function request(endpoint, options = {}) {
  */
 
 // Login Supplier (PostgreSQL Database + Firebase UID Based)
-export async function loginSupplier({ firebaseUid, email, phone, password }) {
+export async function loginSupplier({ firebaseUid, email, phone, password, idToken }) {
   const data = await request('/supplier/auth/login', {
     method: 'POST',
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
     body: JSON.stringify({ firebaseUid, email, phone, password }),
   });
 
-  const sessionToken = data.token || firebaseUid || data.user?.id;
+  const sessionToken = data.token || idToken;
   if (data.user && sessionToken) {
     saveAuthSession(sessionToken, data.user, true);
   }
@@ -246,20 +247,23 @@ export async function loginSupplier({ firebaseUid, email, phone, password }) {
 
 // Register New Supplier (Firebase UID Based)
 export async function registerSupplier(supplierData) {
-  const { firebaseUid, email, fullName, storeName, phone, name } = supplierData;
+  const { firebaseUid, email, fullName, storeName, phone, name, password, idToken } = supplierData;
   const data = await request('/supplier/auth/register', {
     method: 'POST',
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
     body: JSON.stringify({
       firebaseUid,
       email,
       fullName: fullName || name || 'Supplier Partner',
       storeName: storeName || `${fullName || name || 'Supplier'}'s Store`,
       phone: phone || null,
+      ...(password ? { password } : {}),
     }),
   });
 
-  if (data.user && !data.pendingApproval && data.approvalStatus !== 'PENDING') {
-    saveAuthSession(firebaseUid, data.user, true);
+  const sessionToken = data.token || idToken;
+  if (data.user && sessionToken && !data.pendingApproval && data.approvalStatus !== 'PENDING') {
+    saveAuthSession(sessionToken, data.user, true);
   }
   return data;
 }

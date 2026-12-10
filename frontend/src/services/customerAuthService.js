@@ -19,15 +19,20 @@ function notifyListeners() {
 }
 
 /**
- * Customer / User Login via Mobile or Email & OTP
+ * Customer / User Login via Verified Firebase Bearer Token, Mobile/Email OTP
  */
-export async function loginCustomer({ phone, email, fullName, otp }) {
+export async function loginCustomer({ phone, email, fullName, otp, idToken, token }) {
   try {
+    const prevCustomer = getStoredCustomer();
+    const bearerToken = idToken || token || '';
+    const headers = {
+      'Content-Type': 'application/json',
+      ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+    };
+
     const response = await fetch(`${API_BASE_URL}/auth/customer-login`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({ phone, email, fullName, otp }),
     });
 
@@ -37,13 +42,14 @@ export async function loginCustomer({ phone, email, fullName, otp }) {
       throw new Error(data.message || 'Customer authentication failed. Please check credentials.');
     }
 
-    if (data.token) {
-      localStorage.setItem(TOKEN_KEY, data.token);
+    const sessionToken = data.token || bearerToken;
+    if (sessionToken) {
+      localStorage.setItem(TOKEN_KEY, sessionToken);
     }
     if (data.user) {
       localStorage.setItem(USER_KEY, JSON.stringify(data.user));
     }
-    const prevUser = current?.user;
+    const prevUser = prevCustomer?.user;
     if (prevUser && data.user && prevUser.id !== data.user.id && prevUser.email !== data.user.email) {
       try {
         clearAffiliateApp();
@@ -115,7 +121,7 @@ export async function updateCustomerProfile(updates) {
   notifyListeners();
 
   try {
-    const token = session?.token || localStorage.getItem(TOKEN_KEY) || userObj?.id || userObj?.uid || '';
+    const token = session?.token || localStorage.getItem(TOKEN_KEY) || '';
     const response = await fetch(`${API_BASE_URL}/auth/customer-profile`, {
       method: 'PUT',
       headers: {

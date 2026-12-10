@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { 
+  sendAuthOtp,
   resellerLogin, 
   customerLogin, 
   affiliateLogin, 
@@ -16,31 +17,18 @@ import { verifyAuth, authorizeRole } from '../middlewares/auth.middleware.js';
 
 const router = Router();
 
-// Public auth endpoints (Firebase Authentication & Google)
+// Public auth endpoints (OTP issuance, Firebase Bearer Token / OTP Verification & Google)
+router.post('/send-otp', sendAuthOtp);
 router.post('/reseller-login', resellerLogin);
 router.post('/customer-login', customerLogin);
 router.post('/user-login', customerLogin); // Alias for user login
 router.post('/affiliate-login', affiliateLogin);
 router.post('/google', googleAuth);
 
-// Live Database Stats (Supports token or query/header)
-router.get('/affiliate-stats', (req, res, next) => {
-  // If authorization header present, verify it; otherwise proceed to controller
-  if (req.headers.authorization) {
-    return verifyAuth(req, res, next);
-  }
-  next();
-}, getAffiliateStats);
-
-// Payout & Bank Details (100% Database Driven)
-router.get('/payout-settings', (req, res, next) => {
-  if (req.headers.authorization) return verifyAuth(req, res, next);
-  next();
-}, getPayoutSettings);
-router.put('/payout-settings', (req, res, next) => {
-  if (req.headers.authorization) return verifyAuth(req, res, next);
-  next();
-}, updatePayoutSettings);
+// Protected Database Stats & Payout Settings (Requires valid Auth Token)
+router.get('/affiliate-stats', verifyAuth, getAffiliateStats);
+router.get('/payout-settings', verifyAuth, getPayoutSettings);
+router.put('/payout-settings', verifyAuth, updatePayoutSettings);
 
 // Protected endpoints (Requires valid Auth Token)
 router.get('/me', verifyAuth, getCurrentUser);

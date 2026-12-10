@@ -16,14 +16,16 @@ function notifyListeners() {
 }
 
 /**
- * Reseller Login with 10-digit mobile number & optional OTP
+ * Reseller Login with Verified Bearer Token or 10-digit mobile number & stored OTP
  */
-export async function loginReseller({ phone, fullName, otp }) {
+export async function loginReseller({ phone, fullName, otp, idToken, token }) {
   try {
+    const bearerToken = idToken || token || '';
     const response = await fetch(`${API_BASE_URL}/auth/reseller-login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
       },
       body: JSON.stringify({ phone, fullName, otp }),
     });
@@ -35,8 +37,9 @@ export async function loginReseller({ phone, fullName, otp }) {
     }
 
     // Persist session
-    if (data.token) {
-      localStorage.setItem(TOKEN_KEY, data.token);
+    const sessionToken = data.token || bearerToken;
+    if (sessionToken) {
+      localStorage.setItem(TOKEN_KEY, sessionToken);
     }
     if (data.user) {
       localStorage.setItem(USER_KEY, JSON.stringify(data.user));

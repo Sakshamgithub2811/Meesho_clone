@@ -77,10 +77,12 @@ export async function confirmOtpAndLogin({ phone, otp, confirmationResult, fullN
 
   const cleanDigits = phone.toString().replace(/\D/g, '').slice(-10);
   let firebaseUid = null;
+  let idToken = '';
 
   try {
     const firebaseUser = await verifyPhoneOtp(confirmationResult, otp);
     firebaseUid = firebaseUser.uid;
+    idToken = await firebaseUser.getIdToken();
     console.log(`[Firebase Phone Auth] Successfully verified phone user UID: ${firebaseUid}`);
   } catch (confErr) {
     console.error('[Firebase Phone Auth] Code verification failed:', confErr);
@@ -92,7 +94,8 @@ export async function confirmOtpAndLogin({ phone, otp, confirmationResult, fullN
     phone: cleanDigits,
     fullName: fullName || `Customer +91 ${cleanDigits.slice(0, 2)}****${cleanDigits.slice(-4)}`,
     otp,
-    firebaseUid
+    firebaseUid,
+    idToken
   });
 
   return loginResult;

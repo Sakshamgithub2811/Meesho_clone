@@ -33,6 +33,7 @@ import {
   logoutCustomer,
   subscribeCustomerAuth
 } from '../../services/customerAuthService';
+import { auth } from '../../utils/firebase';
 import { addNotification } from '../../services/notificationService';
 import INDIAN_STATES from '../../utils/indianStates';
 import { buildAffiliateProductUrl } from '../../utils/affiliateLinkHelper';
@@ -810,23 +811,24 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
     loadDashboardData();
   }, [loadDashboardData]);
 
-  // Auto-heal stale ghost accounts or fake placeholder emails from localStorage
+  // Auto-heal stale ghost accounts using active verified Firebase session
   useEffect(() => {
     let isMounted = true;
     const healStaleAccount = async () => {
       const stored = getStoredCustomer()?.user || reduxUser;
       const isGhost = stored?.id?.startsWith('customer_') || stored?.email?.includes('@customer.meesho');
-      if (!isGhost) return;
-
-      const lookupEmail = (!stored?.email?.includes('@customer.meesho') ? stored?.email : null) ||
-        reduxUser?.email ||
-        'shrutipaliwal61@gmail.com';
+      if (!isGhost || !auth?.currentUser) return;
 
       try {
+        const idToken = await auth.currentUser.getIdToken();
+        if (!idToken) return;
         const res = await fetch(`${API_V1_BASE}/auth/customer-login`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: lookupEmail, otp: '123456' })
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          },
+          body: JSON.stringify({ email: auth.currentUser.email || undefined })
         });
         const data = await res.json();
         if (isMounted && data?.success && data?.user && !data.user.id.startsWith('customer_')) {

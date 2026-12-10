@@ -1,37 +1,63 @@
 import prisma from '../../config/prisma.js';
-import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
+import {
+  signOptionalServerToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
+} from '../../utils/tokenVerifier.util.js';
+
+const AFFILIATE_PROFILE_INCLUDE = {
+  wallet: true,
+  kycApplications: {
+    where: { type: 'affiliate' },
+    orderBy: { createdAt: 'desc' },
+    take: 1
+  },
+  _count: { select: { orders: true } }
+};
+
+const ALLOWED_AFFILIATE_ROLES = new Set(['CUSTOMER', 'RESELLER']);
+
+function assertAffiliateEligibleProfile(res, profile) {
+  if (profile.isDeleted === true || profile.isActive === false) {
+    res.status(403).json({ error: 'Account deactivated. Please contact customer support.' });
+    return false;
+  }
+  const roleUpper = String(profile.role || '').toUpperCase();
+  if (!ALLOWED_AFFILIATE_ROLES.has(roleUpper)) {
+    res.status(403).json({ error: `Access Denied: ${roleUpper} accounts cannot sign in to Affiliate Portal.` });
+    return false;
+  }
+  return true;
+}
 
 // 1. REGISTER AFFILIATE PARTNER (100% PostgreSQL DB Driven)
 export const registerAffiliate = async (req, res) => {
   try {
-    const { firebaseUid, email, fullName, referralCode } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
+    const { fullName, referralCode } = req.body || {};
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
+
+    if (!cleanEmail) {
+      return res.status(400).json({ error: "Verified email is required in authentication token" });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
     const partnerCode = referralCode || `AFF-${cleanEmail.split('@')[0].toUpperCase().slice(0, 5)}${Math.floor(100 + Math.random() * 900)}`;
 
-    let profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: firebaseUid },
-          { email: cleanEmail }
-        ]
-      },
-      include: {
-        wallet: true,
-        kycApplications: {
-          where: { type: 'affiliate' },
-          orderBy: { createdAt: 'desc' },
-          take: 1
-        },
-        _count: { select: { orders: true } }
-      }
+    let profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx, {
+      include: AFFILIATE_PROFILE_INCLUDE,
     });
 
     if (!profile) {
+      const emailConflict = await prisma.profile.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      });
+      if (emailConflict) {
+        return res.status(400).json({ error: "An account with this email already exists. Please login." });
+      }
+
       profile = await prisma.profile.create({
         data: {
           id: firebaseUid,
@@ -46,16 +72,10 @@ export const registerAffiliate = async (req, res) => {
             }
           }
         },
-        include: {
-          wallet: true,
-          kycApplications: {
-            where: { type: 'affiliate' },
-            orderBy: { createdAt: 'desc' },
-            take: 1
-          },
-          _count: { select: { orders: true } }
-        }
+        include: AFFILIATE_PROFILE_INCLUDE
       });
+    } else if (!assertAffiliateEligibleProfile(res, profile)) {
+      return;
     }
 
     if (!profile.storeName) {
@@ -101,33 +121,29 @@ export const registerAffiliate = async (req, res) => {
 // 2. LOGIN AFFILIATE PARTNER (100% PostgreSQL DB Driven)
 export const loginAffiliate = async (req, res) => {
   try {
-    const { firebaseUid, email } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
-    }
-
-    const cleanEmail = email.toLowerCase().trim();
-
-    let profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: firebaseUid },
-          { email: cleanEmail }
-        ]
-      },
-      include: {
-        wallet: true,
-        kycApplications: {
-          where: { type: 'affiliate' },
-          orderBy: { createdAt: 'desc' },
-          take: 1
-        },
-        _count: { select: { orders: true } }
-      }
+    const firebaseUid = authCtx.uid;
+    let profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx, {
+      include: AFFILIATE_PROFILE_INCLUDE,
     });
 
     if (!profile) {
+      const cleanEmail = authCtx.tokenEmail;
+      if (!cleanEmail) {
+        return res.status(400).json({ error: "Verified email is required in authentication token" });
+      }
+
+      const emailConflict = await prisma.profile.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      });
+      if (emailConflict) {
+        return res.status(403).json({
+          error: "Email address is already registered to another account. Please verify your email or login with that account."
+        });
+      }
+
       // Auto-provision in PostgreSQL if user exists in Firebase but not in DB yet
       profile = await prisma.profile.create({
         data: {
@@ -143,17 +159,15 @@ export const loginAffiliate = async (req, res) => {
             }
           }
         },
-        include: {
-          wallet: true,
-          kycApplications: {
-            where: { type: 'affiliate' },
-            orderBy: { createdAt: 'desc' },
-            take: 1
-          },
-          _count: { select: { orders: true } }
-        }
+        include: AFFILIATE_PROFILE_INCLUDE
       });
     }
+
+    if (!assertAffiliateEligibleProfile(res, profile)) {
+      return;
+    }
+
+    const cleanEmail = (profile.email || authCtx.tokenEmail || '').toLowerCase().trim();
 
     const latestKyc = profile.kycApplications?.[0];
     const kycStatus = latestKyc?.status || (profile.role === 'RESELLER' ? 'APPROVED' : 'NOT_SUBMITTED');

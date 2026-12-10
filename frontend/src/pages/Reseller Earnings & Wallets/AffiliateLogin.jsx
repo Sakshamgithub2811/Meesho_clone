@@ -59,18 +59,32 @@ export default function AffiliateLogin() {
       }
 
       const firebaseUser = userCredential.user;
+      const idToken = await firebaseUser.getIdToken();
 
       const apiBase = API_V1_BASE;
       const endpoint = isRegistering
         ? `${apiBase}/affiliate-auth/register`
         : `${apiBase}/affiliate-auth/login`;
 
-      const response = await axios.post(endpoint, {
-        firebaseUid: firebaseUser.uid,
-        email: firebaseUser.email,
-        fullName: fullName,
-        referralCode: isRegistering ? referralTag : undefined
-      });
+      const response = await axios.post(
+        endpoint,
+        {
+          firebaseUid: firebaseUser.uid,
+          email: firebaseUser.email,
+          fullName: fullName,
+          referralCode: isRegistering ? referralTag : undefined
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`
+          }
+        }
+      );
+
+      const sessionToken = response.data?.token || idToken;
+      if (sessionToken) {
+        localStorage.setItem('mshoppy_affiliate_token', sessionToken);
+      }
 
       const affiliateData = {
         ...response.data.user,
@@ -83,7 +97,8 @@ export default function AffiliateLogin() {
       await loginAffiliate({
         email: affiliateData.email,
         fullName: affiliateData.fullName,
-        referralCode: affiliateData.referralCode
+        referralCode: affiliateData.referralCode,
+        idToken: sessionToken
       }).catch(() => {});
 
       const existingKyc = getAffiliateApp();

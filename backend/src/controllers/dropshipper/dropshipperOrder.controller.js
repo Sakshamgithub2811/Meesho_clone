@@ -14,28 +14,33 @@ import {
   requireAuthenticatedUser,
   resolveTargetUserId,
   assertResourceOwnership,
+  assertHasRole,
   isAdminUser,
+  parsePrefixedHexId,
 } from '../../middlewares/ownership.middleware.js';
 
 /**
  * Shared ownership-enforcing order resolver for dropshipper order endpoints.
- * Supports full UUIDs and `DSP-` short IDs without scanning unrelated tenants.
+ * Supports full UUIDs and `DSP-` short IDs without scanning unrelated tenants or matching empty/short prefixes.
  */
 async function resolveOwnedDropshipperOrder(req, res, orderId, include = undefined) {
   const callerId = requireAuthenticatedUser(req, res);
   if (!callerId) return null;
 
-  if (!orderId) {
-    res.status(400).json({ success: false, message: 'orderId param is required' });
+  const parsed = parsePrefixedHexId(orderId, 'DSP');
+  if (!parsed.valid) {
+    res.status(400).json({
+      success: false,
+      message: parsed.isPrefixed ? 'Invalid dropshipper order ID format' : 'orderId param is required',
+    });
     return null;
   }
 
   let order = null;
-  if (orderId.startsWith('DSP-')) {
-    const hexSnippet = orderId.replace('DSP-', '').toLowerCase();
+  if (parsed.isPrefixed) {
     order = await prisma.order.findFirst({
       where: {
-        id: { startsWith: hexSnippet, mode: 'insensitive' },
+        id: { startsWith: parsed.hex, mode: 'insensitive' },
         ...(isAdminUser(req) ? {} : { userId: callerId }),
       },
       ...(include ? { include } : {}),
@@ -43,7 +48,7 @@ async function resolveOwnedDropshipperOrder(req, res, orderId, include = undefin
 
     if (!order && !isAdminUser(req)) {
       const otherOrder = await prisma.order.findFirst({
-        where: { id: { startsWith: hexSnippet, mode: 'insensitive' } },
+        where: { id: { startsWith: parsed.hex, mode: 'insensitive' } },
         select: { id: true, userId: true },
       });
       if (otherOrder) {
@@ -53,7 +58,7 @@ async function resolveOwnedDropshipperOrder(req, res, orderId, include = undefin
     }
   } else {
     order = await prisma.order.findUnique({
-      where: { id: orderId },
+      where: { id: parsed.id },
       ...(include ? { include } : {}),
     });
   }
@@ -520,10 +525,19 @@ export const updateDropshipperOrder = async (req, res) => {
       customerPrice,
       paymentMode,
       orderStatus,
-      status
+      status,
+      paymentStatus,
     } = req.body;
 
-    const requestedStatus = (orderStatus || status || '').toUpperCase();
+    const adminCaller = isAdminUser(req);
+    if (!adminCaller && (orderStatus !== undefined || status !== undefined || paymentStatus !== undefined)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Only administrators can modify orderStatus or paymentStatus',
+      });
+    }
+
+    const requestedStatus = adminCaller ? String(orderStatus || status || '').toUpperCase() : '';
 
     const existingOrder = await resolveOwnedDropshipperOrder(req, res, orderId, {
       items: { include: { product: true } }
@@ -564,7 +578,10 @@ export const updateDropshipperOrder = async (req, res) => {
     };
 
     const validStatuses = ['ORDERED', 'CONFIRMED', 'SHIPPED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'];
-    const finalStatus = validStatuses.includes(requestedStatus) ? requestedStatus : undefined;
+    const finalStatus = adminCaller && validStatuses.includes(requestedStatus) ? requestedStatus : undefined;
+    const validPaymentStatuses = ['PENDING', 'PAID', 'FAILED', 'REFUNDED'];
+    const requestedPaymentStatus = adminCaller && typeof paymentStatus === 'string' ? paymentStatus.toUpperCase() : '';
+    const finalPaymentStatus = adminCaller && validPaymentStatuses.includes(requestedPaymentStatus) ? requestedPaymentStatus : undefined;
 
     const updatedOrder = await prisma.order.update({
       where: { id: dbOrderId },
@@ -574,8 +591,11 @@ export const updateDropshipperOrder = async (req, res) => {
         ...(finalStatus && { orderStatus: finalStatus === 'IN_TRANSIT' ? 'SHIPPED' : finalStatus }),
         ...(paymentMode && {
           paymentMethod: paymentMode.toUpperCase() === 'COD' ? 'COD' : 'UPI',
-          paymentStatus: paymentMode.toUpperCase() === 'COD' ? 'PENDING' : 'PAID'
-        })
+          ...(adminCaller && !finalPaymentStatus && {
+            paymentStatus: paymentMode.toUpperCase() === 'COD' ? 'PENDING' : 'PAID',
+          }),
+        }),
+        ...(finalPaymentStatus && { paymentStatus: finalPaymentStatus }),
       },
       include: { items: { include: { product: true } } }
     });
@@ -906,6 +926,8 @@ export const sendOrderTrackingAlert = async (req, res) => {
  */
 export const simulateCourierStatus = async (req, res) => {
   try {
+    if (!assertHasRole(req, res, ['ADMIN'])) return;
+
     const { orderId } = req.params;
     const { status, instantSettlement = true, reason } = req.body;
 

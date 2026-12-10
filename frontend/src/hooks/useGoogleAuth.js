@@ -26,30 +26,46 @@ export const useGoogleAuth = (role = 'USER', customRedirect = null) => {
       googleProvider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, googleProvider);
       const user = result.user;
+      const idToken = await user.getIdToken();
 
       const backendUrl = API_V1_BASE;
 
       // 2. Apne Backend par user ka data bhejna
-      const response = await axios.post(`${backendUrl}/auth/google`, {
-        firebaseUid: user.uid,
-        email: user.email,
-        name: user.displayName || user.email.split('@')[0],
-        avatar: user.photoURL,
-        role: role,
-      });
+      const response = await axios.post(
+        `${backendUrl}/auth/google`,
+        {
+          firebaseUid: user.uid,
+          email: user.email,
+          name: user.displayName || user.email.split('@')[0],
+          avatar: user.photoURL,
+          role: role,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+        }
+      );
 
       const backendUserData = response.data.user;
-      const token = response.data.token;
+      const token = response.data.token || idToken;
+      if (token) {
+        localStorage.setItem('mshoppy_customer_token', token);
+      }
 
       // 3. Save to Redux & Local storage auth service
       dispatch(loginSuccess(backendUserData));
 
-      if (backendUserData.role === 'AFFILIATE') {
+      if (backendUserData.role === 'AFFILIATE' || role === 'AFFILIATE') {
+        if (token) {
+          localStorage.setItem('mshoppy_affiliate_token', token);
+        }
         // Affiliate session store me user save karna
         await loginAffiliate({
           email: backendUserData.email,
           fullName: backendUserData.fullName,
           referralCode: backendUserData.referralCode,
+          idToken: token,
         }).catch(() => {});
 
         // Check if user has already submitted KYC
@@ -71,6 +87,7 @@ export const useGoogleAuth = (role = 'USER', customRedirect = null) => {
         await loginCustomer({
           email: backendUserData.email,
           fullName: backendUserData.fullName,
+          idToken: token,
         }).catch(() => {});
 
         const destination = customRedirect || '/user-home';

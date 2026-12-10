@@ -133,18 +133,27 @@ export default function OrderTrackingModal({
       if (!sessionStorage.getItem(storageKey)) {
         autoSentRef.current = true;
         sessionStorage.setItem(storageKey, 'true');
-        fetch(`${API_V1_BASE}/orders/send-otp-email`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            orderId: order.id,
-            otp: deliveryOtp,
-            type: 'DELIVERY',
-            email: customerEmail,
-            recipientName: order.shippingAddress?.name || 'Customer',
-            slotLabel: `Today by 8:00 PM (${track?.expectedDeliveryStr || 'Today'})`
-          })
-        })
+        (async () => {
+          const token =
+            localStorage.getItem('mshoppy_customer_token') ||
+            localStorage.getItem('token') ||
+            (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
+          return fetch(`${API_V1_BASE}/orders/send-otp-email`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              orderId: order.id,
+              otp: deliveryOtp,
+              type: 'DELIVERY',
+              email: customerEmail,
+              recipientName: order.shippingAddress?.name || 'Customer',
+              slotLabel: `Today by 8:00 PM (${track?.expectedDeliveryStr || 'Today'})`
+            })
+          });
+        })()
           .then((r) => r.json())
           .then((data) => {
             if (data.success && onToast) {

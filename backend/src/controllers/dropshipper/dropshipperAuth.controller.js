@@ -1,24 +1,37 @@
 import prisma from '../../config/prisma.js';
-import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
+import {
+  signOptionalServerToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
+} from '../../utils/tokenVerifier.util.js';
 
 // 1. REGISTER DROPSHIPPER
 export const registerDropshipper = async (req, res) => {
   try {
-    const { firebaseUid, email, fullName, phone, businessName } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
+    const { fullName, phone, businessName } = req.body || {};
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
+
+    if (!cleanEmail) {
+      return res.status(400).json({ error: "Verified email is required in authentication token" });
     }
 
-    const cleanEmail = email.trim();
     const cleanPhone = (phone && typeof phone === 'string' && phone.trim().length > 0) ? phone.trim() : null;
 
-    // Check if account already exists with this Firebase UID
-    let existingProfile = await prisma.profile.findUnique({
-      where: { id: firebaseUid }
+    // Check if account already exists with this verified UID
+    const existingProfile = await prisma.profile.findFirst({
+      where: { id: { in: authCtx.candidateIds } }
     });
 
     if (existingProfile) {
+      if (existingProfile.role !== 'DROPSHIPPER' && existingProfile.role !== 'RESELLER') {
+        return res.status(403).json({
+          error: "Access Denied: Your account role is not registered as a Dropshipper"
+        });
+      }
       return res.status(200).json({ 
         success: true, 
         message: "Dropshipper account already exists. Please login.", 
@@ -26,8 +39,8 @@ export const registerDropshipper = async (req, res) => {
       });
     }
 
-    // Check if email or phone is already taken
-    const conflictConditions = [{ email: cleanEmail }];
+    // Check if email or phone is already taken by another account
+    const conflictConditions = [{ email: { equals: cleanEmail, mode: 'insensitive' } }];
     if (cleanPhone) {
       conflictConditions.push({ phone: cleanPhone });
     }
@@ -88,28 +101,30 @@ export const registerDropshipper = async (req, res) => {
 // 2. LOGIN DROPSHIPPER (With Self-Healing Auto-Sync)
 export const loginDropshipper = async (req, res) => {
   try {
-    const { firebaseUid, email } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
-    }
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
 
-    const cleanEmail = email.trim();
-
-    // Step 1: Find by Firebase UID
-    let profile = await prisma.profile.findUnique({
-      where: { id: firebaseUid }
-    });
-
-    // Step 2: If not found by UID, check by Email (in case UID changed or registered via OAuth/Console)
-    if (!profile) {
-      profile = await prisma.profile.findFirst({
-        where: { email: { equals: cleanEmail, mode: 'insensitive' } }
-      });
-    }
+    // Step 1 & 2: Find strictly by verified UID or verified email (never unverified email/body UID)
+    let profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx);
 
     // Step 3: Self-Healing: If user passed Firebase Auth but profile is missing in PostgreSQL, auto-create it!
     if (!profile) {
+      if (!cleanEmail) {
+        return res.status(400).json({ error: "Verified email is required to provision dropshipper profile" });
+      }
+
+      const emailConflict = await prisma.profile.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } }
+      });
+      if (emailConflict) {
+        return res.status(403).json({
+          error: "Email address is already registered to another account. Please verify your email or login with that account."
+        });
+      }
+
       profile = await prisma.profile.create({
         data: {
           id: firebaseUid,
@@ -137,8 +152,8 @@ export const loginDropshipper = async (req, res) => {
       return res.status(403).json({ error: 'Access Denied: Your account role is not registered as a Dropshipper' });
     }
 
-    // Step 4b: Soft Delete Guard (Prevent login if account is deactivated)
-    if (profile.isDeleted) {
+    // Step 4b: Soft Delete / Suspension Guard (Prevent login if account is deactivated)
+    if (profile.isDeleted || profile.isActive === false) {
       return res.status(403).json({
         error: 'Your Dropshipper account has been deactivated. Please contact support or admin to restore your account.',
         isDeactivated: true

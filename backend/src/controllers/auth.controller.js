@@ -1,6 +1,13 @@
 import admin from '../config/firebaseAdmin.js';
 import prisma from '../config/prisma.js';
-import { signServerToken } from '../utils/tokenVerifier.util.js';
+import {
+  signServerToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
+} from '../utils/tokenVerifier.util.js';
+import { issueStoredAuthOtp, verifyStoredAuthOtp } from '../utils/authOtp.util.js';
+import { sendLoginOtpEmail } from '../utils/emailTemplates.js';
+import { resolveTargetUserId } from '../middlewares/ownership.middleware.js';
 
 /**
  * Issue a cryptographically signed HS256 server session JWT for authenticated logins.
@@ -14,10 +21,174 @@ const generateFirebaseToken = async (userId, claims = {}) => {
   });
 };
 
+const BLOCKED_CONSUMER_ROLES = new Set([
+  'ADMIN',
+  'SUPER_ADMIN',
+  'SUPPLIER',
+  'DROPSHIPPER',
+  'DRIVER',
+  'LOGISTICS_MANAGER',
+  'LOGISTICS_ADMIN',
+  'WAREHOUSE_MANAGER',
+]);
+
+function ensureJwtSecretConfigured(res) {
+  if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
+    res.status(500).json({
+      success: false,
+      message: 'Server authentication is not configured (JWT_SECRET missing).',
+    });
+    return false;
+  }
+  return true;
+}
+
+function assertConsumerPortalEligible(res, profile, portalName = 'this portal') {
+  if (!profile) return true;
+  if (profile.isDeleted === true || profile.isActive === false) {
+    res.status(403).json({
+      success: false,
+      message: 'Your account has been deactivated. Please contact customer support.',
+    });
+    return false;
+  }
+  const roleUpper = String(profile.role || '').toUpperCase();
+  if (BLOCKED_CONSUMER_ROLES.has(roleUpper)) {
+    res.status(403).json({
+      success: false,
+      message: `Access Denied: ${roleUpper} accounts cannot sign in via ${portalName}. Please use your dedicated portal.`,
+    });
+    return false;
+  }
+  return true;
+}
+
+async function resolveVerifiedPortalAuth(req, res, { include } = {}) {
+  const authCtx = await authenticateLoginToken(req, res, { allowMissing: true });
+  if (!authCtx) return null;
+  if (!ensureJwtSecretConfigured(res)) return null;
+
+  if (authCtx.provided) {
+    const reqEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (reqEmail && authCtx.tokenEmail && reqEmail !== authCtx.tokenEmail) {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: Request email does not match authenticated token.',
+      });
+      return null;
+    }
+
+    const profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx, {
+      include,
+      allowPhoneFallback: true,
+    });
+
+    if (!profile && authCtx.tokenEmail && !authCtx.isEmailTrusted) {
+      const conflict = await prisma.profile.findFirst({
+        where: { email: { equals: authCtx.tokenEmail, mode: 'insensitive' } },
+      });
+      if (conflict) {
+        res.status(403).json({
+          success: false,
+          message: 'An account with this email already exists. Please verify your email before signing in.',
+        });
+        return null;
+      }
+    }
+
+    return {
+      mode: 'token',
+      authCtx,
+      profile,
+      verifiedEmail: authCtx.tokenEmail || '',
+      verifiedPhone: authCtx.verifiedPhone || '',
+    };
+  }
+
+  const otpCheck = await verifyStoredAuthOtp(prisma, {
+    email: req.body?.email,
+    phone: req.body?.phone,
+    otp: req.body?.otp,
+  });
+
+  if (!otpCheck.ok) {
+    res.status(otpCheck.status).json({
+      success: false,
+      message: otpCheck.message,
+    });
+    return null;
+  }
+
+  const verifiedEmail = otpCheck.channel === 'email' ? otpCheck.value : '';
+  const verifiedPhone = otpCheck.channel === 'phone' ? otpCheck.value : '';
+
+  const candidates = await prisma.profile.findMany({
+    where:
+      otpCheck.channel === 'email'
+        ? { email: { equals: verifiedEmail, mode: 'insensitive' } }
+        : { phone: verifiedPhone },
+    ...(include ? { include } : {}),
+  });
+
+  return {
+    mode: 'otp',
+    authCtx: null,
+    candidates,
+    profile: candidates[0] || null,
+    verifiedEmail,
+    verifiedPhone,
+  };
+}
+
 // Helper to sanitize phone number
 const cleanPhoneNumber = (phone) => {
   if (!phone) return '';
   return phone.toString().replace(/\D/g, '').slice(-10);
+};
+
+/**
+ * POST /api/v1/auth/send-otp
+ * Issue and persist a single-use 6-digit OTP for phone/email authentication.
+ */
+export const sendAuthOtp = async (req, res) => {
+  try {
+    const { phone, email, fullName } = req.body || {};
+    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanPhone = phone ? cleanPhoneNumber(phone) : '';
+
+    if (!cleanEmail && cleanPhone.length !== 10) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid 10-digit mobile number or email address is required.',
+      });
+    }
+
+    const issued = await issueStoredAuthOtp(prisma, {
+      email: cleanEmail || undefined,
+      phone: cleanPhone || undefined,
+    });
+
+    if (cleanEmail) {
+      await sendLoginOtpEmail({
+        email: cleanEmail,
+        name: fullName || cleanEmail.split('@')[0] || 'MShoppy User',
+        otp: issued.otp,
+      }).catch((err) => console.warn('sendAuthOtp email notice:', err.message));
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `OTP sent successfully to ${cleanEmail || `+91 ${cleanPhone}`}`,
+      channel: issued.channel,
+    });
+  } catch (error) {
+    console.error('❌ sendAuthOtp Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to generate OTP',
+      error: error.message,
+    });
+  }
 };
 
 /**
@@ -28,47 +199,51 @@ const cleanPhoneNumber = (phone) => {
  */
 export const resellerLogin = async (req, res) => {
   try {
-    const { phone, otp, fullName } = req.body;
+    const { phone, fullName } = req.body || {};
 
-    if (!phone) {
-      return res.status(400).json({
-        success: false,
-        message: 'Mobile number is required',
-      });
-    }
+    const resellerInclude = {
+      wallet: true,
+      kycApplications: {
+        where: { type: { in: ['affiliate', 'reseller', 'AFFILIATE', 'RESELLER'] } },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      },
+      _count: {
+        select: { orders: true, wishlist: true, cart: true }
+      }
+    };
 
-    const cleanPhone = cleanPhoneNumber(phone);
-    if (cleanPhone.length !== 10) {
+    const resolved = await resolveVerifiedPortalAuth(req, res, { include: resellerInclude });
+    if (!resolved) return;
+
+    const cleanPhone = resolved.verifiedPhone || (resolved.mode === 'token' && phone ? cleanPhoneNumber(phone) : '');
+    if (resolved.mode === 'otp' && cleanPhone.length !== 10) {
       return res.status(400).json({
         success: false,
         message: 'Invalid mobile number. Please enter a valid 10-digit number.',
       });
     }
 
-    const userId = `reseller_${cleanPhone}`;
+    let profile = resolved.profile;
+    const userId = resolved.authCtx?.uid || (cleanPhone ? `reseller_${cleanPhone}` : '');
 
-    // Database lookup or create in PostgreSQL
-    let profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: userId },
-          { phone: cleanPhone }
-        ]
-      },
-      include: {
-        wallet: true,
-        _count: {
-          select: { orders: true, wishlist: true, cart: true }
-        }
-      }
-    });
+    if (!profile && userId) {
+      profile = await prisma.profile.findFirst({
+        where: { id: userId },
+        include: resellerInclude,
+      });
+    }
 
     if (!profile) {
+      if (!userId) {
+        return res.status(400).json({ success: false, message: 'Mobile number or verified token is required' });
+      }
       profile = await prisma.profile.create({
         data: {
           id: userId,
-          phone: cleanPhone,
-          fullName: fullName || `Reseller +91 ${cleanPhone.slice(0, 2)}****${cleanPhone.slice(-4)}`,
+          phone: cleanPhone || null,
+          email: resolved.verifiedEmail || null,
+          fullName: fullName || (cleanPhone ? `Reseller +91 ${cleanPhone.slice(0, 2)}****${cleanPhone.slice(-4)}` : 'Reseller Partner'),
           role: 'RESELLER',
           avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
           wallet: {
@@ -78,16 +253,25 @@ export const resellerLogin = async (req, res) => {
             }
           }
         },
-        include: {
-          wallet: true,
-          _count: {
-            select: { orders: true, wishlist: true, cart: true }
-          }
-        }
+        include: resellerInclude
       });
     } else {
+      if (!assertConsumerPortalEligible(res, profile, 'Reseller Hub')) return;
+
+      if (profile.role !== 'RESELLER') {
+        const hasApprovedResellerKyc = Array.isArray(profile.kycApplications) &&
+          profile.kycApplications.some((k) => String(k.status || '').toUpperCase() === 'APPROVED');
+
+        if (!hasApprovedResellerKyc) {
+          return res.status(403).json({
+            success: false,
+            message: 'Reseller eligibility required: complete affiliate/reseller KYC approval before accessing Reseller Hub.',
+          });
+        }
+      }
+
       const updateData = {};
-      if (profile.role !== 'RESELLER' && profile.role !== 'ADMIN') {
+      if (profile.role !== 'RESELLER') {
         updateData.role = 'RESELLER';
       }
       if (fullName && (!profile.fullName || profile.fullName.startsWith('Reseller +91'))) {
@@ -97,12 +281,7 @@ export const resellerLogin = async (req, res) => {
         profile = await prisma.profile.update({
           where: { id: profile.id },
           data: updateData,
-          include: {
-            wallet: true,
-            _count: {
-              select: { orders: true, wishlist: true, cart: true }
-            }
-          }
+          include: resellerInclude
         });
       }
 
@@ -167,96 +346,59 @@ export const resellerLogin = async (req, res) => {
  */
 export const customerLogin = async (req, res) => {
   try {
-    const { phone, email, otp, fullName } = req.body;
+    const { fullName, phone } = req.body || {};
 
-    if (!phone && !email) {
-      return res.status(400).json({
-        success: false,
-        message: 'Phone number or Email is required for customer login',
-      });
-    }
-
-    const cleanEmail = email ? email.toLowerCase().trim() : '';
-    let userId = '';
-    let cleanPhone = '';
-
-    if (phone) {
-      cleanPhone = cleanPhoneNumber(phone);
-      if (cleanPhone.length !== 10) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid mobile number. Please enter a valid 10-digit number.',
-        });
-      }
-      userId = `customer_${cleanPhone}`;
-    } else {
-      userId = `customer_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
-    }
-
-    // Query directly in PostgreSQL Profile table - prioritizing real user accounts over ghost accounts
-    let profile = null;
-    const matchConditions = [];
-    if (cleanEmail && cleanEmail.includes('@') && !cleanEmail.endsWith('@customer.meesho')) {
-      matchConditions.push({ email: { equals: cleanEmail, mode: 'insensitive' } });
-    }
-    if (cleanPhone && cleanPhone.length === 10) {
-      matchConditions.push({ phone: cleanPhone });
-    }
-
-    if (matchConditions.length > 0) {
-      const candidates = await prisma.profile.findMany({
-        where: { OR: matchConditions },
-        include: {
-          wallet: true,
-          _count: {
-            select: {
-              orders: true,
-              wishlist: true,
-              cart: true
-            }
-          }
+    const customerInclude = {
+      wallet: true,
+      _count: {
+        select: {
+          orders: true,
+          wishlist: true,
+          cart: true
         }
-      });
-
-      if (candidates.length > 0) {
-        // Prioritize: 1) Non-ghost real account ID, 2) Partner/Admin role, 3) Higher order count, 4) Earliest created
-        candidates.sort((a, b) => {
-          const aGhost = (a.id.startsWith('customer_') || (a.email && a.email.endsWith('@customer.meesho'))) ? 1 : 0;
-          const bGhost = (b.id.startsWith('customer_') || (b.email && b.email.endsWith('@customer.meesho'))) ? 1 : 0;
-          if (aGhost !== bGhost) return aGhost - bGhost;
-
-          const aPartner = (a.role === 'RESELLER' || a.role === 'ADMIN' || a.storeName) ? 1 : 0;
-          const bPartner = (b.role === 'RESELLER' || b.role === 'ADMIN' || b.storeName) ? 1 : 0;
-          if (aPartner !== bPartner) return bPartner - aPartner;
-
-          const aOrders = a._count?.orders || 0;
-          const bOrders = b._count?.orders || 0;
-          if (aOrders !== bOrders) return bOrders - aOrders;
-
-          return new Date(a.createdAt) - new Date(b.createdAt);
-        });
-        profile = candidates[0];
       }
+    };
+
+    const resolved = await resolveVerifiedPortalAuth(req, res, { include: customerInclude });
+    if (!resolved) return;
+
+    const cleanEmail = resolved.verifiedEmail || '';
+    const cleanPhone = resolved.verifiedPhone || (resolved.mode === 'token' && phone ? cleanPhoneNumber(phone) : '');
+    const userId =
+      resolved.authCtx?.uid ||
+      (cleanPhone ? `customer_${cleanPhone}` : `customer_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`);
+
+    let profile = null;
+    if (resolved.mode === 'token') {
+      profile = resolved.profile;
+    } else if (Array.isArray(resolved.candidates) && resolved.candidates.length > 0) {
+      const sorted = [...resolved.candidates].sort((a, b) => {
+        const aGhost = (a.id.startsWith('customer_') || (a.email && a.email.endsWith('@customer.meesho'))) ? 1 : 0;
+        const bGhost = (b.id.startsWith('customer_') || (b.email && b.email.endsWith('@customer.meesho'))) ? 1 : 0;
+        if (aGhost !== bGhost) return aGhost - bGhost;
+
+        const aReseller = a.role === 'RESELLER' ? 1 : 0;
+        const bReseller = b.role === 'RESELLER' ? 1 : 0;
+        if (aReseller !== bReseller) return bReseller - aReseller;
+
+        const aOrders = a._count?.orders || 0;
+        const bOrders = b._count?.orders || 0;
+        if (aOrders !== bOrders) return bOrders - aOrders;
+
+        return new Date(a.createdAt) - new Date(b.createdAt);
+      });
+      profile = sorted[0];
     }
 
-    if (!profile) {
+    if (!profile && userId) {
       profile = await prisma.profile.findFirst({
         where: { id: userId },
-        include: {
-          wallet: true,
-          _count: {
-            select: {
-              orders: true,
-              wishlist: true,
-              cart: true
-            }
-          }
-        }
+        include: customerInclude,
       });
     }
 
     if (!profile) {
-      // Create new customer profile in PostgreSQL with real email if available
+      // Create new customer profile in PostgreSQL with verified email/phone if available
       const newEmail = (cleanEmail && cleanEmail.includes('@') && !cleanEmail.endsWith('@customer.meesho'))
         ? cleanEmail
         : (cleanPhone ? `${cleanPhone}@customer.mshoppy` : null);
@@ -276,19 +418,12 @@ export const customerLogin = async (req, res) => {
             }
           }
         },
-        include: {
-          wallet: true,
-          _count: {
-            select: {
-              orders: true,
-              wishlist: true,
-              cart: true
-            }
-          }
-        }
+        include: customerInclude
       });
     } else {
-      // Update customer profile details if provided
+      if (!assertConsumerPortalEligible(res, profile, 'Customer Login')) return;
+
+      // Update customer profile details ONLY from verified identity fields
       const updateData = {};
       if (fullName && (!profile.fullName || profile.fullName.startsWith('Customer +91') || profile.fullName === 'Customer')) {
         updateData.fullName = fullName;
@@ -296,23 +431,14 @@ export const customerLogin = async (req, res) => {
       if (cleanEmail && cleanEmail.includes('@') && (!profile.email || profile.email.endsWith('@customer.meesho') || profile.email.endsWith('@customer.mshoppy'))) {
         updateData.email = cleanEmail;
       }
-      if (cleanPhone && !profile.phone) {
-        updateData.phone = cleanPhone;
+      if (resolved.verifiedPhone && !profile.phone) {
+        updateData.phone = resolved.verifiedPhone;
       }
       if (Object.keys(updateData).length > 0) {
         profile = await prisma.profile.update({
           where: { id: profile.id },
           data: updateData,
-          include: {
-            wallet: true,
-            _count: {
-              select: {
-                orders: true,
-                wishlist: true,
-                cart: true
-              }
-            }
-          }
+          include: customerInclude
         }).catch(() => profile);
       }
 
@@ -373,54 +499,44 @@ export const customerLogin = async (req, res) => {
  */
 export const affiliateLogin = async (req, res) => {
   try {
-    const { phone, email, otp, fullName, referralCode } = req.body;
+    const { fullName, referralCode, phone } = req.body || {};
 
-    if (!phone && !email) {
-      return res.status(400).json({
-        success: false,
-        message: 'Mobile number or Email is required for affiliate authentication',
-      });
-    }
+    const affiliateInclude = {
+      wallet: true,
+      kycApplications: {
+        where: { type: 'affiliate' },
+        orderBy: { createdAt: 'desc' },
+        take: 1
+      },
+      _count: {
+        select: { orders: true, wishlist: true, cart: true }
+      }
+    };
 
-    const cleanPhone = phone ? cleanPhoneNumber(phone) : '';
-    if (phone && cleanPhone.length !== 10) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid mobile number. Please enter a valid 10-digit number.',
-      });
-    }
+    const resolved = await resolveVerifiedPortalAuth(req, res, { include: affiliateInclude });
+    if (!resolved) return;
 
-    const userId = cleanPhone ? `affiliate_${cleanPhone}` : `affiliate_${email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    const cleanEmail = resolved.verifiedEmail || '';
+    const cleanPhone = resolved.verifiedPhone || (resolved.mode === 'token' && phone ? cleanPhoneNumber(phone) : '');
+    const userId =
+      resolved.authCtx?.uid ||
+      (cleanPhone ? `affiliate_${cleanPhone}` : `affiliate_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`);
     const generatedCode = referralCode || (cleanPhone ? `MSHOPPY${cleanPhone.slice(-4)}` : `MSHOPPY${userId.slice(-4).toUpperCase()}`);
 
-    // Query or create directly in PostgreSQL Profile table
-    let profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: userId },
-          ...(cleanPhone ? [{ phone: cleanPhone }] : []),
-          ...(email ? [{ email: email.toLowerCase() }] : []),
-        ]
-      },
-      include: {
-        wallet: true,
-        kycApplications: {
-          where: { type: 'affiliate' },
-          orderBy: { createdAt: 'desc' },
-          take: 1
-        },
-        _count: {
-          select: { orders: true, wishlist: true, cart: true }
-        }
-      }
-    });
+    let profile = resolved.profile;
+    if (!profile && userId) {
+      profile = await prisma.profile.findFirst({
+        where: { id: userId },
+        include: affiliateInclude,
+      });
+    }
 
     if (!profile) {
       profile = await prisma.profile.create({
         data: {
           id: userId,
           phone: cleanPhone || null,
-          email: email ? email.toLowerCase().trim() : null,
+          email: cleanEmail || null,
           fullName: fullName || `Affiliate Partner ${cleanPhone ? `+91 ${cleanPhone.slice(-4)}` : ''}`.trim(),
           role: 'CUSTOMER',
           avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
@@ -431,41 +547,23 @@ export const affiliateLogin = async (req, res) => {
             }
           }
         },
-        include: {
-          wallet: true,
-          kycApplications: {
-            where: { type: 'affiliate' },
-            orderBy: { createdAt: 'desc' },
-            take: 1
-          },
-          _count: {
-            select: { orders: true, wishlist: true, cart: true }
-          }
-        }
+        include: affiliateInclude
       });
     } else {
+      if (!assertConsumerPortalEligible(res, profile, 'Affiliate Partner Suite')) return;
+
       const updateData = {};
       if (fullName && (!profile.fullName || profile.fullName.startsWith('Affiliate Partner'))) {
         updateData.fullName = fullName;
       }
-      if (email && !profile.email) {
-        updateData.email = email.toLowerCase();
+      if (cleanEmail && !profile.email) {
+        updateData.email = cleanEmail;
       }
       if (Object.keys(updateData).length > 0) {
         profile = await prisma.profile.update({
           where: { id: profile.id },
           data: updateData,
-          include: {
-            wallet: true,
-            kycApplications: {
-              where: { type: 'affiliate' },
-              orderBy: { createdAt: 'desc' },
-              take: 1
-            },
-            _count: {
-              select: { orders: true, wishlist: true, cart: true }
-            }
-          }
+          include: affiliateInclude
         });
       }
 
@@ -544,15 +642,11 @@ export const affiliateLogin = async (req, res) => {
 export const getCurrentUser = async (req, res) => {
   try {
     const { id } = req.user;
+    const candidateIds = id.startsWith('firebase_') ? [id, id.replace(/^firebase_/, '')] : [id];
 
     const profile = await prisma.profile.findFirst({
       where: {
-        OR: [
-          { id },
-          { id: id.replace(/^firebase_/, '') },
-          ...(req.user.phone ? [{ phone: cleanPhoneNumber(req.user.phone) }] : []),
-          ...(req.user.email ? [{ email: req.user.email.toLowerCase() }] : [])
-        ]
+        id: { in: candidateIds }
       },
       include: {
         wallet: true,
@@ -637,23 +731,13 @@ export const getCurrentUser = async (req, res) => {
  */
 export const getAffiliateStats = async (req, res) => {
   try {
-    const userId = req.user?.id || req.headers['x-user-id'] || req.query.userId;
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: 'User authentication required'
-      });
-    }
+    const userId = resolveTargetUserId(req, res, { queryKey: 'userId' });
+    if (!userId) return;
 
-    const cleanPhone = cleanPhoneNumber(userId);
+    const candidateIds = userId.startsWith('firebase_') ? [userId, userId.replace(/^firebase_/, '')] : [userId];
     const profile = await prisma.profile.findFirst({
       where: {
-        OR: [
-          { id: userId },
-          { id: userId.replace(/^firebase_/, '') },
-          ...(cleanPhone ? [{ phone: cleanPhone }] : []),
-          ...(userId.includes('@') ? [{ email: userId.toLowerCase() }] : [])
-        ]
+        id: { in: candidateIds }
       },
       include: {
         wallet: {
@@ -979,19 +1063,13 @@ export const updateAffiliateProfile = async (req, res) => {
  */
 export const getPayoutSettings = async (req, res) => {
   try {
-    const userId = req.user?.id || req.headers['x-user-id'] || req.headers['x-customer-id'] || req.query.userId;
-    if (!userId) {
-      return res.status(200).json({ success: true, bankDetails: null, upiList: [] });
-    }
-    const cleanPhone = cleanPhoneNumber(userId);
+    const userId = resolveTargetUserId(req, res, { queryKey: 'userId' });
+    if (!userId) return;
+
+    const candidateIds = userId.startsWith('firebase_') ? [userId, userId.replace(/^firebase_/, '')] : [userId];
     const profile = await prisma.profile.findFirst({
       where: {
-        OR: [
-          { id: userId },
-          { id: userId.replace(/^firebase_/, '') },
-          ...(cleanPhone ? [{ phone: cleanPhone }] : []),
-          ...(userId.includes('@') ? [{ email: userId.toLowerCase() }] : [])
-        ]
+        id: { in: candidateIds }
       },
       select: { bankDetails: true }
     });
@@ -1009,19 +1087,13 @@ export const getPayoutSettings = async (req, res) => {
 
 export const updatePayoutSettings = async (req, res) => {
   try {
-    const userId = req.user?.id || req.headers['x-user-id'] || req.headers['x-customer-id'] || req.body.userId;
-    if (!userId) {
-      return res.status(401).json({ success: false, message: 'User ID is required' });
-    }
-    const cleanPhone = cleanPhoneNumber(userId);
+    const userId = resolveTargetUserId(req, res, { bodyKey: 'userId' });
+    if (!userId) return;
+
+    const candidateIds = userId.startsWith('firebase_') ? [userId, userId.replace(/^firebase_/, '')] : [userId];
     const profile = await prisma.profile.findFirst({
       where: {
-        OR: [
-          { id: userId },
-          { id: userId.replace(/^firebase_/, '') },
-          ...(cleanPhone ? [{ phone: cleanPhone }] : []),
-          ...(userId.includes('@') ? [{ email: userId.toLowerCase() }] : [])
-        ]
+        id: { in: candidateIds }
       }
     });
     if (!profile) {
@@ -1095,46 +1167,57 @@ export const updatePayoutSettings = async (req, res) => {
  */
 export const googleAuth = async (req, res) => {
   try {
-    const { firebaseUid, email, name, avatar, role = 'USER' } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
+    if (!ensureJwtSecretConfigured(res)) return;
 
-    if (!email || !firebaseUid) {
+    const { name, avatar } = req.body || {};
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
+
+    if (!cleanEmail) {
       return res.status(400).json({
         success: false,
-        message: 'Firebase UID and Email are required',
+        message: 'Verified email is required in Firebase token',
       });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
-    let profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: firebaseUid },
-          { email: cleanEmail }
-        ]
+    const googleInclude = {
+      wallet: true,
+      kycApplications: {
+        where: { type: 'affiliate' },
+        orderBy: { createdAt: 'desc' },
+        take: 1
       },
-      include: {
-        wallet: true,
-        kycApplications: {
-          where: { type: 'affiliate' },
-          orderBy: { createdAt: 'desc' },
-          take: 1
-        },
-        _count: {
-          select: {
-            orders: true,
-            wishlist: true,
-            cart: true
-          }
+      _count: {
+        select: {
+          orders: true,
+          wishlist: true,
+          cart: true
         }
       }
+    };
+
+    let profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx, {
+      include: googleInclude,
     });
 
     if (!profile) {
+      const emailConflict = await prisma.profile.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      });
+      if (emailConflict) {
+        return res.status(403).json({
+          success: false,
+          message: 'An account with this email already exists. Please sign in with a verified email.',
+        });
+      }
+
       profile = await prisma.profile.create({
         data: {
           id: firebaseUid,
           email: cleanEmail,
-          fullName: name || cleanEmail.split('@')[0],
+          fullName: name || authCtx.verified.name || cleanEmail.split('@')[0],
           avatarUrl: avatar || null,
           role: 'CUSTOMER',
           wallet: {
@@ -1144,23 +1227,11 @@ export const googleAuth = async (req, res) => {
             }
           }
         },
-        include: {
-          wallet: true,
-          kycApplications: {
-            where: { type: 'affiliate' },
-            orderBy: { createdAt: 'desc' },
-            take: 1
-          },
-          _count: {
-            select: {
-              orders: true,
-              wishlist: true,
-              cart: true
-            }
-          }
-        }
+        include: googleInclude
       });
     } else {
+      if (!assertConsumerPortalEligible(res, profile, 'Google Sign-In')) return;
+
       // Ensure wallet exists in PostgreSQL
       if (!profile.wallet) {
         const wallet = await prisma.wallet.create({

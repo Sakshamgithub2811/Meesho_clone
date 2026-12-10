@@ -1,11 +1,15 @@
 import prisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
-import { signServerToken, signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
+import {
+  signServerToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
+} from '../../utils/tokenVerifier.util.js';
 
 // 1. REGISTER SUPPLIER (Firebase UID Based with Pre-Authorized Staff Linking & Super Admin Approval Gate)
 export const registerSupplier = async (req, res) => {
   try {
-    const { firebaseUid, email, fullName, storeName, phone, supplierRole, role, password } = req.body;
+    const { fullName, storeName, phone, supplierRole, role, password } = req.body || {};
 
     // Strictly block self-registration or privilege escalation as SUPPLIER_SUPER_ADMIN
     if (
@@ -18,27 +22,59 @@ export const registerSupplier = async (req, res) => {
       });
     }
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
+
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
+
+    if (!cleanEmail) {
+      return res.status(400).json({ error: "Verified email is required in authentication token" });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanPhone = phone ? phone.trim().replace(/[^0-9]/g, '') : null;
+    const cleanPhone = phone ? String(phone).trim().replace(/[^0-9]/g, '') : null;
 
-    // Check if user already exists by ID, email or phone
+    // Check if user already exists by verified ID first, then email/phone
     let profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: firebaseUid },
-          { email: { equals: cleanEmail, mode: 'insensitive' } },
-          ...(cleanPhone ? [{ phone: cleanPhone }] : [])
-        ]
-      }
+      where: { id: { in: authCtx.candidateIds } }
     });
 
+    if (!profile) {
+      const existingByContact = await prisma.profile.findFirst({
+        where: {
+          OR: [
+            { email: { equals: cleanEmail, mode: 'insensitive' } },
+            ...(cleanPhone ? [{ phone: cleanPhone }] : [])
+          ]
+        }
+      });
+
+      if (existingByContact) {
+        if (!existingByContact.id.startsWith('staff_')) {
+          return res.status(409).json({
+            success: false,
+            error: 'An account with this email or phone is already registered. Please login.'
+          });
+        }
+
+        const passwordMatches =
+          Boolean(password && existingByContact.passwordHash) &&
+          (await bcrypt.compare(String(password), existingByContact.passwordHash));
+
+        if (!authCtx.isEmailTrusted && !passwordMatches) {
+          return res.status(401).json({
+            success: false,
+            error: 'Please verify your email or provide your assigned staff password to claim this staff profile.'
+          });
+        }
+
+        profile = existingByContact;
+      }
+    }
+
     if (profile) {
-      // If user was pre-created as staff by Store Owner (id: staff_...), link to their new Firebase UID!
-      if (profile.id !== firebaseUid) {
+      // Only link pre-created staff_* profile to verified Firebase UID
+      if (profile.id !== firebaseUid && profile.id.startsWith('staff_') && authCtx.verified.authSource === 'firebase') {
         await prisma.$executeRawUnsafe(`
           UPDATE profiles
           SET id = $1,
@@ -112,78 +148,108 @@ export const registerSupplier = async (req, res) => {
   }
 };
 
-// 2. LOGIN SUPPLIER (Firebase UID Based with Pre-Authorized Staff Fallback)
+// 2. LOGIN SUPPLIER (Verified Firebase Bearer Token OR Password-Verified PostgreSQL Login)
 export const loginSupplier = async (req, res) => {
   try {
-    const { firebaseUid, email, phone, password } = req.body;
+    const authCtx = await authenticateLoginToken(req, res, { allowMissing: true });
+    if (!authCtx) return;
 
-    if (!firebaseUid && !email && !phone) {
-      return res.status(400).json({ success: false, error: "Missing Email, Phone, or Firebase Uid" });
-    }
-
+    const { email, phone, password } = req.body || {};
     const cleanEmail = email && typeof email === 'string' ? email.trim().toLowerCase() : null;
     const cleanPhone = phone && typeof phone === 'string' ? phone.trim().replace(/[^0-9]/g, '') : null;
+    const hasPassword = typeof password === 'string' && password.length > 0;
 
     let profile = null;
 
-    if (firebaseUid) {
-      profile = await prisma.profile.findUnique({
-        where: { id: firebaseUid }
-      });
-    }
+    if (authCtx.provided) {
+      profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx, { allowPhoneFallback: true });
 
-    // Fallback: If not found by Firebase UID, lookup by email (case-insensitive)
-    if (!profile && cleanEmail) {
-      profile = await prisma.profile.findFirst({
-        where: { email: { equals: cleanEmail, mode: 'insensitive' } }
-      });
-    }
-
-    // Fallback: If still not found, lookup by phone
-    if (!profile && cleanPhone) {
-      profile = await prisma.profile.findFirst({
-        where: { phone: cleanPhone }
-      });
-    }
-
-    if (!profile) {
-      return res.status(404).json({
-        success: false,
-        error: "Supplier profile not found in database. Please register as a supplier first or check your email."
-      });
-    }
-
-    // Direct Database Password Verification (for Staff and Suppliers with passwordHash)
-    if (password) {
-      if (profile.passwordHash) {
-        const isPasswordValid = await bcrypt.compare(password, profile.passwordHash);
-        if (!isPasswordValid) {
-          return res.status(401).json({
-            success: false,
-            error: "Invalid Email or Password. Please verify your credentials or contact your Store Owner."
-          });
+      // Allow claiming pre-authorized staff_* record on initial Firebase signup only when email is verified OR password matches
+      if (!profile && authCtx.tokenEmail && hasPassword) {
+        const staffCandidate = await prisma.profile.findFirst({
+          where: { email: { equals: authCtx.tokenEmail, mode: 'insensitive' } },
+        });
+        if (
+          staffCandidate &&
+          staffCandidate.id.startsWith('staff_') &&
+          staffCandidate.passwordHash &&
+          (await bcrypt.compare(password, staffCandidate.passwordHash))
+        ) {
+          profile = staffCandidate;
         }
-      } else if (!firebaseUid) {
-        // User has no passwordHash in DB and didn't provide Firebase Auth verification
-        return res.status(400).json({
+      }
+
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          error: "Supplier profile not found in database. Please register as a supplier first or check your email."
+        });
+      }
+
+      // Only update staff_* profile ID with a verified Firebase token whose UID/email matches
+      if (
+        authCtx.verified.authSource === 'firebase' &&
+        profile.id !== authCtx.uid &&
+        profile.id.startsWith('staff_') &&
+        (authCtx.isEmailTrusted ||
+          (hasPassword && profile.passwordHash && (await bcrypt.compare(password, profile.passwordHash))))
+      ) {
+        try {
+          await prisma.$executeRawUnsafe(
+            `UPDATE profiles SET id = $1, is_active = true, updated_at = NOW() WHERE id = $2`,
+            authCtx.uid,
+            profile.id
+          );
+          profile.id = authCtx.uid;
+        } catch (linkErr) {
+          console.warn('Failed to update profile PK to firebaseUid:', linkErr.message);
+        }
+      }
+    } else {
+      // No verified Bearer token: require non-empty password AND verified passwordHash (never trust raw firebaseUid)
+      if (!hasPassword) {
+        return res.status(401).json({
+          success: false,
+          error: "Authentication failed: Password or verified Firebase token is required."
+        });
+      }
+
+      if (!cleanEmail && !cleanPhone) {
+        return res.status(400).json({ success: false, error: "Email or Phone is required" });
+      }
+
+      if (cleanEmail) {
+        profile = await prisma.profile.findFirst({
+          where: { email: { equals: cleanEmail, mode: 'insensitive' } }
+        });
+      }
+      if (!profile && cleanPhone) {
+        profile = await prisma.profile.findFirst({
+          where: { phone: cleanPhone }
+        });
+      }
+
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          error: "Supplier profile not found in database. Please register as a supplier first or check your email."
+        });
+      }
+
+      if (!profile.passwordHash) {
+        return res.status(401).json({
           success: false,
           needsFirebase: true,
           error: "Please authenticate using your registered Firebase account."
         });
       }
-    }
 
-    // If user was created with a temporary ID (like staff_...), link to firebaseUid if provided!
-    if (profile && firebaseUid && profile.id !== firebaseUid && profile.id.startsWith('staff_')) {
-      try {
-        await prisma.$executeRawUnsafe(
-          `UPDATE profiles SET id = $1, is_active = true, updated_at = NOW() WHERE id = $2`,
-          firebaseUid,
-          profile.id
-        );
-        profile.id = firebaseUid;
-      } catch (linkErr) {
-        console.warn('Failed to update profile PK to firebaseUid:', linkErr.message);
+      const isPasswordValid = await bcrypt.compare(password, profile.passwordHash);
+      if (!isPasswordValid) {
+        return res.status(401).json({
+          success: false,
+          error: "Invalid Email or Password. Please verify your credentials or contact your Store Owner."
+        });
       }
     }
 
@@ -266,23 +332,19 @@ export const loginSupplier = async (req, res) => {
       supplierRole: profile.supplierRole || 'OWNER',
     };
 
-    let signedToken;
-    if (!firebaseUid) {
-      if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
-        return res.status(500).json({
-          success: false,
-          error: 'Server authentication is not configured (JWT_SECRET missing).',
-        });
-      }
-      signedToken = signServerToken(tokenClaims);
-    } else {
-      signedToken = signOptionalServerToken(tokenClaims);
+    if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
+      return res.status(500).json({
+        success: false,
+        error: 'Server authentication is not configured (JWT_SECRET missing).',
+      });
     }
+
+    const signedToken = signServerToken(tokenClaims);
 
     return res.status(200).json({
       success: true,
       message: 'Login Success',
-      ...(signedToken ? { token: signedToken } : {}),
+      token: signedToken,
       user: {
         ...profile,
         approvalStatus: ownApprovalStatus,

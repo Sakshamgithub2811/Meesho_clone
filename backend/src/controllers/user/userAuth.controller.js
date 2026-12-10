@@ -1,7 +1,13 @@
+import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
 import admin from '../../config/firebaseAdmin.js';
 import { sendVerificationEmail, sendLoginOtpEmail } from '../../utils/emailTemplates.js';
-import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
+import {
+  signServerToken,
+  signOptionalServerToken,
+  authenticateLoginToken,
+  resolveLoginProfileByVerifiedToken,
+} from '../../utils/tokenVerifier.util.js';
 
 // Ensure PostgreSQL login_otps table exists for durable multi-instance Serverless OTP storage
 let isOtpTableReady = false;
@@ -26,24 +32,36 @@ async function ensureOtpTable() {
 // 1. REGISTER USER / CUSTOMER
 export const registerUser = async (req, res) => {
   try {
-    const { firebaseUid, email, fullName, phone } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
+    const { fullName, phone } = req.body || {};
+    const firebaseUid = authCtx.uid;
+    const email = authCtx.tokenEmail;
+
+    if (!email) {
+      return res.status(400).json({ error: "Verified email is required in authentication token" });
     }
 
     let profile;
     try {
-      profile = await prisma.profile.findUnique({
-        where: { id: firebaseUid },
+      profile = await prisma.profile.findFirst({
+        where: { id: { in: authCtx.candidateIds } },
         include: { wallet: true }
       });
 
       if (!profile) {
+        const emailConflict = await prisma.profile.findFirst({
+          where: { email: { equals: email, mode: 'insensitive' } },
+        });
+        if (emailConflict) {
+          return res.status(400).json({ error: "An account with this email is already registered. Please login." });
+        }
+
         profile = await prisma.profile.create({
           data: {
             id: firebaseUid,
-            email: email,
+            email,
             phone: phone || null,
             role: "CUSTOMER",
             fullName: fullName || "MShoppy Customer",
@@ -136,39 +154,31 @@ export const resendVerificationEmail = async (req, res) => {
 // 3. LOGIN USER / CUSTOMER (DIRECT EMAIL & PASSWORD LOGIN - NO OTP REQUIRED)
 export const loginUser = async (req, res) => {
   try {
-    const { firebaseUid, email } = req.body;
+    const authCtx = await authenticateLoginToken(req, res);
+    if (!authCtx) return;
 
-    if (!firebaseUid || !email) {
-      return res.status(400).json({ error: "Missing Firebase Uid and Email" });
-    }
-
-    const cleanEmail = email.toLowerCase().trim();
+    const firebaseUid = authCtx.uid;
+    const cleanEmail = authCtx.tokenEmail;
     let profile;
     try {
-      const candidates = await prisma.profile.findMany({
-        where: {
-          OR: [
-            { id: firebaseUid },
-            { email: { equals: cleanEmail, mode: 'insensitive' } }
-          ]
-        },
-        include: {
-          wallet: true
-        }
+      profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx, {
+        include: { wallet: true },
       });
 
-      if (candidates.length > 0) {
-        candidates.sort((a, b) => {
-          if (a.id === firebaseUid) return -1;
-          if (b.id === firebaseUid) return 1;
-          const aGhost = a.id.startsWith('customer_') ? 1 : 0;
-          const bGhost = b.id.startsWith('customer_') ? 1 : 0;
-          return aGhost - bGhost;
-        });
-        profile = candidates[0];
-      }
-
       if (!profile) {
+        if (!cleanEmail) {
+          return res.status(400).json({ error: "Verified email is required to provision user profile" });
+        }
+
+        const emailConflict = await prisma.profile.findFirst({
+          where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+        });
+        if (emailConflict) {
+          return res.status(403).json({
+            error: "Email address is already registered to another account. Please verify your email or login with that account."
+          });
+        }
+
         // Auto-provision if user exists in Firebase but not in DB yet
         profile = await prisma.profile.create({
           data: {
@@ -192,6 +202,13 @@ export const loginUser = async (req, res) => {
       console.error("Prisma DB error during user login:", dbError.message);
       return res.status(500).json({ 
         error: "Database error during login. Unable to verify user profile." 
+      });
+    }
+
+    if (profile.isDeleted === true || profile.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        error: "Your account has been deactivated by administrator. Please contact customer support."
       });
     }
 
@@ -273,9 +290,16 @@ export const sendLoginOtp = async (req, res) => {
 // 5. VERIFY LOGIN OTP
 export const verifyLoginOtp = async (req, res) => {
   try {
-    const { email, otp, firebaseUid } = req.body;
+    const { email, otp } = req.body || {};
     if (!email || !otp) {
       return res.status(400).json({ error: "Email and OTP are required" });
+    }
+
+    if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
+      return res.status(500).json({
+        success: false,
+        error: "Server authentication is not configured (JWT_SECRET missing)."
+      });
     }
 
     const cleanEmail = email.toLowerCase().trim();
@@ -329,19 +353,12 @@ export const verifyLoginOtp = async (req, res) => {
     let profile;
     try {
       const candidates = await prisma.profile.findMany({
-        where: {
-          OR: [
-            firebaseUid ? { id: firebaseUid } : null,
-            { email: { equals: cleanEmail, mode: 'insensitive' } }
-          ].filter(Boolean)
-        },
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
         include: { wallet: true }
       });
 
       if (candidates.length > 0) {
         candidates.sort((a, b) => {
-          if (firebaseUid && a.id === firebaseUid) return -1;
-          if (firebaseUid && b.id === firebaseUid) return 1;
           const aGhost = a.id.startsWith('customer_') ? 1 : 0;
           const bGhost = b.id.startsWith('customer_') ? 1 : 0;
           return aGhost - bGhost;
@@ -349,13 +366,27 @@ export const verifyLoginOtp = async (req, res) => {
         profile = candidates[0];
       }
 
-      if (!profile) {
-        if (!firebaseUid) {
-          return res.status(400).json({ error: "Firebase authentication required to create customer profile." });
+      if (profile) {
+        const roleUpper = String(profile.role || '').toUpperCase();
+        if (roleUpper === 'ADMIN' || roleUpper === 'SUPER_ADMIN') {
+          return res.status(403).json({
+            success: false,
+            error: "Forbidden: Admin accounts cannot sign in via passwordless email OTP."
+          });
         }
+        if (profile.isDeleted === true || profile.isActive === false) {
+          return res.status(403).json({
+            success: false,
+            error: "Your account has been deactivated. Please contact customer support."
+          });
+        }
+      }
+
+      if (!profile) {
+        const generatedId = `customer_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
         profile = await prisma.profile.create({
           data: {
-            id: firebaseUid,
+            id: generatedId,
             email: cleanEmail,
             role: "CUSTOMER",
             fullName: record.fullName || cleanEmail.split('@')[0],
@@ -371,7 +402,7 @@ export const verifyLoginOtp = async (req, res) => {
       return res.status(500).json({ error: "Database error while verifying login session." });
     }
 
-    const token = signOptionalServerToken({
+    const token = signServerToken({
       uid: profile.id,
       sub: profile.id,
       email: profile.email || undefined,
@@ -381,7 +412,7 @@ export const verifyLoginOtp = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Login OTP verified successfully",
-      ...(token ? { token } : {}),
+      token,
       user: profile
     });
   } catch (error) {

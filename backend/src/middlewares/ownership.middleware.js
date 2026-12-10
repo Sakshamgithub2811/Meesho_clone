@@ -16,13 +16,97 @@ export function getAuthenticatedUserId(req) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+const VALID_PRISMA_ROLES = new Set([
+  'CUSTOMER',
+  'RESELLER',
+  'SUPPLIER',
+  'DRIVER',
+  'ADMIN',
+  'DROPSHIPPER',
+  'LOGISTICS_MANAGER',
+]);
+
+/**
+ * Normalize role string and collapse SUPER_ADMIN -> ADMIN.
+ * @param {string} role
+ * @returns {string}
+ */
+export function normalizeRole(role) {
+  const upper = String(role || '').trim().toUpperCase();
+  return upper === 'SUPER_ADMIN' ? 'ADMIN' : upper;
+}
+
+/**
+ * Coerce arbitrary role strings into a valid Prisma `UserRole` enum value.
+ * @param {string} role
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+export function coercePrismaUserRole(role, fallback = 'CUSTOMER') {
+  const normalized = normalizeRole(role);
+  if (normalized === 'AFFILIATE') return 'CUSTOMER';
+  if (VALID_PRISMA_ROLES.has(normalized)) return normalized;
+  return VALID_PRISMA_ROLES.has(fallback) ? fallback : 'CUSTOMER';
+}
+
+/**
+ * Expand a normalized role into its effective RBAC permissions list.
+ * Preserves RESELLER/AFFILIATE and ADMIN/SUPER_ADMIN equivalences.
+ * @param {string} role
+ * @returns {string[]}
+ */
+export function getEffectiveRoles(role) {
+  const normalized = normalizeRole(role);
+  const effective = [normalized];
+  if (normalized === 'RESELLER') effective.push('AFFILIATE');
+  if (normalized === 'AFFILIATE') effective.push('RESELLER');
+  if (normalized === 'ADMIN') {
+    effective.push(
+      'SUPER_ADMIN',
+      'CUSTOMER',
+      'RESELLER',
+      'AFFILIATE',
+      'SUPPLIER',
+      'DROPSHIPPER',
+      'LOGISTICS_MANAGER',
+      'DRIVER'
+    );
+  }
+  return effective;
+}
+
+/**
+ * Validate and parse a prefixed short-hex identifier (e.g. `DSP-AABBCCDD` or `TCK-ABCDEF12`)
+ * without permitting empty or short prefix wildcard matches.
+ * @param {string} rawId
+ * @param {string} prefix
+ * @returns {{ isPrefixed: boolean, valid: boolean, hex?: string, id?: string }}
+ */
+export function parsePrefixedHexId(rawId, prefix) {
+  const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!trimmed) {
+    return { isPrefixed: false, valid: false };
+  }
+  const upperPrefix = `${String(prefix).toUpperCase()}-`;
+  if (trimmed.toUpperCase().startsWith(upperPrefix)) {
+    const suffix = trimmed.slice(upperPrefix.length).trim();
+    const isValidHexPrefix = /^[0-9a-f]{6,32}$/i.test(suffix);
+    const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(suffix);
+    if (!isValidHexPrefix && !isValidUuid) {
+      return { isPrefixed: true, valid: false };
+    }
+    return { isPrefixed: true, valid: true, hex: suffix.toLowerCase() };
+  }
+  return { isPrefixed: false, valid: true, id: trimmed };
+}
+
 /**
  * Resolve normalized uppercase role from `req.user`.
  * @param {object} req
  * @returns {string}
  */
 export function getAuthenticatedUserRole(req) {
-  return String(req?.user?.role || '').trim().toUpperCase();
+  return normalizeRole(req?.user?.role);
 }
 
 /**
@@ -66,15 +150,8 @@ export function assertHasRole(req, res, allowedRoles = []) {
   if (!callerId) return false;
 
   const userRole = getAuthenticatedUserRole(req);
-  const formattedAllowed = allowedRoles.map((r) => String(r).toUpperCase());
-
-  const effectiveRoles = [userRole];
-  if (userRole === 'RESELLER') effectiveRoles.push('AFFILIATE');
-  if (userRole === 'AFFILIATE') effectiveRoles.push('RESELLER');
-  if (userRole === 'SUPER_ADMIN') effectiveRoles.push('ADMIN');
-  if (userRole === 'ADMIN' || userRole === 'SUPER_ADMIN') {
-    effectiveRoles.push('CUSTOMER', 'RESELLER', 'AFFILIATE', 'SUPPLIER', 'DROPSHIPPER', 'LOGISTICS_MANAGER', 'DRIVER');
-  }
+  const formattedAllowed = allowedRoles.map((r) => normalizeRole(r));
+  const effectiveRoles = getEffectiveRoles(userRole);
 
   if (!effectiveRoles.some((r) => formattedAllowed.includes(r))) {
     res.status(403).json({
@@ -190,6 +267,30 @@ export function hasOperationalOrderAccess(req, order, options = {}) {
   }
 
   if (allowSupplierOwner && role === 'SUPPLIER') {
+    const isSuperAdmin = String(req.user?.supplierRole || '').toUpperCase() === 'SUPPLIER_SUPER_ADMIN';
+    if (!isSuperAdmin) {
+      const ownApproval = String(req.user?.approvalStatus || 'APPROVED').toUpperCase();
+      if (
+        req.user?.isActive === false ||
+        req.user?.isDeleted === true ||
+        ownApproval === 'REJECTED' ||
+        ownApproval === 'PENDING'
+      ) {
+        return false;
+      }
+
+      if (req.user?.parentSupplierId) {
+        const parent = req.user.parentSupplier;
+        if (!parent || parent.isActive === false || parent.isDeleted === true) {
+          return false;
+        }
+        const parentApproval = String(parent.approvalStatus || 'APPROVED').toUpperCase();
+        if (parentApproval === 'REJECTED' || parentApproval === 'PENDING') {
+          return false;
+        }
+      }
+    }
+
     const storeId = req.supplierId || req.user?.parentSupplierId || callerId;
     if (Array.isArray(order.items) && order.items.some((item) => item?.product?.supplierId === storeId)) {
       return true;
@@ -327,6 +428,7 @@ export async function ensureAuthenticatedProfile(prismaClient, userId, details =
     typeof email === 'string' && email.includes('@') && !email.endsWith('@customer.meesho')
       ? email.toLowerCase().trim()
       : `${userId}@${defaultEmailDomain}`;
+  const validRole = coercePrismaUserRole(role, 'CUSTOMER');
 
   try {
     return await prismaClient.profile.upsert({
@@ -337,7 +439,7 @@ export async function ensureAuthenticatedProfile(prismaClient, userId, details =
         fullName: fullName || defaultName,
         email: cleanEmail,
         phone: phone || null,
-        role,
+        role: validRole,
       },
     });
   } catch (err) {
@@ -351,7 +453,7 @@ export async function ensureAuthenticatedProfile(prismaClient, userId, details =
             fullName: fullName || defaultName,
             email: `${userId}@${defaultEmailDomain}`,
             phone: null,
-            role,
+            role: validRole,
           },
         });
       } catch (_) {
@@ -363,6 +465,10 @@ export async function ensureAuthenticatedProfile(prismaClient, userId, details =
 }
 
 export default {
+  normalizeRole,
+  coercePrismaUserRole,
+  getEffectiveRoles,
+  parsePrefixedHexId,
   getAuthenticatedUserId,
   getAuthenticatedUserRole,
   isAdminUser,

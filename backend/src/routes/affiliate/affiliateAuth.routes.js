@@ -7,11 +7,6 @@ const router = Router();
 
 router.post('/register', registerAffiliate);
 router.post('/login', loginAffiliate);
-router.get('/stats', (req, res, next) => {
-  if (req.headers.authorization) {
-    return verifyAuth(req, res, next);
-  }
-  next();
-}, getAffiliateStats);
+router.get('/stats', verifyAuth, getAffiliateStats);
 
 export default router;

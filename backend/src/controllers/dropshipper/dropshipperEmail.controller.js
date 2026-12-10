@@ -7,7 +7,7 @@ import {
   sendSupportTicketActivityEmail,
   sendDropshipperKycStatusEmail
 } from '../../services/dropshipperEmail.service.js';
-import { requireAuthenticatedUser } from '../../middlewares/ownership.middleware.js';
+import { assertHasRole } from '../../middlewares/ownership.middleware.js';
 
 /**
  * Controller to trigger and test Dropshipper Email Templates live
@@ -15,8 +15,7 @@ import { requireAuthenticatedUser } from '../../middlewares/ownership.middleware
  */
 export const testDropshipperEmail = async (req, res) => {
   try {
-    const callerId = requireAuthenticatedUser(req, res);
-    if (!callerId) return;
+    if (!assertHasRole(req, res, ['ADMIN'])) return;
     const {
       to,
       templateType = 'ORDER_PUSH',

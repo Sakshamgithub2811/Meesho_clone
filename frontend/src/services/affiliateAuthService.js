@@ -20,14 +20,16 @@ function notifyListeners() {
 }
 
 /**
- * Affiliate Partner Login via Mobile / OTP / Email
+ * Affiliate Partner Login via Verified Firebase Bearer Token, Mobile/Email & OTP
  */
-export async function loginAffiliate({ phone, email, fullName, referralCode, otp }) {
+export async function loginAffiliate({ phone, email, fullName, referralCode, otp, idToken, token }) {
   try {
+    const bearerToken = idToken || token || '';
     const response = await fetch(`${API_BASE_URL}/auth/affiliate-login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
       },
       body: JSON.stringify({ phone, email, fullName, referralCode, otp }),
     });
@@ -38,8 +40,9 @@ export async function loginAffiliate({ phone, email, fullName, referralCode, otp
       throw new Error(data.message || 'Affiliate authentication failed.');
     }
 
-    if (data.token) {
-      localStorage.setItem(TOKEN_KEY, data.token);
+    const sessionToken = data.token || bearerToken;
+    if (sessionToken) {
+      localStorage.setItem(TOKEN_KEY, sessionToken);
     }
     if (data.user) {
       localStorage.setItem(USER_KEY, JSON.stringify(data.user));

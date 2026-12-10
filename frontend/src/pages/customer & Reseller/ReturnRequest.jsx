@@ -266,9 +266,16 @@ export default function ReturnRequest({ onNavigate, onBack }) {
       setIsSendingEmail(true);
       showToast('Sending OTP to your registered email... ⏳');
       const apiBase = API_V1_BASE;
+      const token =
+        localStorage.getItem('mshoppy_customer_token') ||
+        localStorage.getItem('token') ||
+        (auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '');
       const res = await fetch(`${apiBase}/orders/send-otp-email`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           orderId: orderIdParam,
           otp: pickupOtp,
