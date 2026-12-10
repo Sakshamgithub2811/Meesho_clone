@@ -15,6 +15,12 @@ import { recordAffiliateOrder } from '../../services/affiliateAuthService';
 import { addNotification } from '../../services/notificationService';
 import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
 import { getAffiliateMarginFromParams } from '../../utils/affiliateLinkHelper';
+import {
+  buildShippingQuotePayload,
+  computeCheckoutTotals,
+  formatShippingLabel,
+  normalizeQuoteResponse,
+} from '../../utils/logisticsUiHelpers';
 
 async function getCheckoutAuthHeaders(includeContentType = true) {
   const token = await resolveClientAuthToken();
@@ -75,6 +81,12 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const [toastMessage, setToastMessage] = useState('');
   const [showToast, setShowToast] = useState(false);
   const [paymentError, setPaymentError] = useState('');
+
+  // ── Live Server Shipping Quote States ──
+  const [shippingQuote, setShippingQuote] = useState(() => normalizeQuoteResponse(null));
+  const [shippingQuoteLoading, setShippingQuoteLoading] = useState(false);
+  const [shippingQuoteError, setShippingQuoteError] = useState('');
+  const [shippingQuoteRefreshKey, setShippingQuoteRefreshKey] = useState(0);
 
   // ── Real Coupon States (Non-dummy, validated against backend) ──
   const [couponInput, setCouponInput] = useState('');
@@ -296,7 +308,83 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     return 0;
   }, [appliedCoupon, basePrice]);
 
-  const finalAmount = Math.max(0, basePrice - couponDiscount);
+  const finalAmount = useMemo(() => {
+    const activeShippingFee = cartItems.length > 0 ? Number(shippingQuote?.shippingFee || 0) : 0;
+    return computeCheckoutTotals({
+      basePrice,
+      couponDiscount,
+      shippingFee: activeShippingFee,
+    }).finalAmount;
+  }, [cartItems.length, shippingQuote?.shippingFee, basePrice, couponDiscount]);
+
+  const deliveryPincode = String(address?.pincode || address?.pin || '').trim();
+  const totalCartUnits = useMemo(
+    () => cartItems.reduce((sum, item) => sum + Math.max(1, Number(item?.quantity || 1)), 0),
+    [cartItems]
+  );
+
+  // Fetch authoritative server-side shipping quote whenever pincode, subtotal, or payment mode changes
+  useEffect(() => {
+    if (loading || cartItems.length === 0 || productSubtotal <= 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    async function fetchServerShippingQuote() {
+      setShippingQuoteLoading(true);
+      setShippingQuoteError('');
+      try {
+        const { headers } = await getCheckoutAuthHeaders(true);
+        const quotePayload = buildShippingQuotePayload({
+          address: { pincode: deliveryPincode },
+          productSubtotal,
+          cartItems: [{ quantity: totalCartUnits }],
+          selectedPayment,
+        });
+        const res = await fetch(`${API_V1_BASE}/logistics/public/shipping-quote`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(quotePayload),
+          signal: controller.signal,
+        });
+        const json = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (res.ok && json?.success && json?.data) {
+          setShippingQuote(normalizeQuoteResponse(json));
+        } else {
+          setShippingQuote(normalizeQuoteResponse(null));
+          setShippingQuoteError(json?.message || 'Live quote unavailable');
+        }
+      } catch (err) {
+        if (cancelled || err?.name === 'AbortError') return;
+        setShippingQuote(normalizeQuoteResponse(null));
+        setShippingQuoteError('Live shipping quote unavailable');
+      } finally {
+        if (!cancelled) {
+          setShippingQuoteLoading(false);
+        }
+      }
+    }
+
+    fetchServerShippingQuote();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [
+    loading,
+    cartItems.length,
+    productSubtotal,
+    totalCartUnits,
+    deliveryPincode,
+    selectedPayment,
+    shippingQuoteRefreshKey,
+  ]);
+
+  const activeShippingFee = cartItems.length > 0 ? Number(shippingQuote?.shippingFee || 0) : 0;
 
   // ── Coupon Handler Functions (Strictly validates against backend) ──
   const handleApplyCoupon = async (codeOverride) => {
@@ -1135,11 +1223,41 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                     <span>Products Subtotal</span>
                     <span className="font-bold text-[#191c1e]">₹{basePrice}</span>
                   </div>
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span>Delivery Charges</span>
-                    <span className="text-[#008644] font-extrabold bg-green-50 px-2 py-0.5 rounded">
-                      FREE
-                    </span>
+                  <div className="flex justify-between items-start gap-2 text-slate-600">
+                    <div>
+                      <span>Delivery Charges</span>
+                      {shippingQuote?.expectedSlaDays && cartItems.length > 0 && (
+                        <p className="text-[10px] text-slate-400 font-medium mt-0.5">
+                          Est. {shippingQuote.expectedSlaDays} day delivery
+                          {activeShippingFee > 0 && shippingQuote.freeShippingThreshold > 0
+                            ? ` • Free above ₹${shippingQuote.freeShippingThreshold}`
+                            : ''}
+                        </p>
+                      )}
+                      {shippingQuoteError && (
+                        <p className="text-[10px] text-amber-600 font-semibold mt-0.5 flex items-center gap-1.5">
+                          <span>Quote fallback applied</span>
+                          <button
+                            type="button"
+                            onClick={() => setShippingQuoteRefreshKey((k) => k + 1)}
+                            className="underline font-bold text-[#FF3F6C] cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                        </p>
+                      )}
+                    </div>
+                    {shippingQuoteLoading ? (
+                      <span className="text-slate-400 font-bold text-xs animate-pulse">Calculating...</span>
+                    ) : activeShippingFee === 0 ? (
+                      <span className="text-[#008644] font-extrabold bg-green-50 px-2 py-0.5 rounded">
+                        {formatShippingLabel(0)}
+                      </span>
+                    ) : (
+                      <span className="font-extrabold text-[#191c1e]">
+                        {formatShippingLabel(activeShippingFee)}
+                      </span>
+                    )}
                   </div>
                   {couponDiscount > 0 && (
                     <div className="flex justify-between items-center text-slate-600">
@@ -1289,7 +1407,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
 
 
             <p className="text-xs text-slate-500 mb-4 leading-relaxed">
-              Free delivery initiated to your doorstep!
+              {Number(confirmedOrder?.shippingAddress?.shippingFee || 0) > 0
+                ? `Delivery initiated to your doorstep (Shipping: ₹${confirmedOrder.shippingAddress.shippingFee}).`
+                : 'Free delivery initiated to your doorstep!'}
             </p>
 
             <div className="space-y-2">

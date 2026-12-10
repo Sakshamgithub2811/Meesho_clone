@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useSelector } from 'react-redux';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import AdminLogisticsManagement from '../../components/admin/logistics/AdminLogisticsManagement';
@@ -11,11 +11,17 @@ import {
   AlertTriangle,
   Calculator,
   FileText,
+  Boxes,
+  Car,
+  Receipt,
 } from 'lucide-react';
 
 const LOGISTICS_SIDEBAR = [
   { id: 'overview', label: 'Hub Fulfillment', icon: PackagePlus },
   { id: 'shipments', label: 'Shipments & Labels', icon: Truck },
+  { id: 'warehouseStock', label: 'Warehouse Stock / Bins', icon: Boxes },
+  { id: 'fleet', label: 'Fleet Vehicles', icon: Car },
+  { id: 'expenses', label: 'Freight Reconciliation', icon: Receipt },
   { id: 'runsheets', label: 'Riders, DRS & Cash', icon: Bike },
   { id: 'manifests', label: 'Manifests & Pickups', icon: FileStack },
   { id: 'ndr', label: 'NDR Exception Desk', icon: AlertTriangle },

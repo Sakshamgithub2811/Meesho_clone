@@ -18,6 +18,20 @@ import {
   isAdminUser,
   parsePrefixedHexId,
 } from '../../middlewares/ownership.middleware.js';
+import { calculateServerShippingQuote } from '../../services/logistics/rateEngine.service.js';
+
+async function resolveDefaultOriginPincode() {
+  if (typeof prisma?.logisticsWarehouse?.findFirst !== 'function') return '110020';
+  try {
+    const wh = await prisma.logisticsWarehouse.findFirst({
+      where: { isDeleted: false, isActive: true },
+      select: { pincode: true },
+    });
+    return wh?.pincode || '110020';
+  } catch {
+    return '110020';
+  }
+}
 
 /**
  * Shared ownership-enforcing order resolver for dropshipper order endpoints.
@@ -151,8 +165,23 @@ export const pushDropshipperOrder = async (req, res) => {
     }
 
     const baseWholesale = Number(wholesaleCost);
-    const totalWholesaleCost = baseWholesale * Number(quantity);
-    const calculatedMargin = Math.max(0, Number(customerPrice) - totalWholesaleCost - Number(shippingFee));
+    const qty = Math.max(1, Number(quantity) || 1);
+    const totalWholesaleCost = baseWholesale * qty;
+    const originPincode = await resolveDefaultOriginPincode();
+    const shippingQuote = await calculateServerShippingQuote(prisma, {
+      destinationPincode: pincode,
+      originPincode,
+      subtotal: Number(customerPrice),
+      weightKg: Math.max(0.5, qty * 0.5),
+      paymentMethod: paymentMode,
+      applyFreeShipping: false,
+      fallbackShippingFee: shippingFee,
+    });
+    const resolvedShippingFee = shippingQuote.shippingFee;
+    const calculatedMargin = Math.max(
+      0,
+      Math.round((Number(customerPrice) - totalWholesaleCost - resolvedShippingFee) * 100) / 100
+    );
     const randomAwb = `DEL-${Math.floor(1000000000 + Math.random() * 9000000000)}`;
 
     const shippingAddressPayload = {
@@ -167,11 +196,12 @@ export const pushDropshipperOrder = async (req, res) => {
       whiteLabelStoreName: whiteLabelStoreName || profile.storeName || 'Fashion Hub',
       productName: productName || resolvedProduct?.title || 'Wholesale Sourced Item',
       productSku: productSku || 'SKU-DS-01',
-      quantity: Number(quantity),
+      quantity: qty,
       wholesaleCost: totalWholesaleCost,
       baseWholesaleCost: baseWholesale,
       customerPrice: Number(customerPrice),
-      shippingFee: Number(shippingFee),
+      shippingFee: resolvedShippingFee,
+      shippingQuoteSource: shippingQuote.source,
       dropshipperMargin: calculatedMargin,
       courier: courier || 'Delhivery Express',
       awb: randomAwb,
@@ -271,7 +301,7 @@ export const pushDropshipperOrder = async (req, res) => {
         qty: Number(quantity),
         wholesaleCost: shippingAddressPayload.wholesaleCost,
         customerPrice: Number(customerPrice),
-        shippingFee: Number(shippingFee),
+        shippingFee: resolvedShippingFee,
         margin: calculatedMargin,
         paymentMode: paymentMode.toUpperCase(),
         status: 'DISPATCHED',
@@ -326,15 +356,27 @@ export const pushBulkDropshipperOrders = async (req, res) => {
     });
     const createdOrders = [];
     let totalBatchMargin = 0;
+    const originPincode = await resolveDefaultOriginPincode();
 
     for (const item of orders) {
       const baseWholesale = Number(item.wholesaleCost || item.wholesale || 500);
-      const qty = Number(item.quantity || item.qty || 1);
+      const qty = Math.max(1, Number(item.quantity || item.qty || 1));
       const totalWholesale = baseWholesale * qty;
       const selling = Number(item.customerPrice || item.selling || 999);
-      const shipping = Number(item.shippingFee || 60);
-      const margin = Math.max(0, selling - totalWholesale - shipping);
-      totalBatchMargin += margin;
+      const itemPaymentMode = (item.paymentMode || item.mode || 'COD').toUpperCase();
+      const itemPincode = item.pincode || item.pin || '400001';
+      const shippingQuote = await calculateServerShippingQuote(prisma, {
+        destinationPincode: itemPincode,
+        originPincode,
+        subtotal: selling,
+        weightKg: Math.max(0.5, qty * 0.5),
+        paymentMethod: itemPaymentMode,
+        applyFreeShipping: false,
+        fallbackShippingFee: item.shippingFee !== undefined ? item.shippingFee : 60,
+      });
+      const shipping = shippingQuote.shippingFee;
+      const margin = Math.max(0, Math.round((selling - totalWholesale - shipping) * 100) / 100);
+      totalBatchMargin = Math.round((totalBatchMargin + margin) * 100) / 100;
 
       const randomAwb = `DEL-${Math.floor(1000000000 + Math.random() * 9000000000)}`;
 
@@ -344,7 +386,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
         addressLine: item.address || 'Address provided via CSV',
         city: item.city || 'City',
         state: item.state || 'India',
-        pincode: item.pincode || item.pin || '400001',
+        pincode: itemPincode,
         whiteLabelStoreName: whiteLabelStoreName || 'Dropship Store',
         productName: item.productName || item.product || 'Catalog Product',
         productSku: item.productSku || item.sku || 'SKU-BULK',
@@ -353,10 +395,11 @@ export const pushBulkDropshipperOrders = async (req, res) => {
         baseWholesaleCost: baseWholesale,
         customerPrice: selling,
         shippingFee: shipping,
+        shippingQuoteSource: shippingQuote.source,
         dropshipperMargin: margin,
         courier: 'Delhivery Surface',
         awb: randomAwb,
-        paymentMode: (item.paymentMode || item.mode || 'COD').toUpperCase()
+        paymentMode: itemPaymentMode
       };
 
       const order = await prisma.order.create({

@@ -5,11 +5,29 @@ import {
   getShipmentById,
   createShipment,
   updateShipmentStatus,
+  getShipmentPackagesController,
+  splitShipmentPackagesController,
 } from '../../controllers/logistics/shipment.controller.js';
 import {
   getWarehouses,
   createWarehouse,
+  getWarehouseStock,
+  upsertWarehouseStockBin,
+  reserveWarehouseStockController,
+  releaseWarehouseStockController,
+  adjustWarehouseStockController,
 } from '../../controllers/logistics/warehouse.controller.js';
+import {
+  listFleetVehicles,
+  createFleetVehicle,
+  updateFleetVehicle,
+  toggleFleetVehicleStatus,
+  deleteFleetVehicle,
+  listFreightExpenses,
+  upsertFreightExpense,
+  reconcileFreightExpense,
+  exportFreightExpensesCsv,
+} from '../../controllers/logistics/fleetExpense.controller.js';
 import {
   generateShippingLabel,
   generateDispatchManifest,
@@ -21,6 +39,7 @@ import {
   getLogisticsDashboard,
   getUnfulfilledOrders,
   calculateRatesController,
+  calculatePublicShippingQuoteController,
   checkPincodeController,
   getServiceablePincodes,
   getPartners,
@@ -61,8 +80,9 @@ const router = Router();
 const HUB_ROLES = ['ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'];
 const RIDER_ROLES = ['DRIVER', 'ADMIN', 'LOGISTICS_MANAGER'];
 
-// ── Public Buyer AWB Live Tracking (No login required; masks phone & gates OTP) ──
+// ── Public Buyer AWB Live Tracking & Checkout Shipping Quote ──
 router.get('/public/track/:awb', publicTrackByAwb);
+router.post('/public/shipping-quote', calculatePublicShippingQuoteController);
 
 // Apply Pure Firebase Authentication to all Protected Logistics & Rider Endpoints
 router.use(verifyFirebaseAuth);
@@ -99,6 +119,8 @@ router.get('/orders/pending-fulfillment', authorizeLogisticsRole(...HUB_ROLES), 
 
 // ── Shipments Endpoints ──────────────────────────────────────────
 router.get('/shipments', authorizeLogisticsRole(...HUB_ROLES), getShipments);
+router.get('/shipments/:id/packages', authorizeLogisticsRole(...HUB_ROLES), getShipmentPackagesController);
+router.post('/shipments/:id/split-packages', authorizeLogisticsRole(...HUB_ROLES), splitShipmentPackagesController);
 router.get('/shipments/:id', authorizeLogisticsRole(...HUB_ROLES), getShipmentById);
 router.post('/shipments', authorizeLogisticsRole(...HUB_ROLES), createShipment);
 router.patch('/shipments/:id/status', authorizeLogisticsRole(...HUB_ROLES), updateShipmentStatus);
@@ -133,8 +155,28 @@ router.get('/ndr', authorizeLogisticsRole(...HUB_ROLES), getNdrQueue);
 router.post('/ndr/attempts', authorizeLogisticsRole(...HUB_ROLES), logFailedDeliveryAttempt);
 router.post('/ndr/resolve', authorizeLogisticsRole(...HUB_ROLES), resolveNdrCase);
 
-// ── Warehouses Endpoints ─────────────────────────────────────────
+// ── Warehouses & Bin Stock Endpoints ─────────────────────────────
+router.get('/warehouses/stock', authorizeLogisticsRole(...HUB_ROLES), getWarehouseStock);
+router.post('/warehouses/stock', authorizeLogisticsRole(...HUB_ROLES), upsertWarehouseStockBin);
+router.post('/warehouses/stock/reserve', authorizeLogisticsRole(...HUB_ROLES), reserveWarehouseStockController);
+router.post('/warehouses/stock/release', authorizeLogisticsRole(...HUB_ROLES), releaseWarehouseStockController);
+router.post('/warehouses/stock/adjust', authorizeLogisticsRole(...HUB_ROLES), adjustWarehouseStockController);
+router.patch('/warehouses/stock/:id/adjust', authorizeLogisticsRole(...HUB_ROLES), adjustWarehouseStockController);
+router.get('/warehouses/:warehouseId/stock', authorizeLogisticsRole(...HUB_ROLES), getWarehouseStock);
 router.get('/warehouses', authorizeLogisticsRole(...HUB_ROLES), getWarehouses);
 router.post('/warehouses', authorizeLogisticsRole('ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN'), createWarehouse);
+
+// ── Fleet Vehicles Management ────────────────────────────────────
+router.get('/fleet', authorizeLogisticsRole(...HUB_ROLES), listFleetVehicles);
+router.post('/fleet', authorizeLogisticsRole(...HUB_ROLES), createFleetVehicle);
+router.put('/fleet/:id', authorizeLogisticsRole(...HUB_ROLES), updateFleetVehicle);
+router.patch('/fleet/:id/status', authorizeLogisticsRole(...HUB_ROLES), toggleFleetVehicleStatus);
+router.delete('/fleet/:id', authorizeLogisticsRole(...HUB_ROLES), deleteFleetVehicle);
+
+// ── Freight Expense Reconciliation & CSV Export ──────────────────
+router.get('/expenses/export', authorizeLogisticsRole(...HUB_ROLES), exportFreightExpensesCsv);
+router.get('/expenses', authorizeLogisticsRole(...HUB_ROLES), listFreightExpenses);
+router.post('/expenses', authorizeLogisticsRole(...HUB_ROLES), upsertFreightExpense);
+router.patch('/expenses/:id/reconcile', authorizeLogisticsRole(...HUB_ROLES), reconcileFreightExpense);
 
 export default router;

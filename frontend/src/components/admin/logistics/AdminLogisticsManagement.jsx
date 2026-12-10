@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Truck,
   PackagePlus,
@@ -11,6 +11,10 @@ import {
   CheckCircle2,
   Clock,
   Bike,
+  Boxes,
+  Car,
+  Receipt,
+  Download,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../../ui/card';
 import { Button } from '../../ui/button';
@@ -27,10 +31,16 @@ import ManifestsPickupsTab from './ManifestsPickupsTab';
 import NdrDeskTab from './NdrDeskTab';
 import RateCalculatorPincodeTab from './RateCalculatorPincodeTab';
 import RunsheetsRidersTab from './RunsheetsRidersTab';
+import WarehouseStockTab from './WarehouseStockTab';
+import FleetVehiclesTab from './FleetVehiclesTab';
+import FreightReconciliationTab from './FreightReconciliationTab';
 
 const SUB_TABS = [
   { id: 'overview', label: 'Fulfillment & Overview', icon: PackagePlus },
   { id: 'shipments', label: 'Shipments & Tracking', icon: Truck },
+  { id: 'warehouseStock', label: 'Warehouse Stock / Bins', icon: Boxes },
+  { id: 'fleet', label: 'Fleet Vehicles', icon: Car },
+  { id: 'expenses', label: 'Freight Reconciliation', icon: Receipt },
   { id: 'runsheets', label: 'Riders & Runsheets (DRS)', icon: Bike },
   { id: 'manifests', label: 'Manifests & Pickups', icon: FileStack },
   { id: 'ndr', label: 'NDR Exception Desk', icon: AlertTriangle },
@@ -42,6 +52,11 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
   const currentUser = useSelector((state) => state.user?.currentUser);
 
   const [subTab, setSubTab] = useState(initialTab);
+  const [lastInitialTab, setLastInitialTab] = useState(initialTab);
+  if (initialTab && initialTab !== lastInitialTab) {
+    setLastInitialTab(initialTab);
+    setSubTab(initialTab);
+  }
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -57,10 +72,6 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
   const [riders, setRiders] = useState([]);
   const [runsheets, setRunsheets] = useState([]);
 
-  useEffect(() => {
-    if (initialTab) setSubTab(initialTab);
-  }, [initialTab]);
-
   // Shipment Filters
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -68,6 +79,19 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
   // Active Modals / Drawers
   const [fulfillingOrder, setFulfillingOrder] = useState(null);
   const [selectedShipmentId, setSelectedShipmentId] = useState(null);
+  const [exportingOverviewCsv, setExportingOverviewCsv] = useState(false);
+
+  const handleExportLogisticsCsv = async () => {
+    try {
+      setExportingOverviewCsv(true);
+      await logisticsApi.exportFreightExpensesCsv();
+      toast.success('Logistics reconciliation CSV exported.');
+    } catch (err) {
+      toast.error(err.response?.data?.message || err.message || 'Failed to export logistics CSV');
+    } finally {
+      setExportingOverviewCsv(false);
+    }
+  };
 
   const fetchAllLogisticsData = useCallback(
     async (isManual = false) => {
@@ -154,13 +178,19 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
   );
 
   useEffect(() => {
+    let timer = null;
     if (auth.currentUser || currentUser?.id) {
-      fetchAllLogisticsData();
+      timer = setTimeout(() => {
+        fetchAllLogisticsData();
+      }, 0);
     }
     const unsub = auth.onAuthStateChanged((u) => {
       if (u) fetchAllLogisticsData();
     });
-    return () => unsub();
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsub();
+    };
   }, [fetchAllLogisticsData, currentUser?.id]);
 
   return (
@@ -169,7 +199,7 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
       <LogisticsStatsGrid kpis={dashboard?.kpis} />
 
       {/* 2. Sub-Module Navigation Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-2 rounded-2xl border border-gray-100 shadow-xs">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-2.5 rounded-2xl border border-gray-100 shadow-xs">
         <div className="flex flex-wrap gap-1.5">
           {SUB_TABS.map((t) => {
             const Icon = t.icon;
@@ -179,14 +209,14 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   isActive
                     ? 'bg-[#b7004d] text-white shadow-xs'
                     : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.label}</span>
                 {t.id === 'overview' && pendingOrders.length > 0 && (
                   <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? 'bg-white/20 text-white' : 'bg-pink-100 text-[#b7004d]'}`}>
                     {pendingOrders.length}
@@ -202,17 +232,28 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
           })}
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => fetchAllLogisticsData(true)}
-          disabled={refreshing}
-          className="rounded-xl text-xs gap-1.5"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          Sync Control Tower
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleExportLogisticsCsv}
+            disabled={exportingOverviewCsv}
+            className="min-h-[44px] px-3.5 rounded-xl text-xs border-emerald-300 text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {exportingOverviewCsv ? 'Exporting...' : 'Export Logistics CSV'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => fetchAllLogisticsData(true)}
+            disabled={refreshing}
+            className="min-h-[44px] px-3.5 rounded-xl text-xs gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Sync Control Tower
+          </Button>
+        </div>
       </div>
 
       {/* 3. Active Sub-Tab Views */}
@@ -274,7 +315,7 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
                               type="button"
                               size="sm"
                               onClick={() => setFulfillingOrder(o)}
-                              className="h-7 px-3 rounded-lg text-[11px] bg-[#b7004d] hover:bg-[#96003f] text-white"
+                              className="min-h-[44px] px-3 rounded-xl text-[11px] bg-[#b7004d] hover:bg-[#96003f] text-white"
                             >
                               Create Shipment
                             </Button>
@@ -330,6 +371,30 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
           onSearchChange={setSearchTerm}
           onRefresh={() => fetchAllLogisticsData(true)}
           onSelectShipment={(id) => setSelectedShipmentId(id)}
+        />
+      )}
+
+      {subTab === 'warehouseStock' && (
+        <WarehouseStockTab
+          warehouses={warehouses}
+          onRefresh={() => fetchAllLogisticsData(true)}
+        />
+      )}
+
+      {subTab === 'fleet' && (
+        <FleetVehiclesTab
+          warehouses={warehouses}
+          riders={riders}
+          onRefresh={() => fetchAllLogisticsData(true)}
+        />
+      )}
+
+      {subTab === 'expenses' && (
+        <FreightReconciliationTab
+          shipments={shipments}
+          manifests={manifests}
+          partners={partners}
+          onRefresh={() => fetchAllLogisticsData(true)}
         />
       )}
 

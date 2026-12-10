@@ -29,6 +29,7 @@ import {
   ensureAuthenticatedProfile,
 } from '../middlewares/ownership.middleware.js';
 import { isValidTransition } from '../services/logistics/trackingStateMachine.js';
+import { calculateServerShippingQuote } from '../services/logistics/rateEngine.service.js';
 import {
   pickPrimaryForwardShipment,
   resolveOrPersistForwardShipmentOtp,
@@ -275,6 +276,20 @@ export const createOrder = async (req, res) => {
       const discount = await calculateCouponDiscount(couponCode, authoritativeTotal);
       finalOrderTotal = Math.max(0, authoritativeTotal - discount);
     }
+
+    const totalItemQty = validatedItems.reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const shippingQuote = await calculateServerShippingQuote(prisma, {
+      destinationPincode: parsedShippingAddress?.pincode || parsedShippingAddress?.pin,
+      subtotal: authoritativeTotal,
+      weightKg: Math.max(0.5, totalItemQty * 0.5),
+      paymentMethod: validPaymentMethod,
+    });
+    finalOrderTotal = Math.max(0, Math.round((finalOrderTotal + shippingQuote.shippingFee) * 100) / 100);
+    parsedShippingAddress = {
+      ...parsedShippingAddress,
+      shippingFee: shippingQuote.shippingFee,
+      shippingQuoteSource: shippingQuote.source,
+    };
 
     // Resolve affiliate referral attribution before transaction so metadata persists with order
     const cleanRef = typeof referralCode === 'string' && referralCode.trim() ? referralCode.trim().toUpperCase() : '';

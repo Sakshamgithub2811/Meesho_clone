@@ -2,6 +2,7 @@ import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import prisma from '../config/prisma.js';
 import { calculateCouponDiscount } from './coupon.controller.js';
+import { calculateServerShippingQuote } from '../services/logistics/rateEngine.service.js';
 import { sendOrderConfirmationEmail } from '../utils/emailTemplates.js';
 import { broadcastNewOrderToSuppliers } from '../utils/orderBroadcaster.util.js';
 import {
@@ -211,6 +212,7 @@ async function computeVerifiedOrder(
         discount,
         items: validatedItems,
         shippingAddress,
+        prismaClient,
       })
     );
     if (Number.isFinite(rawShipping) && rawShipping >= 0) {
@@ -289,7 +291,18 @@ export function createPaymentHandlers({
   prismaClient = prisma,
   getRazorpayClient = () => paymentGateway.getRazorpayClient(),
   calculateCouponDiscountFn = calculateCouponDiscount,
-  calculateShippingFeeFn = async () => 0,
+  calculateShippingFeeFn = async ({ subtotal, items, shippingAddress, prismaClient: client }) => {
+    const totalQty = Array.isArray(items)
+      ? items.reduce((sum, it) => sum + Math.max(1, Number(it?.quantity || 1)), 0)
+      : 1;
+    const quote = await calculateServerShippingQuote(client || prisma, {
+      destinationPincode: shippingAddress?.pincode || shippingAddress?.pin,
+      subtotal,
+      weightKg: Math.max(0.5, totalQty * 0.5),
+      paymentMethod: 'PREPAID',
+    });
+    return quote.shippingFee;
+  },
   sendOrderConfirmationEmailFn = sendOrderConfirmationEmail,
   broadcastNewOrderToSuppliersFn = broadcastNewOrderToSuppliers,
 } = {}) {

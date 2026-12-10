@@ -1,4 +1,8 @@
 import prisma from '../../config/prisma.js';
+import {
+  DEFAULT_PLATFORM_SETTINGS,
+  getPlatformSettingsConfig,
+} from '../../utils/configStore.util.js';
 
 const METRO_PREFIXES = new Set([
   '110', // Delhi
@@ -277,5 +281,132 @@ export async function checkPincodeServiceability(rawPincode) {
       reversePickup: p.supportsReverse,
       slaDays: derivedZone === 'ZONE_E' ? 6 : 4,
     })),
+  };
+}
+
+/**
+ * Computes authoritative server-side shipping quote for checkout & dropshipper order push.
+ * Honors PlatformSettingsConfig (freeShippingThreshold, fallback shippingFee) and zonal LogisticsRateCards.
+ */
+export async function calculateServerShippingQuote(
+  prismaClient = prisma,
+  {
+    destinationPincode,
+    originPincode = '110020',
+    subtotal = 0,
+    weightKg = 0.5,
+    paymentMethod = 'PREPAID',
+    applyFreeShipping = true,
+    fallbackShippingFee,
+  } = {}
+) {
+  const client = prismaClient || prisma;
+
+  let settings = { ...DEFAULT_PLATFORM_SETTINGS };
+  let settingsAvailable = false;
+  if (typeof client?.platformSettingsConfig?.findUnique === 'function') {
+    try {
+      settings = await getPlatformSettingsConfig(client);
+      settingsAvailable = true;
+    } catch {
+      settingsAvailable = false;
+    }
+  }
+
+  const numericSubtotal = Math.max(0, Number(subtotal) || 0);
+  const freeThreshold = Math.max(0, Number(settings.freeShippingThreshold ?? DEFAULT_PLATFORM_SETTINGS.freeShippingThreshold));
+  const cleanOrigin = cleanPincode(originPincode) || '110020';
+  const cleanDest = cleanPincode(destinationPincode);
+  const zone = determineShippingZone(cleanOrigin, cleanDest || cleanOrigin);
+  const defaultSlaDays = zone === 'ZONE_E' ? 6 : 3;
+
+  if (applyFreeShipping && freeThreshold > 0 && numericSubtotal >= freeThreshold) {
+    return {
+      shippingFee: 0,
+      isFreeShipping: true,
+      freeShippingThreshold: freeThreshold,
+      source: 'FREE_SHIPPING_THRESHOLD',
+      zone,
+      zoneLabel: ZONE_LABELS[zone] || zone,
+      expectedSlaDays: defaultSlaDays,
+      estimatedDeliveryDate: new Date(Date.now() + defaultSlaDays * 24 * 60 * 60 * 1000).toISOString(),
+    };
+  }
+
+  let rateCardsQueried = false;
+  if (cleanDest.length === 6 && typeof client?.logisticsRateCard?.findMany === 'function') {
+    try {
+      const isCod = String(paymentMethod).toUpperCase() === 'COD';
+      const rateCards = await client.logisticsRateCard.findMany({
+        where: {
+          zone,
+          isActive: true,
+          partner: {
+            status: 'ACTIVE',
+            ...(isCod ? { supportsCod: true } : {}),
+          },
+        },
+        include: { partner: true },
+      });
+      rateCardsQueried = true;
+
+      if (Array.isArray(rateCards) && rateCards.length > 0) {
+        const billableWeightKg = Math.max(0.1, Number(weightKg) || 0.5);
+        const quotes = rateCards
+          .map((rc) =>
+            computeQuoteFromRateCard(rc, {
+              zone,
+              weightKg: billableWeightKg,
+              paymentMethod,
+              orderAmount: numericSubtotal,
+            })
+          )
+          .sort((a, b) => a.totalCost - b.totalCost);
+
+        const cheapest = quotes[0];
+        const fee = Math.round(Number(cheapest.totalCost || 0) * 100) / 100;
+        return {
+          shippingFee: fee,
+          isFreeShipping: fee === 0,
+          freeShippingThreshold: freeThreshold,
+          source: 'RATE_CARD',
+          zone,
+          zoneLabel: ZONE_LABELS[zone] || zone,
+          expectedSlaDays: cheapest.expectedSlaDays || defaultSlaDays,
+          estimatedDeliveryDate: cheapest.estimatedDeliveryDate,
+          partnerCode: cheapest.partnerCode || null,
+          partnerName: cheapest.partnerName || null,
+          rateCardId: cheapest.rateCardId || null,
+          breakdown: cheapest.breakdown || null,
+        };
+      }
+    } catch {
+      rateCardsQueried = false;
+    }
+  }
+
+  const useOfflineFallback =
+    fallbackShippingFee !== undefined &&
+    fallbackShippingFee !== null &&
+    !settingsAvailable &&
+    !rateCardsQueried;
+
+  const resolvedFee = useOfflineFallback
+    ? Math.max(0, Math.round(Number(fallbackShippingFee || 0) * 100) / 100)
+    : Math.max(0, Math.round(Number(settings.shippingFee ?? DEFAULT_PLATFORM_SETTINGS.shippingFee) * 100) / 100);
+
+  return {
+    shippingFee: resolvedFee,
+    isFreeShipping: resolvedFee === 0,
+    freeShippingThreshold: freeThreshold,
+    source: useOfflineFallback
+      ? 'OFFLINE_FALLBACK'
+      : settingsAvailable
+        ? 'PLATFORM_SETTINGS'
+        : 'DEFAULT_FALLBACK',
+    zone,
+    zoneLabel: ZONE_LABELS[zone] || zone,
+    expectedSlaDays: defaultSlaDays,
+    estimatedDeliveryDate: new Date(Date.now() + defaultSlaDays * 24 * 60 * 60 * 1000).toISOString(),
   };
 }

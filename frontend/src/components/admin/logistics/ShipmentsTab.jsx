@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Card, CardContent } from '../../ui/card';
 import { Button } from '../../ui/button';
 import FilterBar from '../../common/FilterBar';
 import ShipmentStatusBadge from './ShipmentStatusBadge';
-import { Eye, Printer, FileStack, CheckSquare, Square, Truck } from 'lucide-react';
+import { Eye, Printer, FileStack, CheckSquare, Square, Truck, Boxes } from 'lucide-react';
+import SplitPackagesModal from './SplitPackagesModal';
 import { logisticsApi } from '../../../services/logisticsApiService';
 import { toast } from 'sonner';
 import { exportToCsv } from '../../../utils/csvExporter';
@@ -32,6 +33,7 @@ export default function ShipmentsTab({
   const [selectedIds, setSelectedIds] = useState([]);
   const [manifestBusy, setManifestBusy] = useState(false);
   const [labelBusyId, setLabelBusyId] = useState(null);
+  const [splittingShipment, setSplittingShipment] = useState(null);
 
   const toggleSelect = (id) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
@@ -226,31 +228,47 @@ export default function ShipmentsTab({
                         <div className="text-[11px] text-gray-500">
                           Freight: ₹{s.estimatedShippingCost} • {s.paymentMethod === 'COD' ? `COD ₹${s.codAmount}` : 'PREPAID'}
                         </div>
+                        {(s.totalPackages > 1 || (Array.isArray(s.packages) && s.packages.length > 0)) && (
+                          <div className="text-[10px] font-bold text-[#b7004d] mt-0.5">
+                            {s.packages?.length || s.totalPackages} Carton(s)
+                          </div>
+                        )}
                       </td>
                       <td className="p-3.5">
                         <ShipmentStatusBadge status={s.status} />
                       </td>
                       <td className="p-3.5 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setSplittingShipment(s)}
+                            className="min-h-[44px] px-2.5 text-[11px] rounded-lg gap-1"
+                            title="Split or inspect multi-package cartons"
+                          >
+                            <Boxes className="w-3.5 h-3.5" />
+                            Split Packages
+                          </Button>
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
                             disabled={labelBusyId === s.id}
                             onClick={() => handleQuickLabel(s)}
-                            className="h-7 px-2.5 text-[11px] rounded-lg gap-1"
+                            className="min-h-[44px] px-2.5 text-[11px] rounded-lg gap-1"
                             title="Generate 4x6 Thermal Label"
                           >
-                            <Printer className="w-3 h-3" />
+                            <Printer className="w-3.5 h-3.5" />
                             Label
                           </Button>
                           <Button
                             type="button"
                             size="sm"
                             onClick={() => onSelectShipment(s.id)}
-                            className="h-7 px-2.5 text-[11px] rounded-lg bg-gray-900 hover:bg-gray-800 text-white gap-1"
+                            className="min-h-[44px] px-2.5 text-[11px] rounded-lg bg-gray-900 hover:bg-gray-800 text-white gap-1"
                           >
-                            <Eye className="w-3 h-3" />
+                            <Eye className="w-3.5 h-3.5" />
                             Track
                           </Button>
                         </div>
@@ -263,6 +281,14 @@ export default function ShipmentsTab({
           </table>
         </CardContent>
       </Card>
+
+      {splittingShipment && (
+        <SplitPackagesModal
+          shipment={splittingShipment}
+          onClose={() => setSplittingShipment(null)}
+          onUpdated={() => onRefresh?.()}
+        />
+      )}
     </div>
   );
 }

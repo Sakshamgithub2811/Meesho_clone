@@ -58,11 +58,51 @@ export const logisticsApi = {
   getPincodes: (search) => request('get', '/pincodes', { params: search ? { search } : {} }),
   checkPincode: (pincode) => request('get', `/pincodes/check/${pincode}`),
 
-  // Warehouses & Partners
+  // Warehouses, Bin Stock & Partners
   getWarehouses: () => request('get', '/warehouses'),
   createWarehouse: (payload) => request('post', '/warehouses', { data: payload }),
+  getWarehouseStock: (params) => request('get', '/warehouses/stock', { params }),
+  upsertWarehouseStockBin: (payload) => request('post', '/warehouses/stock', { data: payload }),
+  reserveWarehouseStock: (payload) => request('post', '/warehouses/stock/reserve', { data: payload }),
+  releaseWarehouseStock: (payload) => request('post', '/warehouses/stock/release', { data: payload }),
+  adjustWarehouseStock: (id, payload) => request('patch', `/warehouses/stock/${id}/adjust`, { data: payload }),
   getPartners: () => request('get', '/partners'),
   togglePartnerStatus: (id, status) => request('patch', `/partners/${id}/status`, { data: { status } }),
+
+  // Fleet Vehicles CRUD
+  getFleetVehicles: (params) => request('get', '/fleet', { params }),
+  createFleetVehicle: (payload) => request('post', '/fleet', { data: payload }),
+  updateFleetVehicle: (id, payload) => request('put', `/fleet/${id}`, { data: payload }),
+  toggleFleetVehicleStatus: (id, status) => request('patch', `/fleet/${id}/status`, { data: { status } }),
+  deleteFleetVehicle: (id) => request('delete', `/fleet/${id}`),
+
+  // Freight Expense Reconciliation & CSV Export
+  getFreightExpenses: (params) => request('get', '/expenses', { params }),
+  createFreightExpense: (payload) => request('post', '/expenses', { data: payload }),
+  reconcileFreightExpense: (id, payload) => request('patch', `/expenses/${id}/reconcile`, { data: payload }),
+  exportFreightExpensesCsv: async (params) => {
+    const headers = await getAuthHeaders();
+    const res = await axios.get(`${LOGISTICS_BASE}/expenses/export`, {
+      params,
+      headers,
+      responseType: 'blob',
+    });
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `freight_reconciliation_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  },
+
+  // Multi-Package Shipment Splitting
+  getShipmentPackages: (shipmentId) => request('get', `/shipments/${shipmentId}/packages`),
+  splitShipmentPackages: (shipmentId, packages) =>
+    request('post', `/shipments/${shipmentId}/split-packages`, { data: { packages } }),
 
   // NDR Desk
   getNdrQueue: () => request('get', '/ndr'),
@@ -95,11 +135,15 @@ export const logisticsApi = {
   completeInboundReturnQc: (shipmentId, payload) =>
     request('post', `/returns/${shipmentId}/inbound-qc`, { data: payload }),
 
-  // Public Buyer Live Tracking (Unauthenticated)
+  // Public Buyer Live Tracking & Checkout Shipping Quote (Unauthenticated)
   publicTrackByAwb: async (awb, phoneLast4) => {
     const res = await axios.get(`${LOGISTICS_BASE}/public/track/${encodeURIComponent(awb)}`, {
       params: phoneLast4 ? { phoneLast4 } : {},
     });
+    return res.data;
+  },
+  getPublicShippingQuote: async (payload) => {
+    const res = await axios.post(`${LOGISTICS_BASE}/public/shipping-quote`, payload);
     return res.data;
   },
 };

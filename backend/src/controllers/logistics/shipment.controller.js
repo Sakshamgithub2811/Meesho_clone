@@ -1,6 +1,11 @@
 import { ShipmentService } from '../../services/logistics/shipment.service.js';
 import prisma from '../../config/prisma.js';
 import { sendOrderOutForDeliveryEmail } from '../../utils/emailTemplates.js';
+import {
+  WarehouseOpsError,
+  getShipmentPackages,
+  splitShipmentIntoPackages,
+} from '../../services/logistics/warehouseOps.service.js';
 
 export const getShipments = async (req, res) => {
   try {
@@ -137,5 +142,37 @@ export const updateShipmentStatus = async (req, res) => {
     });
   } catch (error) {
     return res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+export const getShipmentPackagesController = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const result = await getShipmentPackages(id);
+    return res.status(200).json({
+      success: true,
+      count: result.packages.length,
+      shipment: result.shipment,
+      data: result.packages,
+    });
+  } catch (error) {
+    const code = error instanceof WarehouseOpsError ? error.statusCode : 400;
+    return res.status(code).json({ success: false, message: error.message });
+  }
+};
+
+export const splitShipmentPackagesController = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { packages } = req.body || {};
+    const result = await splitShipmentIntoPackages({ shipmentId: id, packages });
+    return res.status(200).json({
+      success: true,
+      message: `Shipment split into ${result.packages.length} package(s) cleanly.`,
+      data: result,
+    });
+  } catch (error) {
+    const code = error instanceof WarehouseOpsError ? error.statusCode : 400;
+    return res.status(code).json({ success: false, message: error.message });
   }
 };

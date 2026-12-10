@@ -1,5 +1,9 @@
 import prisma from '../../config/prisma.js';
-import { calculateShippingRates, checkPincodeServiceability } from '../../services/logistics/rateEngine.service.js';
+import {
+  calculateShippingRates,
+  calculateServerShippingQuote,
+  checkPincodeServiceability,
+} from '../../services/logistics/rateEngine.service.js';
 import {
   logDeliveryAttempt,
   resolveNdrException,
@@ -157,6 +161,37 @@ export const calculateRatesController = async (req, res) => {
     });
 
     return res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/logistics/public/shipping-quote
+ * Public checkout shipping quote powered by PlatformSettingsConfig + LogisticsRateCard
+ */
+export const calculatePublicShippingQuoteController = async (req, res) => {
+  try {
+    const {
+      destinationPincode,
+      destPincode,
+      pincode,
+      originPincode,
+      subtotal,
+      orderAmount,
+      weightKg,
+      paymentMethod,
+    } = req.body || {};
+
+    const quote = await calculateServerShippingQuote(prisma, {
+      destinationPincode: destinationPincode || destPincode || pincode,
+      originPincode,
+      subtotal: subtotal ?? orderAmount ?? 0,
+      weightKg: weightKg ?? 0.5,
+      paymentMethod: paymentMethod || 'PREPAID',
+    });
+
+    return res.status(200).json({ success: true, data: quote });
   } catch (error) {
     return res.status(400).json({ success: false, message: error.message });
   }
