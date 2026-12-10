@@ -21,6 +21,13 @@ import {
   awardReferralBonusOnDeliveryInTx,
   clawbackAffiliateMarginInTx,
 } from '../../utils/affiliateSettlement.util.js';
+import {
+  computeSupplierFinancials,
+  roundPaise,
+  STATUTORY_TDS_RATE_DECIMAL,
+} from '../../utils/supplierFinance.util.js';
+
+export { computeSupplierFinancials };
 
 // Helper to persist uploaded files to Supabase Storage or fallback to local/tmp URL
 const uploadFileToStorage = async (file, baseUrl) => {
@@ -1750,90 +1757,6 @@ class HttpSupplierPayoutError extends Error {
 }
 
 /**
- * Shared authoritative supplier settlement & withdrawable balance calculator.
- * Excludes un-delivered escrowBalance strictly from withdrawable funds:
- * availableWithdrawable = max(0, settledAmount + totalSpfCredited - totalWithdrawn)
- */
-async function computeSupplierFinancials(client, supplierId, { includeOrderProduct = false } = {}) {
-  const orderItems = await client.orderItem.findMany({
-    where: {
-      product: { supplierId },
-    },
-    include: {
-      order: true,
-      ...(includeOrderProduct ? { product: true } : {}),
-    },
-    ...(includeOrderProduct ? { orderBy: { order: { createdAt: 'desc' } } } : {}),
-  });
-
-  let grossRevenue = 0;
-  let settledAmount = 0;
-  let escrowBalance = 0;
-  let totalDeductions = 0;
-
-  orderItems.forEach((item) => {
-    const itemTotal = (item.price || 0) * (item.quantity || 1);
-    grossRevenue += itemTotal;
-
-    // Meesho Model: 0% Platform Commission, 1% TDS u/s 194O
-    const tds = Math.round(itemTotal * 0.01 * 100) / 100;
-    totalDeductions += tds;
-    const net = itemTotal - tds;
-
-    const itemStatus = (item.itemStatus || item.order?.orderStatus || '').toUpperCase();
-    if (['DELIVERED', 'COMPLETED'].includes(itemStatus)) {
-      settledAmount += net;
-    } else if (['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(itemStatus)) {
-      escrowBalance += net;
-    }
-  });
-
-  let wallet = await client.wallet.findUnique({
-    where: { userId: supplierId },
-    include: {
-      transactions: {
-        orderBy: { createdAt: 'desc' },
-      },
-    },
-  });
-
-  if (!wallet) {
-    wallet = await client.wallet.create({
-      data: { userId: supplierId, balance: 0, pending: 0 },
-      include: { transactions: true },
-    });
-  }
-
-  const txns = wallet?.transactions || [];
-  const spfCredits = txns.filter(
-    (t) => t.type === 'credit' && (t.description || '').toLowerCase().includes('spf')
-  );
-  const totalSpfCredited = spfCredits.reduce((acc, t) => acc + (t.amount || 0), 0);
-
-  const withdrawalTxns = txns.filter((t) => t.type === 'debit');
-  const totalWithdrawn = withdrawalTxns.reduce((acc, t) => acc + (t.amount || 0), 0);
-
-  const availableWithdrawable = Math.max(
-    0,
-    Math.round(((settledAmount + totalSpfCredited) - totalWithdrawn) * 100) / 100
-  );
-
-  return {
-    orderItems,
-    wallet,
-    grossRevenue,
-    settledAmount,
-    escrowBalance,
-    totalDeductions,
-    spfCredits,
-    totalSpfCredited,
-    withdrawalTxns,
-    totalWithdrawn,
-    availableWithdrawable,
-  };
-}
-
-/**
  * 9. Get Supplier Settlements & Payouts
  * GET /api/supplier/finance-settlements
  * Strict Database Persistence - Calculations from real database orders
@@ -1864,9 +1787,14 @@ export const getSupplierSettlements = async (req, res, next) => {
     // 2. Compute authoritative financials excluding escrowBalance from withdrawable funds
     const {
       orderItems,
+      activeCommissionRate,
+      commissionRate,
+      tdsRate,
       grossRevenue,
       settledAmount,
       escrowBalance,
+      tdsWithheld,
+      commissionDeducted,
       totalDeductions,
       spfCredits,
       withdrawalTxns,
@@ -1937,7 +1865,7 @@ export const getSupplierSettlements = async (req, res, next) => {
         date: new Date(t.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
         ordersCount: 1,
         grossAmount: t.amount,
-        commissionRate: '0%',
+        commissionRate,
         tdsAmount: 0,
         netAmount: t.amount,
         status,
@@ -1973,19 +1901,24 @@ export const getSupplierSettlements = async (req, res, next) => {
     });
 
     if (orderItems.length > 0) {
-      const deliveredItems = orderItems.filter((i) => (i.itemStatus || i.order?.orderStatus) === 'DELIVERED');
+      const deliveredItems = orderItems.filter(
+        (i) => (i.itemStatus || i.order?.orderStatus || '').toUpperCase() === 'DELIVERED'
+      );
       if (deliveredItems.length > 0) {
-        const batchGross = deliveredItems.reduce((acc, i) => acc + ((i.price || 0) * (i.quantity || 1)), 0);
-        const batchTds = Math.round(batchGross * 0.01 * 100) / 100;
+        const batchGross = roundPaise(
+          deliveredItems.reduce((acc, i) => acc + ((i.price || 0) * (i.quantity || 1)), 0)
+        );
+        const batchCommission = roundPaise(batchGross * (activeCommissionRate / 100));
+        const batchTds = roundPaise(batchGross * STATUTORY_TDS_RATE_DECIMAL);
         const batchUtr = `UTR-${bankShortName.toUpperCase()}-992102`;
         settlements.push({
           id: `STL-DELIVERED-${deliveredItems[0]?.orderId?.slice(-6) || 'BATCH'}`,
           date: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
           ordersCount: deliveredItems.length,
           grossAmount: batchGross,
-          commissionRate: '0%',
+          commissionRate,
           tdsAmount: batchTds,
-          netAmount: batchGross - batchTds,
+          netAmount: roundPaise(batchGross - batchCommission - batchTds),
           status: 'PAID',
           lifecycleStage: 'CREDITED',
           lifecycleStep: 3,
@@ -1997,13 +1930,17 @@ export const getSupplierSettlements = async (req, res, next) => {
       }
 
       if (escrowBalance > 0) {
-        const pendingItems = orderItems.filter((i) => ['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(i.itemStatus || i.order?.orderStatus));
+        const pendingItems = orderItems.filter((i) =>
+          ['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(
+            (i.itemStatus || i.order?.orderStatus || '').toUpperCase()
+          )
+        );
         settlements.push({
           id: `STL-PENDING-${now.getFullYear()}${now.getMonth() + 1}`,
           date: nextPayoutDateStr,
           ordersCount: pendingItems.length,
           grossAmount: escrowBalance,
-          commissionRate: '0%',
+          commissionRate,
           tdsAmount: 0,
           netAmount: escrowBalance,
           status: 'PROCESSING',
@@ -2020,17 +1957,19 @@ export const getSupplierSettlements = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: {
-        lifetimeSettled: Math.round(settledAmount * 100) / 100,
-        escrowBalance: Math.round(escrowBalance * 100) / 100,
+        lifetimeSettled: roundPaise(settledAmount),
+        escrowBalance: roundPaise(escrowBalance),
         nextPayoutAmount: availableWithdrawable,
         availableWithdrawable,
-        totalWithdrawn: Math.round(totalWithdrawn * 100) / 100,
+        totalWithdrawn: roundPaise(totalWithdrawn),
         nextPayoutDate: nextPayoutDateStr,
-        totalRevenue: Math.round(grossRevenue * 100) / 100,
-        totalDeductions: Math.round(totalDeductions * 100) / 100,
+        totalRevenue: roundPaise(grossRevenue),
+        totalDeductions: roundPaise(totalDeductions),
+        tdsWithheld: roundPaise(tdsWithheld),
+        commissionDeducted: roundPaise(commissionDeducted),
         totalOrders: orderItems.length,
-        commissionRate: '0%',
-        tdsRate: '1%',
+        commissionRate,
+        tdsRate,
         bankDetails: profile?.bankDetails || null,
         settlements,
       },

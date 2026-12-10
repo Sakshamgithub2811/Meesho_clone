@@ -177,7 +177,7 @@ export default function AdminSettingsManagement() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Marketplace Economics */}
         <FinancialSettingsCard
-          commissionRate={settings?.commissionRate ?? 5}
+          commissionRate={settings?.commissionRate ?? 0}
           minPayoutThreshold={settings?.minPayoutThreshold ?? 500}
           onChange={handleChange}
         />

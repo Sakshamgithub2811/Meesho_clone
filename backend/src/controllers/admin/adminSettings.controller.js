@@ -6,11 +6,16 @@ import {
 } from '../../utils/configStore.util.js';
 
 function parseStrictNumber(value) {
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
-    return NaN;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : NaN;
   }
-  const num = Number(value);
-  return Number.isFinite(num) ? num : NaN;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return NaN;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : NaN;
+  }
+  return NaN;
 }
 
 /**

@@ -1,6 +1,12 @@
 import prisma from '../../config/prisma.js';
 import { getDirectSettings } from './adminSettings.controller.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
+import {
+  roundPaise,
+  summarizeAllSuppliersFinancials,
+} from '../../utils/supplierFinance.util.js';
+
+const EXCLUDED_ORDER_STATUSES = new Set(['CANCELLED', 'REFUNDED', 'RETURNED']);
 
 /**
  * 1. GET FINANCE OVERVIEW, WALLETS & TRANSACTIONS
@@ -37,7 +43,12 @@ export const getFinanceOverview = async (req, res) => {
       wallets,
       transactions,
       orders,
-      allWallets
+      allWallets,
+      allOrderItems,
+      allWalletTxns,
+      logisticsExpenses,
+      approvedSpfClaims,
+      currentSettings
     ] = await Promise.all([
       prisma.wallet.findMany({
         where: walletWhere,
@@ -80,27 +91,138 @@ export const getFinanceOverview = async (req, res) => {
         }
       }),
       prisma.order.findMany({
-        select: { totalAmount: true, paymentStatus: true }
+        where: { isDeleted: false },
+        include: {
+          user: {
+            select: { id: true, role: true }
+          }
+        }
       }),
       prisma.wallet.findMany({
-        select: { balance: true, pending: true }
-      })
+        include: {
+          user: {
+            select: { id: true, role: true }
+          }
+        }
+      }),
+      prisma.orderItem?.findMany
+        ? prisma.orderItem.findMany({
+            include: {
+              order: {
+                select: { id: true, orderStatus: true, isDeleted: true }
+              },
+              product: {
+                select: { id: true, supplierId: true }
+              }
+            }
+          })
+        : Promise.resolve([]),
+      prisma.walletTransaction.findMany({
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.logisticsExpense?.findMany
+        ? prisma.logisticsExpense.findMany()
+        : Promise.resolve([]),
+      prisma.storeSpfClaim?.findMany
+        ? prisma.storeSpfClaim.findMany({ where: { status: 'APPROVED' } })
+        : Promise.resolve([]),
+      getDirectSettings()
     ]);
 
-    const totalEscrow = allWallets.reduce((acc, w) => acc + (w.balance || 0), 0);
-    const totalPending = allWallets.reduce((acc, w) => acc + (w.pending || 0), 0);
-    const grossVolume = orders.reduce((acc, o) => acc + (o.paymentStatus === 'PAID' ? o.totalAmount : 0), 0);
-    
-    // Read dynamic platform commission rate
-    const currentSettings = await getDirectSettings();
-    const activeCommissionRate = (currentSettings.commissionRate ?? 0) / 100;
-    const platformCommissions = Number((grossVolume * activeCommissionRate + 1250).toFixed(2));
+    const totalEscrow = roundPaise(
+      allWallets.reduce((acc, w) => acc + (Number(w.balance) || 0), 0)
+    );
+    const totalPending = roundPaise(
+      allWallets.reduce((acc, w) => acc + (Number(w.pending) || 0), 0)
+    );
+
+    const activeOrders = orders.filter(
+      (o) =>
+        o &&
+        o.isDeleted !== true &&
+        !EXCLUDED_ORDER_STATUSES.has(String(o.orderStatus || '').toUpperCase())
+    );
+
+    let grossVolume = 0;
+    let shippingRevenue = 0;
+    let dropshipperFees = 0;
+
+    for (const order of activeOrders) {
+      grossVolume += Number(order.totalAmount) || 0;
+
+      const addr =
+        order.shippingAddress && typeof order.shippingAddress === 'object'
+          ? order.shippingAddress
+          : {};
+      shippingRevenue += Number(addr.shippingFee) || 0;
+
+      const isDropshipperOrder =
+        String(order.user?.role || '').toUpperCase() === 'DROPSHIPPER' ||
+        Boolean(addr.whiteLabelStoreName) ||
+        Number(addr.handlingFee) > 0 ||
+        Number(addr.serviceFee) > 0;
+      if (isDropshipperOrder) {
+        dropshipperFees += (Number(addr.handlingFee) || 0) + (Number(addr.serviceFee) || 0);
+      }
+    }
+
+    grossVolume = roundPaise(grossVolume);
+    shippingRevenue = roundPaise(shippingRevenue);
+    dropshipperFees = roundPaise(dropshipperFees);
+
+    const rawCommissionRate = Number(currentSettings?.commissionRate ?? 0);
+    const activeCommissionRate =
+      Number.isFinite(rawCommissionRate) && rawCommissionRate >= 0 ? rawCommissionRate : 0;
+    const platformCommissions = Number((grossVolume * (activeCommissionRate / 100)).toFixed(2));
+
+    const logisticsFreightExpense = roundPaise(
+      logisticsExpenses.reduce((acc, exp) => {
+        const cost =
+          exp?.actualBilledAmount ??
+          exp?.actualCost ??
+          exp?.estimatedAmount ??
+          exp?.estimatedCost ??
+          0;
+        return acc + (Number(cost) || 0);
+      }, 0)
+    );
+
+    const spfClaimsApprovedTotal = roundPaise(
+      approvedSpfClaims
+        .filter((c) => String(c?.status || '').toUpperCase() === 'APPROVED')
+        .reduce((acc, c) => acc + (Number(c.claimAmount) || 0), 0)
+    );
+
+    const supplierSummary = summarizeAllSuppliersFinancials({
+      orderItems: allOrderItems,
+      wallets: allWallets,
+      walletTransactions: allWalletTxns,
+      commissionRate: activeCommissionRate,
+    });
+
+    const netPlatformCashflow = roundPaise(
+      platformCommissions + shippingRevenue + dropshipperFees - logisticsFreightExpense
+    );
 
     const stats = {
-      totalEscrowBalance: Number(totalEscrow.toFixed(2)),
-      totalPendingWithdrawals: Number(totalPending.toFixed(2)),
-      grossMarketplaceVolume: Number(grossVolume.toFixed(2)),
+      totalEscrowBalance: totalEscrow,
+      totalPendingWithdrawals: totalPending,
+      grossMarketplaceVolume: grossVolume,
+      grossVolume,
+      gmv: grossVolume,
+      activeCommissionRate,
       platformCommissions,
+      tdsWithheld: supplierSummary.tdsWithheld,
+      shippingRevenue,
+      dropshipperFees,
+      platformFees: dropshipperFees,
+      logisticsFreightExpense,
+      spfClaimsApprovedTotal,
+      supplierEscrowHeld: supplierSummary.supplierEscrowHeld,
+      supplierSettledNetPayable: supplierSummary.supplierSettledNetPayable,
+      netPlatformCashflow,
+      netPlatformMargin: netPlatformCashflow,
+      netRevenue: netPlatformCashflow,
       activeWalletsCount: allWallets.length,
       totalTransactionsCount: transactions.length
     };

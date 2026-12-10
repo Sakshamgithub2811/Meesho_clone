@@ -598,6 +598,9 @@ function createInMemoryPersistenceEnv() {
         return take ? list.slice(0, take) : list;
       },
     },
+    logisticsExpense: {
+      findMany: async () => [],
+    },
     storeSpfClaim: {
       create: async ({ data }) => {
         const now = new Date();
@@ -727,6 +730,7 @@ async function withMockApp(fn) {
     'adminAuditLog',
     'storeAuditLog',
     'storeSpfClaim',
+    'logisticsExpense',
     'loginOtp',
     'codOtpVerification',
     '$transaction',
@@ -1723,7 +1727,7 @@ test('Fix Round 1 - adminFinance.getFinanceOverview async commissionRate === 0, 
     assert.equal(finStatus, 200);
     assert.equal(finBody.success, true);
     assert.equal(finBody.stats.grossMarketplaceVolume, 10000);
-    assert.equal(finBody.stats.platformCommissions, 1250);
+    assert.equal(finBody.stats.platformCommissions, 0);
 
     // Flash sale HTTP route rejects float/negative minDiscount with 400
     const floatFlashRes = await request('PUT', '/admin-flash-sale', {

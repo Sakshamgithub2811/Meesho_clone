@@ -1,5 +1,5 @@
 {
-  "commissionRate": 5,
+  "commissionRate": 0,
   "minPayoutThreshold": 500,
   "freeShippingThreshold": 499,
   "shippingFee": 49,

@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../..
 import { Input } from '../../ui/input';
 
 export default function FinancialSettingsCard({
-  commissionRate = 5,
+  commissionRate = 0,
   minPayoutThreshold = 500,
   onChange
 }) {
