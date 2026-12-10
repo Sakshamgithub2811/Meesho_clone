@@ -216,11 +216,11 @@ export const updateReturnStatus = async (req, res) => {
       });
     }
 
-    // Prevent double-refunding
-    if (lowerStatus === 'refunded' && existingReturn.status === 'refunded') {
+    // Prevent any state mutation or double-refunding on already refunded returns
+    if (existingReturn.status === 'refunded') {
       return res.status(400).json({
         success: false,
-        message: 'This return request has already been refunded.'
+        message: 'Already refunded returns cannot change status.'
       });
     }
 

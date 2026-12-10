@@ -66,6 +66,9 @@ const DEFAULT_REVERSE_CHECKLIST = {
   unusedCondition: true,
 };
 
+const MAX_REVERSE_QC_PHOTOS = 4;
+const MAX_PHOTO_BYTES = 1.5 * 1024 * 1024;
+
 export default function RiderAppDashboard() {
   const handleLogout = useLogout('/rider/login');
   const [data, setData] = useState(null);
@@ -97,9 +100,9 @@ export default function RiderAppDashboard() {
   const [reverseRejectionReason, setReverseRejectionReason] = useState('');
   const [submittingReverseQc, setSubmittingReverseQc] = useState(false);
 
-  const loadDashboard = useCallback(async (showToast = false) => {
+  const loadDashboard = useCallback(async (showToast = false, { silent = false } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const res = await logisticsApi.getMyRiderDashboard();
       if (res.success) {
         setData(res.data);
@@ -108,9 +111,20 @@ export default function RiderAppDashboard() {
     } catch (err) {
       toast.error(err.response?.data?.message || 'Could not load Rider dashboard');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!reverseQcParcel) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !submittingReverseQc) {
+        setReverseQcParcel(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [reverseQcParcel, submittingReverseQc]);
 
   useEffect(() => {
     let active = true;
@@ -245,11 +259,23 @@ export default function RiderAppDashboard() {
   const handleReversePhotoUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (reverseQcPhotos.length >= MAX_REVERSE_QC_PHOTOS) {
+      toast.error(`Maximum ${MAX_REVERSE_QC_PHOTOS} QC photos allowed.`);
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_PHOTO_BYTES) {
+      toast.error('Photo exceeds 1.5MB limit. Please capture a smaller image.');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       if (dataUrl) {
-        setReverseQcPhotos((prev) => [...prev, dataUrl]);
+        setReverseQcPhotos((prev) =>
+          prev.length >= MAX_REVERSE_QC_PHOTOS ? prev : [...prev, dataUrl]
+        );
         toast.success('QC photo proof attached');
       }
     };
@@ -258,6 +284,10 @@ export default function RiderAppDashboard() {
   };
 
   const handleAddReversePhotoUrl = () => {
+    if (reverseQcPhotos.length >= MAX_REVERSE_QC_PHOTOS) {
+      toast.error(`Maximum ${MAX_REVERSE_QC_PHOTOS} QC photos allowed.`);
+      return;
+    }
     const trimmed = reversePhotoUrlInput.trim();
     if (!trimmed) return;
     if (!/^https?:\/\/|^data:image\//i.test(trimmed)) {
@@ -347,7 +377,7 @@ export default function RiderAppDashboard() {
         });
         toast.success(res.message);
         setReverseQcParcel(null);
-        loadDashboard();
+        loadDashboard(false, { silent: true });
       }
     } catch (err) {
       toast.error(err.response?.data?.message || 'Reverse pickup QC submission failed');
@@ -802,6 +832,11 @@ export default function RiderAppDashboard() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="reverse-qc-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submittingReverseQc) {
+              setReverseQcParcel(null);
+            }
+          }}
         >
           <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-gray-100 pb-3">
@@ -912,7 +947,7 @@ export default function RiderAppDashboard() {
             {/* Photo Proof Upload / URL Capture */}
             <div className="space-y-2">
               <label className="text-xs font-extrabold text-gray-900 block">
-                Photo Proof Capture ({reverseQcPhotos.length} attached) *
+                Photo Proof Capture ({reverseQcPhotos.length}/{MAX_REVERSE_QC_PHOTOS} attached) *
               </label>
               <div className="flex flex-col sm:flex-row gap-2">
                 <label className="min-h-[44px] px-3 py-2 rounded-xl border-2 border-dashed border-pink-300 bg-pink-50/50 hover:bg-pink-50 text-xs font-bold text-[#b7004d] flex items-center justify-center gap-2 cursor-pointer shrink-0">
@@ -922,6 +957,7 @@ export default function RiderAppDashboard() {
                     type="file"
                     accept="image/*"
                     capture="environment"
+                    disabled={reverseQcPhotos.length >= MAX_REVERSE_QC_PHOTOS}
                     onChange={handleReversePhotoUpload}
                     className="sr-only"
                   />
@@ -931,12 +967,14 @@ export default function RiderAppDashboard() {
                     type="url"
                     placeholder="Or paste photo URL (https://...)"
                     value={reversePhotoUrlInput}
+                    disabled={reverseQcPhotos.length >= MAX_REVERSE_QC_PHOTOS}
                     onChange={(e) => setReversePhotoUrlInput(e.target.value)}
                     className="min-h-[44px] text-xs rounded-xl"
                   />
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={reverseQcPhotos.length >= MAX_REVERSE_QC_PHOTOS}
                     onClick={handleAddReversePhotoUrl}
                     className="min-h-[44px] px-3 rounded-xl text-xs font-bold shrink-0"
                   >
@@ -946,21 +984,24 @@ export default function RiderAppDashboard() {
               </div>
 
               {reverseQcPhotos.length > 0 && (
-                <div className="flex gap-2 overflow-x-auto pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   {reverseQcPhotos.map((photo, index) => (
-                    <div key={`${photo.slice(0, 24)}-${index}`} className="relative shrink-0">
+                    <div
+                      key={`${photo.slice(0, 24)}-${index}`}
+                      className="flex items-center gap-1 p-1 rounded-xl border border-gray-200 bg-gray-50 shrink-0"
+                    >
                       <img
                         src={photo}
                         alt={`QC Proof ${index + 1}`}
-                        className="w-16 h-16 rounded-xl object-cover border border-gray-200"
+                        className="w-14 h-14 rounded-lg object-cover border border-gray-200"
                       />
                       <button
                         type="button"
                         onClick={() => setReverseQcPhotos((prev) => prev.filter((_, i) => i !== index))}
                         aria-label={`Remove QC photo ${index + 1}`}
-                        className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full bg-gray-900 text-white flex items-center justify-center text-xs cursor-pointer"
+                        className="min-w-[44px] min-h-[44px] rounded-lg text-gray-600 hover:text-rose-700 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
                   ))}

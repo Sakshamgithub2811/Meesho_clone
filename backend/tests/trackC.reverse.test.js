@@ -18,6 +18,10 @@ import {
   submitRiderReversePickupQc,
   completeInboundReturnQc,
 } from '../src/services/logistics/reverseLogistics.service.js';
+import {
+  LOGISTICS_TO_ORDER_STATUS_MAP,
+  syncShipmentToParentOrder,
+} from '../src/services/logistics/trackingStateMachine.js';
 
 const TEST_JWT_SECRET = 'track-c2-reverse-test-secret-32chars!!';
 
@@ -1034,5 +1038,206 @@ test('riderOps dashboard strips OTP & exposes reverse pickup fields; reverse log
       if (prevSecret === undefined) delete process.env.JWT_SECRET;
       else process.env.JWT_SECRET = prevSecret;
     }
+  });
+});
+
+test('Fix Round 1 - adminReturns blocks any status mutation on already refunded return', async () => {
+  await withMockReverseEnv(async (state) => {
+    state.returnRequests.get('ret_1').status = 'refunded';
+
+    for (const targetStatus of ['approved', 'picked_up', 'rejected', 'requested', 'refunded']) {
+      const req = {
+        params: { id: 'ret_1' },
+        body: { status: targetStatus },
+        user: { id: 'admin_1', email: 'admin@example.com', fullName: 'Admin One', role: 'ADMIN' },
+      };
+      const res = createMockRes();
+      await adminReturnsController.updateReturnStatus(req, res);
+
+      assert.equal(res.statusCode, 400);
+      assert.equal(res.body.success, false);
+      assert.equal(state.returnRequests.get('ret_1').status, 'refunded');
+    }
+  });
+});
+
+test('Fix Round 1 - completeInboundReturnQc preserves refunded status and blocks double inbound QC on RETURNED_TO_WAREHOUSE', async () => {
+  await withMockReverseEnv(async (state) => {
+    const created = await createReversePickupForReturn({ returnRequestId: 'ret_1', riderId: 'rider_1' });
+    const shipmentId = created.shipment.id;
+
+    await submitRiderReversePickupQc({
+      riderProfile: { id: 'driver_1', fullName: 'Ramesh Rider' },
+      shipmentId,
+      otp: created.pickupOtp,
+      decision: 'PASS',
+      qcChecklist: { tagIntact: true, packagingIntact: true, itemMatches: true, unusedCondition: true },
+      qcPhotos: ['https://cdn.example.com/pass.jpg'],
+    });
+
+    // Simulate admin having already issued refund before hub inbound scan
+    state.returnRequests.get('ret_1').status = 'refunded';
+
+    const inboundRes = await completeInboundReturnQc({
+      shipmentId,
+      condition: 'RESTOCKABLE',
+      warehouseId: 'wh_1',
+    });
+
+    assert.equal(inboundRes.shipment.status, 'RETURNED_TO_WAREHOUSE');
+    assert.equal(state.returnRequests.get('ret_1').status, 'refunded');
+    assert.equal(state.warehouseStocks.get('wh_1:prod_1:Bin-01').availableStock, 12);
+
+    // Second inbound QC call on already RETURNED_TO_WAREHOUSE shipment must fail with 400 and NOT double-restock
+    await assert.rejects(
+      () => completeInboundReturnQc({ shipmentId, condition: 'RESTOCKABLE', warehouseId: 'wh_1' }),
+      (err) => err.statusCode === 400
+    );
+    assert.equal(state.warehouseStocks.get('wh_1:prod_1:Bin-01').availableStock, 12);
+  });
+});
+
+test('Fix Round 1 - submitRiderReversePickupQc blocks duplicate REJECT on QC_REJECTED and blocks CANCELLED', async () => {
+  await withMockReverseEnv(async (state) => {
+    const created = await createReversePickupForReturn({ returnRequestId: 'ret_1', riderId: 'rider_1' });
+    const shipmentId = created.shipment.id;
+
+    await submitRiderReversePickupQc({
+      riderProfile: { id: 'driver_1', fullName: 'Ramesh Rider' },
+      shipmentId,
+      otp: created.pickupOtp,
+      decision: 'REJECT',
+      qcChecklist: { tagIntact: false, packagingIntact: true, itemMatches: true, unusedCondition: false },
+      qcPhotos: ['https://cdn.example.com/rej1.jpg'],
+      rejectionReason: 'Tag missing at doorstep',
+    });
+
+    const attemptsAfterFirst = state.deliveryAttempts.length;
+    const eventsAfterFirst = state.trackingEvents.length;
+    const runsheetId = state.shipments.get(shipmentId).runsheetId;
+    const failedCountAfterFirst = state.runsheets.get(runsheetId).failedCount;
+
+    // Duplicate REJECT on QC_REJECTED -> 400, no extra attempts/events/failedCount
+    await assert.rejects(
+      () =>
+        submitRiderReversePickupQc({
+          riderProfile: { id: 'driver_1', fullName: 'Ramesh Rider' },
+          shipmentId,
+          otp: created.pickupOtp,
+          decision: 'REJECT',
+          qcChecklist: { tagIntact: false, packagingIntact: true, itemMatches: true, unusedCondition: false },
+          qcPhotos: ['https://cdn.example.com/rej2.jpg'],
+          rejectionReason: 'Duplicate attempt',
+        }),
+      (err) => err.statusCode === 400
+    );
+
+    assert.equal(state.deliveryAttempts.length, attemptsAfterFirst);
+    assert.equal(state.trackingEvents.length, eventsAfterFirst);
+    assert.equal(state.runsheets.get(runsheetId).failedCount, failedCountAfterFirst);
+
+    // CANCELLED shipment -> 400
+    state.orders.set('ord_ret_2', { ...state.orders.get('ord_ret_1'), id: 'ord_ret_2' });
+    state.returnRequests.set('ret_2', {
+      id: 'ret_2',
+      orderId: 'ord_ret_2',
+      reason: 'Wrong size',
+      status: 'approved',
+      images: [],
+      qcPhotos: [],
+      refundEligible: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const created2 = await createReversePickupForReturn({ returnRequestId: 'ret_2', riderId: 'rider_1' });
+    state.shipments.get(created2.shipment.id).status = 'CANCELLED';
+
+    await assert.rejects(
+      () =>
+        submitRiderReversePickupQc({
+          riderProfile: { id: 'driver_1', fullName: 'Ramesh Rider' },
+          shipmentId: created2.shipment.id,
+          otp: created2.pickupOtp,
+          decision: 'PASS',
+          qcChecklist: { tagIntact: true, packagingIntact: true, itemMatches: true, unusedCondition: true },
+          qcPhotos: ['https://cdn.example.com/ok.jpg'],
+        }),
+      (err) => err.statusCode === 400
+    );
+  });
+});
+
+test('Fix Round 1 - forward PICKUP_SCHEDULED isolation, strict photo schemes, explicit warehouse/partner 404 & runsheet reassignment decrement', async () => {
+  assert.notEqual(LOGISTICS_TO_ORDER_STATUS_MAP.PICKUP_SCHEDULED, 'RETURN_REQUESTED');
+
+  await withMockReverseEnv(async (state) => {
+    // Forward order stays CONFIRMED/ORDERED on PICKUP_SCHEDULED
+    state.orders.set('ord_fwd_1', {
+      id: 'ord_fwd_1',
+      userId: 'cust_1',
+      orderStatus: 'CONFIRMED',
+      paymentMethod: 'PREPAID',
+      paymentStatus: 'PAID',
+      shippingAddress: { city: 'Delhi' },
+    });
+    await syncShipmentToParentOrder(
+      prisma,
+      { orderId: 'ord_fwd_1', isReverse: false, shipmentType: 'FORWARD', awbNumber: 'DEL123', partner: null },
+      'PICKUP_SCHEDULED'
+    );
+    assert.equal(state.orders.get('ord_fwd_1').orderStatus, 'CONFIRMED');
+
+    // Explicit non-existent warehouseId -> 404
+    await assert.rejects(
+      () => createReversePickupForReturn({ returnRequestId: 'ret_1', warehouseId: 'wh_nonexistent' }),
+      (err) => err.statusCode === 404
+    );
+
+    // Explicit non-existent partnerId -> 404
+    await assert.rejects(
+      () => createReversePickupForReturn({ returnRequestId: 'ret_1', partnerId: 'part_nonexistent' }),
+      (err) => err.statusCode === 404
+    );
+
+    const created = await createReversePickupForReturn({ returnRequestId: 'ret_1', riderId: 'rider_1' });
+    const shipmentId = created.shipment.id;
+    const oldRunsheetId = created.runsheet.id;
+    assert.equal(state.runsheets.get(oldRunsheetId).totalShipments, 1);
+    assert.equal(state.runsheets.get(oldRunsheetId).pendingCount, 1);
+
+    // Reassign to rider_2 -> old runsheet counts decrement cleanly
+    const reassigned = await assignReverseShipmentToRider({ shipmentId, riderId: 'rider_2' });
+    assert.equal(state.runsheets.get(oldRunsheetId).totalShipments, 0);
+    assert.equal(state.runsheets.get(oldRunsheetId).pendingCount, 0);
+    assert.equal(state.runsheets.get(reassigned.runsheet.id).totalShipments, 1);
+    assert.equal(state.runsheets.get(reassigned.runsheet.id).pendingCount, 1);
+
+    // Disallowed photo URI scheme rejected with 400
+    await assert.rejects(
+      () =>
+        submitRiderReversePickupQc({
+          riderProfile: { id: 'driver_2', fullName: 'Suresh Other' },
+          shipmentId,
+          otp: created.pickupOtp,
+          decision: 'PASS',
+          qcChecklist: { tagIntact: true, packagingIntact: true, itemMatches: true, unusedCondition: true },
+          qcPhotos: ['javascript:alert(1)'],
+        }),
+      (err) => err.statusCode === 400
+    );
+
+    // Explicit non-existent warehouseId in completeInboundReturnQc -> 404
+    await submitRiderReversePickupQc({
+      riderProfile: { id: 'driver_2', fullName: 'Suresh Other' },
+      shipmentId,
+      otp: created.pickupOtp,
+      decision: 'PASS',
+      qcChecklist: { tagIntact: true, packagingIntact: true, itemMatches: true, unusedCondition: true },
+      qcPhotos: ['https://cdn.example.com/valid-proof.jpg'],
+    });
+    await assert.rejects(
+      () => completeInboundReturnQc({ shipmentId, condition: 'RESTOCKABLE', warehouseId: 'wh_nonexistent' }),
+      (err) => err.statusCode === 404
+    );
   });
 });

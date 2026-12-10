@@ -21,11 +21,10 @@ export const ALLOWED_STATUS_TRANSITIONS = {
   CANCELLED: [], // Terminal
 };
 
-// Map logistics status to parent Order status
+// Map logistics status to parent Order status (forward & shared states)
 export const LOGISTICS_TO_ORDER_STATUS_MAP = {
   ORDER_CONFIRMED: 'CONFIRMED',
   READY_FOR_DISPATCH: 'CONFIRMED',
-  PICKUP_SCHEDULED: 'RETURN_REQUESTED',
   PICKED_UP: 'SHIPPED',
   IN_TRANSIT: 'SHIPPED',
   IN_TRANSIT_RETURN: 'RETURN_REQUESTED',
@@ -52,7 +51,10 @@ export function isValidTransition(currentStatus, targetStatus) {
  * Synchronizes parent Order status and shippingAddress JSON
  */
 export async function syncShipmentToParentOrder(tx, shipment, targetStatus) {
-  const mappedOrderStatus = LOGISTICS_TO_ORDER_STATUS_MAP[targetStatus];
+  const isReverseShipment = Boolean(shipment.isReverse || shipment.shipmentType === 'REVERSE_PICKUP');
+  const mappedOrderStatus = isReverseShipment && targetStatus === 'PICKUP_SCHEDULED'
+    ? 'RETURN_REQUESTED'
+    : LOGISTICS_TO_ORDER_STATUS_MAP[targetStatus];
   if (!mappedOrderStatus || !shipment.orderId) return;
 
   const currentOrder = await tx.order.findUnique({
@@ -81,8 +83,6 @@ export async function syncShipmentToParentOrder(tx, shipment, targetStatus) {
   const updateData = {
     shippingAddress: updatedAddress,
   };
-
-  const isReverseShipment = Boolean(shipment.isReverse || shipment.shipmentType === 'REVERSE_PICKUP');
 
   if (isReverseShipment) {
     if (targetStatus === 'RETURNED_TO_WAREHOUSE') {

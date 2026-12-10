@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import prisma from '../../config/prisma.js';
 import { isValidTransition, syncShipmentToParentOrder } from './trackingStateMachine.js';
 import { generate4DigitOtp } from './runsheet.service.js';
-import { generateBarcodeBuffer } from './barcode.service.js';
 
 const REVERSE_PICKUP_COMMISSION = 35.0;
 
@@ -58,15 +57,28 @@ function generateReverseIds(partnerCode = 'DEL') {
   };
 }
 
+const ALLOWED_PHOTO_URL_RE = /^(https?:\/\/|data:image\/)/i;
+
 function sanitizePhotoList(photos) {
   if (!Array.isArray(photos)) return [];
-  return photos
-    .map((p) => {
-      if (typeof p === 'string') return p.trim();
-      if (p && typeof p === 'object') return String(p.url || p.dataUrl || '').trim();
-      return '';
-    })
-    .filter((p) => p && !p.startsWith('blob:'));
+  const sanitized = [];
+  for (const p of photos) {
+    const raw =
+      typeof p === 'string'
+        ? p.trim()
+        : p && typeof p === 'object'
+          ? String(p.url || p.dataUrl || '').trim()
+          : '';
+    if (!raw) continue;
+    if (!ALLOWED_PHOTO_URL_RE.test(raw)) {
+      throw new ReverseLogisticsError(
+        400,
+        'Invalid QC photo URL scheme. Only http(s) or data:image URLs are allowed.'
+      );
+    }
+    sanitized.push(raw);
+  }
+  return sanitized;
 }
 
 function extractCoordinates(geoLocation, latitude, longitude) {
@@ -81,47 +93,59 @@ function extractCoordinates(geoLocation, latitude, longitude) {
 }
 
 async function resolveWarehouseAndPartner(db, { orderId, warehouseId, partnerId }) {
-  let warehouse = warehouseId
-    ? await db.logisticsWarehouse.findUnique({ where: { id: warehouseId } })
-    : null;
-
-  if (!warehouse && orderId && typeof db.logisticsShipment?.findFirst === 'function') {
-    const forwardShipment = await db.logisticsShipment.findFirst({
-      where: { orderId, isReverse: false, isDeleted: false },
-      include: { warehouse: true },
-    });
-    if (forwardShipment?.warehouse?.isActive && !forwardShipment.warehouse?.isDeleted) {
-      warehouse = forwardShipment.warehouse;
+  let warehouse = null;
+  if (warehouseId) {
+    warehouse = await db.logisticsWarehouse.findUnique({ where: { id: warehouseId } });
+    if (!warehouse) {
+      throw new ReverseLogisticsError(404, `Warehouse "${warehouseId}" not found.`);
+    }
+    if (warehouse.isDeleted || warehouse.isActive === false) {
+      throw new ReverseLogisticsError(400, `Warehouse "${warehouseId}" is inactive.`);
+    }
+  } else {
+    if (orderId && typeof db.logisticsShipment?.findFirst === 'function') {
+      const forwardShipment = await db.logisticsShipment.findFirst({
+        where: { orderId, isReverse: false, isDeleted: false },
+        include: { warehouse: true },
+      });
+      if (forwardShipment?.warehouse?.isActive && !forwardShipment.warehouse?.isDeleted) {
+        warehouse = forwardShipment.warehouse;
+      }
+    }
+    if (!warehouse) {
+      warehouse = await db.logisticsWarehouse.findFirst({
+        where: { isActive: true, isDeleted: false },
+        orderBy: { createdAt: 'asc' },
+      });
+    }
+    if (!warehouse) {
+      throw new ReverseLogisticsError(400, 'No active logistics warehouse hub found for reverse pickup.');
     }
   }
 
-  if (!warehouse) {
-    warehouse = await db.logisticsWarehouse.findFirst({
-      where: { isActive: true, isDeleted: false },
+  let partner = null;
+  if (partnerId) {
+    partner = await db.logisticsPartner.findUnique({ where: { id: partnerId } });
+    if (!partner) {
+      throw new ReverseLogisticsError(404, `Logistics partner "${partnerId}" not found.`);
+    }
+    if (partner.status !== 'ACTIVE') {
+      throw new ReverseLogisticsError(400, `Logistics partner "${partnerId}" is not ACTIVE.`);
+    }
+  } else {
+    partner = await db.logisticsPartner.findFirst({
+      where: { status: 'ACTIVE', supportsReverse: true },
       orderBy: { createdAt: 'asc' },
     });
-  }
-
-  if (!warehouse) {
-    throw new ReverseLogisticsError(400, 'No active logistics warehouse hub found for reverse pickup.');
-  }
-
-  let partner = partnerId
-    ? await db.logisticsPartner.findUnique({ where: { id: partnerId } })
-    : await db.logisticsPartner.findFirst({
-        where: { status: 'ACTIVE', supportsReverse: true },
+    if (!partner) {
+      partner = await db.logisticsPartner.findFirst({
+        where: { status: 'ACTIVE' },
         orderBy: { createdAt: 'asc' },
       });
-
-  if (!partner) {
-    partner = await db.logisticsPartner.findFirst({
-      where: { status: 'ACTIVE' },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-
-  if (!partner) {
-    throw new ReverseLogisticsError(400, 'No active logistics partner available for reverse pickup.');
+    }
+    if (!partner) {
+      throw new ReverseLogisticsError(400, 'No active logistics partner available for reverse pickup.');
+    }
   }
 
   return { warehouse, partner };
@@ -198,10 +222,7 @@ export async function createReversePickupForReturn(
     const { shipmentNumber, awbNumber, pickupRequestNumber } = generateReverseIds(partner.partnerCode);
     const pickupOtp = returnRequest.pickupOtp || generate4DigitOtp();
     const customerAddr = parseAddress(returnRequest.order?.shippingAddress);
-
-    // Best-effort barcode generation for reverse package label verification
     const packageBarcode = `${awbNumber}-1`;
-    await generateBarcodeBuffer(awbNumber).catch(() => null);
 
     const pickupRequest = await db.pickupRequest.create({
       data: {
@@ -402,6 +423,21 @@ export async function assignReverseShipmentToRider(
     }
 
     const isSameRunsheet = shipment.runsheetId === runsheet.id;
+    if (!isSameRunsheet && shipment.runsheetId) {
+      const priorRunsheet = await db.deliveryRunsheet.findUnique({
+        where: { id: shipment.runsheetId },
+      });
+      if (priorRunsheet) {
+        await db.deliveryRunsheet.update({
+          where: { id: priorRunsheet.id },
+          data: {
+            totalShipments: Math.max(0, Number(priorRunsheet.totalShipments ?? 1) - 1),
+            pendingCount: Math.max(0, Number(priorRunsheet.pendingCount ?? 1) - 1),
+          },
+        });
+      }
+    }
+
     const updatedRunsheet = isSameRunsheet
       ? runsheet
       : await db.deliveryRunsheet.update({
@@ -544,8 +580,11 @@ export async function submitRiderReversePickupQc(
       throw new ReverseLogisticsError(403, 'Forbidden: This reverse pickup is not assigned to your runsheet.');
     }
 
-    if (['PICKED_UP', 'IN_TRANSIT_RETURN', 'RETURNED_TO_WAREHOUSE'].includes(shipment.status)) {
-      throw new ReverseLogisticsError(400, 'Reverse pickup QC has already been completed.');
+    if (['PICKED_UP', 'IN_TRANSIT_RETURN', 'RETURNED_TO_WAREHOUSE', 'QC_REJECTED', 'CANCELLED'].includes(shipment.status)) {
+      throw new ReverseLogisticsError(
+        400,
+        `Reverse pickup QC cannot be submitted when shipment status is "${shipment.status}".`
+      );
     }
 
     const expectedOtp = shipment.deliveryOtp || shipment.returnRequest?.pickupOtp || '';
@@ -631,7 +670,7 @@ export async function submitRiderReversePickupQc(
       }
 
       if (shipment.runsheetId && shipment.runsheet) {
-        const nextPending = Math.max(0, Number(shipment.runsheet.pendingCount || 1) - 1);
+        const nextPending = Math.max(0, Number(shipment.runsheet.pendingCount ?? 1) - 1);
         await db.deliveryRunsheet.update({
           where: { id: shipment.runsheetId },
           data: {
@@ -738,7 +777,7 @@ export async function submitRiderReversePickupQc(
     }
 
     if (shipment.runsheetId && shipment.runsheet) {
-      const nextPending = Math.max(0, Number(shipment.runsheet.pendingCount || 1) - 1);
+      const nextPending = Math.max(0, Number(shipment.runsheet.pendingCount ?? 1) - 1);
       await db.deliveryRunsheet.update({
         where: { id: shipment.runsheetId },
         data: {
@@ -811,6 +850,9 @@ export async function completeInboundReturnQc(
       throw new ReverseLogisticsError(400, 'Inbound return QC only applies to reverse pickup shipments.');
     }
 
+    if (shipment.status === 'RETURNED_TO_WAREHOUSE') {
+      throw new ReverseLogisticsError(400, 'Inbound return QC has already been completed for this shipment.');
+    }
     const validInboundStatuses = ['IN_TRANSIT_RETURN', 'PICKED_UP', 'IN_TRANSIT'];
     if (!validInboundStatuses.includes(shipment.status)) {
       throw new ReverseLogisticsError(
@@ -825,7 +867,17 @@ export async function completeInboundReturnQc(
       );
     }
 
-    const targetWarehouseId = warehouseId || shipment.warehouseId;
+    let targetWarehouseId = shipment.warehouseId;
+    if (warehouseId) {
+      const explicitWarehouse = await db.logisticsWarehouse.findUnique({ where: { id: warehouseId } });
+      if (!explicitWarehouse) {
+        throw new ReverseLogisticsError(404, `Warehouse "${warehouseId}" not found.`);
+      }
+      if (explicitWarehouse.isDeleted || explicitWarehouse.isActive === false) {
+        throw new ReverseLogisticsError(400, `Warehouse "${warehouseId}" is inactive.`);
+      }
+      targetWarehouseId = explicitWarehouse.id;
+    }
     const now = new Date();
     const isRestockable = normalizedCondition === 'RESTOCKABLE';
 
@@ -910,10 +962,11 @@ export async function completeInboundReturnQc(
 
     let updatedReturn = null;
     if (shipment.returnRequestId) {
+      const isAlreadyRefunded = shipment.returnRequest?.status === 'refunded';
       updatedReturn = await db.returnRequest.update({
         where: { id: shipment.returnRequestId },
         data: {
-          status: 'received_at_hub',
+          ...(isAlreadyRefunded ? {} : { status: 'received_at_hub' }),
           qcStatus: isRestockable ? 'HUB_RESTOCKABLE' : 'HUB_DAMAGED',
           refundEligible: true,
           hubReceivedAt: now,
