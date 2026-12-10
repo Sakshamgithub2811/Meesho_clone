@@ -794,11 +794,6 @@ function AppRoutes() {
         <Route path="/dropshipper-products" element={<SupplierProductAccess onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/supplier-product" element={<SupplierProductAccess onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/share-earn-config" element={<ShareEarnConfig />} />
-        <Route path="/resell-earn" element={<Navigate to="/user-dashboard1?tab=affiliate" replace />} />
-        <Route path="/earnings" element={<EarningsDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/earnings-dashboard" element={<EarningsDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/earnings-dashboard-1" element={<EarningsDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/earnings-dashboard-2" element={<Navigate to="/earnings" replace />} />
         <Route path="/invite-earn" element={<InviteEarn onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/refer-earn" element={<InviteEarn onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/invite/:code" element={<InviteLanding />} />
@@ -812,15 +807,32 @@ function AppRoutes() {
             </ProtectedRoute>
           }
         />
-        <Route path="/affiliate-kyc" element={<AffiliateKYC onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/become-affiliate" element={<AffiliateKYC onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/affiliate-kyc-status" element={<AffiliateKycStatus onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/affiliate-status" element={<AffiliateKycStatus onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/wallet" element={<Navigate to="/user-dashboard1?tab=wallet" replace />} />
-        <Route path="/user-wallet" element={<Navigate to="/user-dashboard1?tab=wallet" replace />} />
-        <Route path="/my-wallet" element={<Navigate to="/reseller-wallet" replace />} />
-        <Route path="/reseller-wallet" element={<ResellerWallet />} />
-        <Route path="/reseller-returns" element={<ResellerReturnsLedger onNavigate={handleNav} onBack={handleBack} />} />
+        <Route
+          element={
+            <ProtectedRoute
+              allowedRoles={['RESELLER', 'AFFILIATE', 'CUSTOMER', 'ADMIN']}
+              redirectTo="/login"
+            />
+          }
+        >
+          <Route path="/resell-earn" element={<Navigate to="/user-dashboard1?tab=affiliate" replace />} />
+          <Route path="/earnings" element={<EarningsDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/earnings-dashboard" element={<EarningsDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/earnings-dashboard-1" element={<EarningsDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/earnings-dashboard-2" element={<Navigate to="/earnings" replace />} />
+          <Route path="/affiliate-kyc" element={<AffiliateKYC onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/become-affiliate" element={<AffiliateKYC onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/affiliate-kyc-status" element={<AffiliateKycStatus onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/affiliate-status" element={<AffiliateKycStatus onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/wallet" element={<Navigate to="/user-dashboard1?tab=wallet" replace />} />
+          <Route path="/user-wallet" element={<Navigate to="/user-dashboard1?tab=wallet" replace />} />
+          <Route path="/my-wallet" element={<Navigate to="/reseller-wallet" replace />} />
+          <Route path="/reseller-wallet" element={<ResellerWallet />} />
+          <Route path="/reseller-returns" element={<ResellerReturnsLedger onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/withdraw-earnings" element={<WithdrawEarnings />} />
+          <Route path="/payout-settings" element={<PayoutSettings />} />
+          <Route path="/payout-confirmation" element={<Navigate to="/reseller-wallet" replace />} />
+        </Route>
         <Route 
           path="/dropshipper-settlements" 
           element={
@@ -869,17 +881,14 @@ function AppRoutes() {
             </ProtectedRoute>
           } 
         />
-        <Route 
-          path="/dropshipper-register" 
+        <Route
+          path="/dropshipper-register"
           element={
             <ProtectedRoute role="dropshipper">
               <DropshipperKYCRegister onNavigate={handleNav} onBack={handleBack} />
             </ProtectedRoute>
-          } 
+          }
         />
-        <Route path="/withdraw-earnings" element={<WithdrawEarnings />} />
-        <Route path="/payout-settings" element={<PayoutSettings />} />
-        <Route path="/payout-confirmation" element={<Navigate to="/reseller-wallet" replace />} />
         <Route path="/community-hub" element={<Navigate to="/affiliate-program" replace />} />
         <Route path="/messenger" element={<Navigate to="/support" replace />} />
         <Route path="/conversation" element={<Navigate to="/support" replace />} />
@@ -891,6 +900,8 @@ function AppRoutes() {
         {/* Supplier Auth Routes (Clean Nested URLs) */}
         <Route path="/supplier/auth/login" element={<SupplierLogin defaultTab="login" onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/supplier/auth/register" element={<SupplierLogin defaultTab="register" onNavigate={handleNav} onBack={handleBack} />} />
+        <Route path="/supplier/login" element={<Navigate to="/supplier/auth/login" replace />} />
+        <Route path="/supplier/register" element={<Navigate to="/supplier/auth/register" replace />} />
         <Route path="/supplier/auth/logout" element={<SupplierLogoutPage />} />
         <Route path="/supplier/logout" element={<Navigate to="/supplier/auth/logout" replace />} />
         <Route path="/supplier-logout" element={<Navigate to="/supplier/auth/logout" replace />} />
@@ -993,6 +1004,14 @@ function AppRoutes() {
             </ProtectedRoute>
           } 
         />
+        <Route
+          path="/dropshipper/*"
+          element={
+            <ProtectedRoute role="dropshipper">
+              <Navigate to="/dropshipper-dashboard" replace />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/forgot-password" element={<ForgotPassword />} />
 
 
@@ -1001,8 +1020,6 @@ function AppRoutes() {
         <Route path="/product" element={<ProductDetail onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/product/:id" element={<ProductDetail onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/cart" element={<ShoppingCart onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/address" element={<CheckoutAddressSelection onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/payment" element={<CheckoutPayment onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/wishlist" element={<UserWishlist onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/explorer" element={<SearchCategoriesExplorer onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/categories" element={<SearchCategoriesExplorer onNavigate={handleNav} onBack={handleBack} />} />
@@ -1015,74 +1032,52 @@ function AppRoutes() {
         <Route path="/flash" element={<Navigate to="/user-home" replace />} />
         <Route path="/luxe" element={<Navigate to="/user-home" replace />} />
         <Route path="/reviews" element={<RatingsReviews onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/write-review" element={<WriteAReview onNavigate={handleNav} onBack={handleBack} />} />
-        {/* Customer Dashboard - redirected to new /user-dashboard1 */}
-        <Route 
-          path="/user-dashboard" 
-          element={<Navigate to="/user-dashboard1" replace />} 
-        />
-        <Route 
-          path="/users" 
-          element={<Navigate to="/user-dashboard1" replace />} 
-        />
-        <Route 
-          path="/dashboard" 
-          element={<Navigate to="/user-dashboard1" replace />} 
-        />
-        <Route 
-          path="/user_dashboard" 
-          element={<Navigate to="/user-dashboard1" replace />} 
-        />
-        <Route 
-          path="/user-profile" 
-          element={<Navigate to="/user-dashboard1?tab=profile" replace />} 
-        />
-        <Route 
-          path="/profile" 
-          element={<Navigate to="/user-dashboard1?tab=profile" replace />} 
-        />
-        <Route 
-          path="/account-profile" 
-          element={<Navigate to="/user-dashboard1?tab=profile" replace />} 
-        />
-        <Route 
-          path="/user-dashboard1" 
-          element={
-            <UserWebDashboard1 onNavigate={handleNav} onBack={handleBack} />
-          } 
-        />
-        <Route 
-          path="/user-web-dashboard1" 
-          element={
-            <UserWebDashboard1 onNavigate={handleNav} onBack={handleBack} />
-          } 
-        />
-        <Route
-          path="/orders"
-          element={
-            <ProtectedRoute role="customer">
-              <CustomerOrders onNavigate={handleNav} onBack={handleBack} />
-            </ProtectedRoute>
-          }
-        />
-        <Route path="/return-request" element={<ReturnRequest onNavigate={handleNav} onBack={handleBack} />} />
+
+        {/* Protected Customer Account, Checkout, Orders, Returns & Reviews */}
+        <Route element={<ProtectedRoute role="customer" />}>
+          <Route path="/address" element={<CheckoutAddressSelection onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/payment" element={<CheckoutPayment onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/checkout" element={<Navigate to="/address" replace />} />
+          <Route path="/write-review" element={<WriteAReview onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/user-dashboard" element={<Navigate to="/user-dashboard1" replace />} />
+          <Route path="/users" element={<Navigate to="/user-dashboard1" replace />} />
+          <Route path="/dashboard" element={<Navigate to="/user-dashboard1" replace />} />
+          <Route path="/user_dashboard" element={<Navigate to="/user-dashboard1" replace />} />
+          <Route path="/user-profile" element={<Navigate to="/user-dashboard1?tab=profile" replace />} />
+          <Route path="/profile" element={<Navigate to="/user-dashboard1?tab=profile" replace />} />
+          <Route path="/account-profile" element={<Navigate to="/user-dashboard1?tab=profile" replace />} />
+          <Route path="/user-dashboard1" element={<UserWebDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/user-web-dashboard1" element={<UserWebDashboard1 onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/orders" element={<CustomerOrders onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/return-request" element={<ReturnRequest onNavigate={handleNav} onBack={handleBack} />} />
+        </Route>
+
         <Route path="/support-center" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/support" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/help" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/raise-a-ticket" element={<RaiseATicket onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/raise-ticket" element={<RaiseATicket onNavigate={handleNav} onBack={handleBack} />} />
 
-        {/* Logistics & Driver Fleet Routes */}
-        <Route path="/driver-dashboard" element={<DriverDashboardMobile onNavigate={handleNav} />} />
-        <Route path="/available-tasks" element={<AvailableTasks onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/order-driver" element={<OrderDetailsDriver onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/active-delivery" element={<ActiveDeliveryMobile onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/delivery-history" element={<DeliveryHistoryMobile onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/driver-earnings" element={<DriverEarningsMobile onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/rider-express" element={<RiderExpressDashboard onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/meesho-velocity" element={<MeeshoVelocity onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/swiftroute" element={<SwiftRoute onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/driver-reverse-pickup" element={<DriverReversePickup onNavigate={handleNav} onBack={handleBack} />} />
+        {/* Logistics & Driver Fleet Routes (Protected) */}
+        <Route
+          element={
+            <ProtectedRoute
+              allowedRoles={['DRIVER', 'RIDER', 'ADMIN', 'SUPER_ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER']}
+              redirectTo="/rider/login"
+            />
+          }
+        >
+          <Route path="/driver-dashboard" element={<DriverDashboardMobile onNavigate={handleNav} />} />
+          <Route path="/available-tasks" element={<AvailableTasks onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/order-driver" element={<OrderDetailsDriver onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/active-delivery" element={<ActiveDeliveryMobile onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/delivery-history" element={<DeliveryHistoryMobile onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/driver-earnings" element={<DriverEarningsMobile onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/rider-express" element={<RiderExpressDashboard onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/meesho-velocity" element={<MeeshoVelocity onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/swiftroute" element={<SwiftRoute onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/driver-reverse-pickup" element={<DriverReversePickup onNavigate={handleNav} onBack={handleBack} />} />
+        </Route>
 
         {/* Supplier Hub Routes */}
         <Route
@@ -1097,79 +1092,109 @@ function AppRoutes() {
           }
         />
         {/* ======================================================== */}
-        {/* ── CLEAN SUPPLIER PORTAL ROUTES (SLASH-BASED) ──────────── */}
+        {/* ── CLEAN SUPPLIER PORTAL ROUTES (PROTECTED) ──────────── */}
         {/* ======================================================== */}
-        <Route path="/supplier/dashboard" element={<SellerWebDashboard1 initialTab="overview" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/inventory" element={<SellerWebDashboard1 initialTab="inventory" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/orders" element={<SellerWebDashboard1 initialTab="orders" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/products/add" element={<SellerWebDashboard1 initialTab="add-product" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/settlements" element={<SellerWebDashboard1 initialTab="finance" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/dropship" element={<SellerWebDashboard1 initialTab="dropship" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/returns" element={<SellerWebDashboard1 initialTab="returns" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/reviews" element={<SellerWebDashboard1 initialTab="reviews" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/kyc" element={<SellerWebDashboard1 initialTab="kyc" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/analytics" element={<SellerWebDashboard1 initialTab="analytics" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/profile" element={<SellerWebDashboard1 initialTab="profile" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/staff" element={<SellerWebDashboard1 initialTab="staff" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/supplier/super-admin" element={<SellerWebDashboard1 initialTab="super-admin" onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/add-category" element={<Navigate to="/supplier/products/add" replace />} />
-
-        {/* ── LEGACY SUPPLIER HYPHENATED ROUTE REDIRECTS (FOR ZERO BROKEN LINKS) ── */}
-        <Route path="/seller-web-dashboard1" element={<Navigate to="/supplier/dashboard" replace />} />
-        <Route path="/seller-dashboard1" element={<Navigate to="/supplier/dashboard" replace />} />
-        <Route path="/seller-dashboard" element={<Navigate to="/supplier/dashboard" replace />} />
-        <Route path="/supplier-dashboard-1" element={<Navigate to="/supplier/dashboard" replace />} />
-        <Route path="/supplier-dashboard-2" element={<Navigate to="/supplier/dashboard" replace />} />
-        <Route path="/sellers" element={<Navigate to="/supplier/dashboard" replace />} />
-        <Route path="/seller" element={<Navigate to="/supplier/dashboard" replace />} />
-
-        <Route path="/supplier-inventory" element={<Navigate to="/supplier/inventory" replace />} />
-        <Route path="/supplier-inventory1" element={<Navigate to="/supplier/inventory" replace />} />
-        <Route path="/seller-inventory1" element={<Navigate to="/supplier/inventory" replace />} />
-
-        <Route path="/supplier-orders" element={<Navigate to="/supplier/orders" replace />} />
-        <Route path="/supplier-orders1" element={<Navigate to="/supplier/orders" replace />} />
-        <Route path="/seller-orders1" element={<Navigate to="/supplier/orders" replace />} />
-
-        <Route path="/add-product" element={<Navigate to="/supplier/products/add" replace />} />
-        <Route path="/supplier-add-product1" element={<Navigate to="/supplier/products/add" replace />} />
-        <Route path="/seller-add-product1" element={<Navigate to="/supplier/products/add" replace />} />
-        <Route path="/seller/add-product" element={<Navigate to="/supplier/products/add" replace />} />
-        <Route path="/supplier/add-product" element={<Navigate to="/supplier/products/add" replace />} />
-        <Route path="/seller/products/add" element={<Navigate to="/supplier/products/add" replace />} />
-
-        <Route path="/supplier-kyc1" element={<Navigate to="/supplier/kyc" replace />} />
-        <Route path="/seller-kyc1" element={<Navigate to="/supplier/kyc" replace />} />
-
-        <Route path="/supplier-settlements1" element={<Navigate to="/supplier/settlements" replace />} />
-        <Route path="/seller-settlements1" element={<Navigate to="/supplier/settlements" replace />} />
-
-        <Route path="/supplier-dropship1" element={<Navigate to="/supplier/dropship" replace />} />
-        <Route path="/seller-dropship1" element={<Navigate to="/supplier/dropship" replace />} />
-
-        <Route path="/supplier-returns1" element={<Navigate to="/supplier/returns" replace />} />
-        <Route path="/seller-returns1" element={<Navigate to="/supplier/returns" replace />} />
-        <Route path="/supplier-returns" element={<Navigate to="/supplier/returns" replace />} />
-
-        <Route path="/supplier-reviews1" element={<Navigate to="/supplier/reviews" replace />} />
-        <Route path="/supplier-reviews" element={<Navigate to="/supplier/reviews" replace />} />
-        <Route path="/seller-reviews1" element={<Navigate to="/supplier/reviews" replace />} />
-
-        <Route path="/supplier-analytics1" element={<Navigate to="/supplier/analytics" replace />} />
-        <Route path="/seller-analytics1" element={<Navigate to="/supplier/analytics" replace />} />
-
-        <Route path="/supplier-profile" element={<Navigate to="/supplier/profile" replace />} />
-        <Route path="/supplier-profile1" element={<Navigate to="/supplier/profile" replace />} />
-        <Route path="/seller-profile1" element={<Navigate to="/supplier/profile" replace />} />
-        <Route path="/supplier-rot-ledger" element={<Navigate to="/supplier/returns" replace />} />
         <Route
-          path="/dropship-fulfilment"
-          element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}
-        />
+          element={
+            <ProtectedRoute
+              allowedRoles={['SUPPLIER_SUPER_ADMIN']}
+              redirectTo="/supplier/auth/login"
+            />
+          }
+        >
+          <Route path="/supplier/super-admin" element={<SellerWebDashboard1 initialTab="super-admin" onNavigate={handleNav} onBack={handleBack} />} />
+        </Route>
+
         <Route
-          path="/customer-order-supplier-fulfilment"
-          element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}
-        />
+          element={
+            <ProtectedRoute
+              allowedRoles={[
+                'SUPPLIER',
+                'SUPPLIER_SUPER_ADMIN',
+                'OWNER',
+                'CATALOG_STAFF',
+                'ORDER_STAFF',
+                'FINANCE_STAFF',
+                'DISPATCH_STAFF',
+                'CATALOG_EXECUTIVE',
+                'FINANCE_ACCOUNTS',
+              ]}
+              redirectTo="/supplier/auth/login"
+            />
+          }
+        >
+          <Route path="/supplier/dashboard" element={<SellerWebDashboard1 initialTab="overview" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/inventory" element={<SellerWebDashboard1 initialTab="inventory" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/orders" element={<SellerWebDashboard1 initialTab="orders" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/products/add" element={<SellerWebDashboard1 initialTab="add-product" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/settlements" element={<SellerWebDashboard1 initialTab="finance" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/dropship" element={<SellerWebDashboard1 initialTab="dropship" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/returns" element={<SellerWebDashboard1 initialTab="returns" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/reviews" element={<SellerWebDashboard1 initialTab="reviews" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/kyc" element={<SellerWebDashboard1 initialTab="kyc" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/analytics" element={<SellerWebDashboard1 initialTab="analytics" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/profile" element={<SellerWebDashboard1 initialTab="profile" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/staff" element={<SellerWebDashboard1 initialTab="staff" onNavigate={handleNav} onBack={handleBack} />} />
+          <Route path="/supplier/*" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/add-category" element={<Navigate to="/supplier/products/add" replace />} />
+
+          {/* ── LEGACY SUPPLIER HYPHENATED ROUTE REDIRECTS (PROTECTED) ── */}
+          <Route path="/seller-web-dashboard1" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/seller-dashboard1" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/seller-dashboard" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/supplier-dashboard-1" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/supplier-dashboard-2" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/sellers" element={<Navigate to="/supplier/dashboard" replace />} />
+          <Route path="/seller" element={<Navigate to="/supplier/dashboard" replace />} />
+
+          <Route path="/supplier-inventory" element={<Navigate to="/supplier/inventory" replace />} />
+          <Route path="/supplier-inventory1" element={<Navigate to="/supplier/inventory" replace />} />
+          <Route path="/seller-inventory1" element={<Navigate to="/supplier/inventory" replace />} />
+
+          <Route path="/supplier-orders" element={<Navigate to="/supplier/orders" replace />} />
+          <Route path="/supplier-orders1" element={<Navigate to="/supplier/orders" replace />} />
+          <Route path="/seller-orders1" element={<Navigate to="/supplier/orders" replace />} />
+
+          <Route path="/add-product" element={<Navigate to="/supplier/products/add" replace />} />
+          <Route path="/supplier-add-product1" element={<Navigate to="/supplier/products/add" replace />} />
+          <Route path="/seller-add-product1" element={<Navigate to="/supplier/products/add" replace />} />
+          <Route path="/seller/add-product" element={<Navigate to="/supplier/products/add" replace />} />
+          <Route path="/supplier/add-product" element={<Navigate to="/supplier/products/add" replace />} />
+          <Route path="/seller/products/add" element={<Navigate to="/supplier/products/add" replace />} />
+
+          <Route path="/supplier-kyc1" element={<Navigate to="/supplier/kyc" replace />} />
+          <Route path="/seller-kyc1" element={<Navigate to="/supplier/kyc" replace />} />
+
+          <Route path="/supplier-settlements1" element={<Navigate to="/supplier/settlements" replace />} />
+          <Route path="/seller-settlements1" element={<Navigate to="/supplier/settlements" replace />} />
+
+          <Route path="/supplier-dropship1" element={<Navigate to="/supplier/dropship" replace />} />
+          <Route path="/seller-dropship1" element={<Navigate to="/supplier/dropship" replace />} />
+
+          <Route path="/supplier-returns1" element={<Navigate to="/supplier/returns" replace />} />
+          <Route path="/seller-returns1" element={<Navigate to="/supplier/returns" replace />} />
+          <Route path="/supplier-returns" element={<Navigate to="/supplier/returns" replace />} />
+
+          <Route path="/supplier-reviews1" element={<Navigate to="/supplier/reviews" replace />} />
+          <Route path="/supplier-reviews" element={<Navigate to="/supplier/reviews" replace />} />
+          <Route path="/seller-reviews1" element={<Navigate to="/supplier/reviews" replace />} />
+
+          <Route path="/supplier-analytics1" element={<Navigate to="/supplier/analytics" replace />} />
+          <Route path="/seller-analytics1" element={<Navigate to="/supplier/analytics" replace />} />
+
+          <Route path="/supplier-profile" element={<Navigate to="/supplier/profile" replace />} />
+          <Route path="/supplier-profile1" element={<Navigate to="/supplier/profile" replace />} />
+          <Route path="/seller-profile1" element={<Navigate to="/supplier/profile" replace />} />
+          <Route path="/supplier-rot-ledger" element={<Navigate to="/supplier/returns" replace />} />
+          <Route
+            path="/dropship-fulfilment"
+            element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}
+          />
+          <Route
+            path="/customer-order-supplier-fulfilment"
+            element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}
+          />
+        </Route>
         <Route
           path="/dropshipper"
           element={<DropshipperLandingPage onNavigate={handleNav} onBack={handleBack} />}
@@ -1208,19 +1233,34 @@ function AppRoutes() {
         />
 
         {/* Standalone Logistics Control Tower & Rider Mobile Portal (Protected) */}
-        <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'LOGISTICS_MANAGER']} redirectTo="/logistics/login" />}>
+        <Route
+          element={
+            <ProtectedRoute
+              allowedRoles={['ADMIN', 'SUPER_ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER']}
+              redirectTo="/logistics/login"
+            />
+          }
+        >
           <Route path="/logistics" element={<StandaloneLogisticsPanel />} />
         </Route>
 
-        <Route element={<ProtectedRoute allowedRoles={['DRIVER', 'ADMIN', 'LOGISTICS_MANAGER']} redirectTo="/rider/login" />}>
+        <Route
+          element={
+            <ProtectedRoute
+              allowedRoles={['DRIVER', 'RIDER', 'ADMIN', 'SUPER_ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER']}
+              redirectTo="/rider/login"
+            />
+          }
+        >
           <Route path="/rider" element={<RiderAppDashboard />} />
         </Route>
 
         {/* Admin Panel Routes (Protected) */}
 
-        <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+        <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'SUPER_ADMIN']} redirectTo="/admin/auth/login" />}>
           <Route path="/admin" element={<AdminWebPanel />} />
           <Route path="/admin/dashboard" element={<Navigate to="/admin" replace />} />
+          <Route path="/admin/*" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-panel" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-panel1" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-support" element={<Navigate to="/admin" replace />} />

@@ -1,66 +1,120 @@
-import React from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useSelector } from 'react-redux';
-import { isCustomerAuthenticated } from '../services/customerAuthService';
-import { isAffiliateAuthenticated } from '../services/affiliateAuthService';
-import { isResellerAuthenticated } from '../services/resellerAuthService';
-import { isDropshipperAuthenticated, getDropshipperKycState } from '../services/dropshipperService';
+import { auth } from '../utils/firebase';
+import { evaluateProtectedRouteAccess, hasAnyPortalUserHint } from '../utils/routeAccess';
 import KycGateLockScreen from './common/KycGateLockScreen';
 
-const ProtectedRoute = ({ children, role = 'customer', allowedRoles, requiresKyc = false, featureName, redirectTo }) => {
+const ProtectedRoute = ({
+  children,
+  role,
+  allowedRoles,
+  requiresKyc = false,
+  featureName,
+  redirectTo,
+}) => {
   const location = useLocation();
-  const { currentUser, isAuthenticated: isReduxAuth } = useSelector((state) => state.user || {});
+  const { currentUser, isAuthenticated: isReduxAuth } = useSelector((state) => state?.user || {});
+  const isReduxHydrating = useSelector((state) => state?._persist?.rehydrated === false);
 
-  // 1. STRICT DROPSHIPPER GUARD (Prevents normal customers or expired sessions from entering)
-  if (role === 'dropshipper') {
-    const isLocalAuth = isDropshipperAuthenticated();
-    const isReduxDropship = isReduxAuth && currentUser && (currentUser.role?.toUpperCase() === 'DROPSHIPPER');
-    const isAuthorizedDropshipper = isLocalAuth || isReduxDropship;
+  const [asyncAuth, setAsyncAuth] = useState({
+    settled: typeof auth?.authStateReady !== 'function',
+    token: '',
+    firebaseUser: null,
+  });
 
-    if (!isAuthorizedDropshipper) {
-      return <Navigate to={`/dropshipper-login?redirect=${encodeURIComponent(location.pathname)}`} replace />;
-    }
+  // First evaluate synchronously with whatever Redux / localStorage / settled Firebase token is available
+  const syncDecision = evaluateProtectedRouteAccess({
+    role,
+    allowedRoles,
+    requiresKyc,
+    redirectTo,
+    pathname: location.pathname,
+    search: location.search,
+    reduxUser: currentUser,
+    isReduxAuth,
+    isHydrating: isReduxHydrating,
+    asyncToken: asyncAuth.token,
+    firebaseUser: asyncAuth.firebaseUser,
+  });
 
-    // 1.1 KYC Verification Gate (Blocks unverified dropshippers from sensitive trade operations)
-    if (requiresKyc) {
-      const { isKycApproved } = getDropshipperKycState();
-      if (!isKycApproved) {
-        return <KycGateLockScreen featureName={featureName} />;
-      }
-    }
+  const shouldWaitForFirebase =
+    !asyncAuth.settled &&
+    !syncDecision.allowed &&
+    !syncDecision.requiresKycBlock &&
+    typeof auth?.authStateReady === 'function' &&
+    hasAnyPortalUserHint({ reduxUser: currentUser, isReduxAuth });
 
-    return children ? children : <Outlet />;
+  useEffect(() => {
+    if (!shouldWaitForFirebase) return undefined;
+
+    let cancelled = false;
+    const waitFirebaseReady = Promise.race([
+      auth.authStateReady().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+
+    waitFirebaseReady
+      .then(async () => {
+        const fbUser = auth?.currentUser || null;
+        const fbToken = fbUser ? await fbUser.getIdToken().catch(() => '') : '';
+        return {
+          token: fbToken || '',
+          firebaseUser: fbUser ? { uid: fbUser.uid, email: fbUser.email || '' } : null,
+        };
+      })
+      .then((resolved) => {
+        if (!cancelled) {
+          setAsyncAuth({
+            settled: true,
+            token: resolved.token,
+            firebaseUser: resolved.firebaseUser,
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldWaitForFirebase]);
+
+  const decision = shouldWaitForFirebase
+    ? evaluateProtectedRouteAccess({
+        role,
+        allowedRoles,
+        requiresKyc,
+        redirectTo,
+        pathname: location.pathname,
+        search: location.search,
+        reduxUser: currentUser,
+        isReduxAuth,
+        isHydrating: true,
+        asyncToken: asyncAuth.token,
+        firebaseUser: asyncAuth.firebaseUser,
+      })
+    : syncDecision;
+
+  if (decision.isLoading) {
+    return (
+      <div
+        className="min-h-[60vh] flex items-center justify-center p-6"
+        role="status"
+        aria-label="Verifying authentication"
+      >
+        <div className="flex flex-col items-center gap-3 text-slate-500">
+          <div className="w-8 h-8 border-3 border-[#b7004d] border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-semibold tracking-wide">Verifying secure access...</span>
+        </div>
+      </div>
+    );
   }
 
-  // 2. OTHER ROLES (Customer, Affiliate, Reseller)
-  let isAuth = isReduxAuth && !!currentUser;
-
-  // If not authenticated via Redux, fallback to role-based local storage check
-  if (!isAuth) {
-    if (role === 'customer') {
-      isAuth = isCustomerAuthenticated();
-    } else if (role === 'affiliate') {
-      isAuth = isAffiliateAuthenticated() || isCustomerAuthenticated();
-    } else if (role === 'reseller') {
-      isAuth = isResellerAuthenticated();
-    } else if (role === 'any') {
-      isAuth = isCustomerAuthenticated() || isAffiliateAuthenticated() || isResellerAuthenticated() || isDropshipperAuthenticated();
-    }
+  if (decision.requiresKycBlock) {
+    return <KycGateLockScreen featureName={featureName} />;
   }
 
-  // Check allowedRoles if provided (e.g. ['ADMIN', 'SUPER_ADMIN'])
-  if (allowedRoles && currentUser) {
-    if (!allowedRoles.includes(currentUser.role)) {
-      return <Navigate to="/" replace />;
-    }
-  }
-
-  if (!isAuth) {
-    if (redirectTo) {
-      return <Navigate to={`${redirectTo}?redirect=${encodeURIComponent(location.pathname)}`} replace />;
-    }
-    const targetRole = role === 'any' ? 'customer' : role;
-    return <Navigate to={`/login?role=${targetRole}&redirect=${encodeURIComponent(location.pathname)}`} replace />;
+  if (!decision.allowed) {
+    return <Navigate to={decision.redirectTo || '/login'} replace />;
   }
 
   return children ? children : <Outlet />;
