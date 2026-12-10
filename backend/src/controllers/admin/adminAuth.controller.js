@@ -48,7 +48,7 @@ export const registerAdmin = async (req, res) => {
     // Auto-register in Staff Roster with verification status
     const staffList = getDirectStaff();
     const existingIndex = staffList.findIndex((s) => s.email?.toLowerCase() === cleanEmail);
-    const isMaster = cleanEmail === ROOT_MASTER_EMAIL;
+    const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
 
     if (existingIndex === -1) {
       const newStaff = {
@@ -116,8 +116,8 @@ export const loginAdmin = async (req, res) => {
 
     const cleanEmail = (profile.email || authCtx.verifiedEmail || '').trim().toLowerCase();
 
-    // Exclusive Root Master Admin is permanently verified
-    const isMaster = cleanEmail === ROOT_MASTER_EMAIL;
+    // Exclusive Root Master Admin is permanently verified only with trusted email claim
+    const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
 
     if (!isMaster) {
       const staffList = getDirectStaff();

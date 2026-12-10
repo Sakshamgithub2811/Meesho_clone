@@ -83,7 +83,7 @@ export function getAuthToken() {
 
     if (rawUser) {
       const parsed = JSON.parse(rawUser);
-      const possibleToken = parsed?.token || parsed?.id || parsed?.uid;
+      const possibleToken = parsed?.token;
       if (possibleToken) return possibleToken;
     }
 
@@ -170,19 +170,22 @@ export function clearAuthSession() {
  * Helper to make API requests with Authorization header
  */
 async function request(endpoint, options = {}) {
-  const token = getAuthToken();
+  const { skipAuth = false, ...fetchOptions } = options;
   const headers = {
-    ...options.headers,
+    ...fetchOptions.headers,
   };
 
   // If not FormData, attach Content-Type: application/json
-  if (!(options.body instanceof FormData) && !headers['Content-Type']) {
+  if (!(fetchOptions.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
 
-  // Attach Bearer token if available
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+  // Attach stored Bearer token ONLY when not skipped and no explicit Authorization header was supplied
+  if (!skipAuth && !headers['Authorization'] && !headers['authorization']) {
+    const token = getAuthToken();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
   }
 
   // Attach Super Admin store impersonation header when operating inside a specific Store Owner's context
@@ -199,7 +202,7 @@ async function request(endpoint, options = {}) {
 
   try {
     const response = await fetch(url, {
-      ...options,
+      ...fetchOptions,
       headers,
     });
 
@@ -234,6 +237,7 @@ async function request(endpoint, options = {}) {
 export async function loginSupplier({ firebaseUid, email, phone, password, idToken }) {
   const data = await request('/supplier/auth/login', {
     method: 'POST',
+    skipAuth: !idToken,
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
     body: JSON.stringify({ firebaseUid, email, phone, password }),
   });
@@ -250,6 +254,7 @@ export async function registerSupplier(supplierData) {
   const { firebaseUid, email, fullName, storeName, phone, name, password, idToken } = supplierData;
   const data = await request('/supplier/auth/register', {
     method: 'POST',
+    skipAuth: !idToken,
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
     body: JSON.stringify({
       firebaseUid,

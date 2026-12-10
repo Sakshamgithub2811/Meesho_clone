@@ -187,6 +187,19 @@ function createInitialDbState() {
       },
     ],
     [
+      'pending_admin_1',
+      {
+        id: 'pending_admin_1',
+        email: 'pending_admin@example.com',
+        phone: '9999999997',
+        fullName: 'Pending Admin',
+        role: 'ADMIN',
+        isActive: true,
+        isDeleted: false,
+        createdAt: new Date('2026-01-09T01:30:00Z'),
+      },
+    ],
+    [
       'staff_sup_a',
       {
         id: 'staff_sup_a',
@@ -1656,11 +1669,95 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
     assert.equal(userLogin.status, 200);
     assert.ok(userLogin.body.token);
 
+    // 4b. loginUser & verifyLoginOtp MUST block ADMIN, PENDING ADMIN, SUPER_ADMIN, SUPPLIER, DROPSHIPPER, DRIVER with 403
+    const pendingAdminFb = firebaseTokenFor({
+      uid: 'pending_admin_1',
+      email: 'pending_admin@example.com',
+      email_verified: true,
+    });
+    const superAdminFb = firebaseTokenFor({
+      uid: 'super_admin_1',
+      email: 'superadmin@example.com',
+      email_verified: true,
+    });
+    const driverFb = firebaseTokenFor({
+      uid: 'driver_a',
+      email: 'driver_a@logistics.com',
+      email_verified: true,
+    });
+    const supAFb = firebaseTokenFor({ uid: 'sup_a', email: 'sup_a@factory.com', email_verified: true });
+    for (const [label, tok] of [
+      ['ADMIN', adminFb],
+      ['PENDING_ADMIN', pendingAdminFb],
+      ['SUPER_ADMIN', superAdminFb],
+      ['SUPPLIER', supAFb],
+      ['DROPSHIPPER', dropAFb],
+      ['DRIVER', driverFb],
+    ]) {
+      const blockedUserLogin = await request('POST', '/user/auth/login', {
+        token: tok,
+        body: {},
+      });
+      assert.equal(blockedUserLogin.status, 403, `loginUser must reject ${label} with 403`);
+      assert.equal(blockedUserLogin.body?.token, undefined, `loginUser must not mint token for ${label}`);
+    }
+
+    // verifyLoginOtp must reject SUPPLIER, DROPSHIPPER, DRIVER, SUPER_ADMIN as well as ADMIN
+    for (const [label, targetEmail] of [
+      ['PENDING_ADMIN', 'pending_admin@example.com'],
+      ['SUPER_ADMIN', 'superadmin@example.com'],
+      ['SUPPLIER', 'sup_a@factory.com'],
+      ['DROPSHIPPER', 'drop_a@store.com'],
+      ['DRIVER', 'driver_a@logistics.com'],
+    ]) {
+      const oReq = await request('POST', '/user/auth/send-login-otp', { body: { email: targetEmail } });
+      assert.equal(oReq.status, 200);
+      const oVerify = await request('POST', '/user/auth/verify-login-otp', {
+        body: { email: targetEmail, otp: oReq.body.devOtp },
+      });
+      assert.equal(oVerify.status, 403, `verifyLoginOtp must reject ${label} with 403`);
+      assert.equal(oVerify.body?.token, undefined, `verifyLoginOtp must not mint token for ${label}`);
+    }
+
+    // verifyLoginOtp brute-force protection: 5 wrong attempts lock out with 429 and invalidate OTP
+    const bfReq = await request('POST', '/user/auth/send-login-otp', { body: { email: 'cust_b@example.com' } });
+    assert.equal(bfReq.status, 200);
+    for (let i = 0; i < 4; i++) {
+      const badTry = await request('POST', '/user/auth/verify-login-otp', {
+        body: { email: 'cust_b@example.com', otp: '000000' },
+      });
+      assert.equal(badTry.status, 400);
+    }
+    const fifthTry = await request('POST', '/user/auth/verify-login-otp', {
+      body: { email: 'cust_b@example.com', otp: '000000' },
+    });
+    assert.equal(fifthTry.status, 429, '5th failed OTP attempt must return 429 and invalidate OTP');
+    const replayAfterLock = await request('POST', '/user/auth/verify-login-otp', {
+      body: { email: 'cust_b@example.com', otp: bfReq.body.devOtp },
+    });
+    assert.equal(replayAfterLock.status, 400, 'OTP must be invalidated after max attempts');
+
+    // registerAdmin with unverified email claiming ROOT_MASTER_EMAIL must NOT auto-verify as SUPER_ADMIN
+    const savedAdmin1 = state.profiles.get('admin_1');
+    state.profiles.delete('admin_1');
+    const unverifiedMasterRegFb = firebaseTokenFor({
+      uid: 'unverified_master_1',
+      email: 'sakshamshrivastava2811@gmail.com',
+      email_verified: false,
+    });
+    const unverifiedMasterReg = await request('POST', '/admin-auth/register', {
+      token: unverifiedMasterRegFb,
+      body: { fullName: 'Fake Master' },
+    });
+    assert.equal(unverifiedMasterReg.status, 201);
+    assert.equal(unverifiedMasterReg.body.isPendingVerification, true, 'Unverified ROOT_MASTER_EMAIL must stay pending verification');
+    state.profiles.delete('unverified_master_1');
+    state.profiles.set('admin_1', savedAdmin1);
+
     // 5. Role-escalation guards on /affiliate/auth/login, /auth/google, /auth/customer-login, /auth/reseller-login, /auth/affiliate-login
     assert.equal((await request('POST', '/affiliate/auth/login', { token: adminFb, body: {} })).status, 403);
     assert.equal((await request('POST', '/auth/google', { token: adminFb, body: { role: 'ADMIN' } })).status, 403);
     assert.equal((await request('POST', '/auth/google', { token: dropAFb, body: {} })).status, 403);
-    const supAFb = firebaseTokenFor({ uid: 'sup_a', email: 'sup_a@factory.com', email_verified: true });
     assert.equal((await request('POST', '/auth/google', { token: supAFb, body: {} })).status, 403);
     assert.equal((await request('POST', '/auth/customer-login', { token: adminFb, body: {} })).status, 403);
     assert.equal((await request('POST', '/auth/customer-login', { token: supAFb, body: {} })).status, 403);

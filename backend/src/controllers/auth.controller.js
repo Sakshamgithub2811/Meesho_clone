@@ -7,7 +7,7 @@ import {
 } from '../utils/tokenVerifier.util.js';
 import { issueStoredAuthOtp, verifyStoredAuthOtp } from '../utils/authOtp.util.js';
 import { sendLoginOtpEmail } from '../utils/emailTemplates.js';
-import { resolveTargetUserId } from '../middlewares/ownership.middleware.js';
+import { resolveTargetUserId, assertConsumerPortalRole } from '../middlewares/ownership.middleware.js';
 
 /**
  * Issue a cryptographically signed HS256 server session JWT for authenticated logins.
@@ -21,17 +21,6 @@ const generateFirebaseToken = async (userId, claims = {}) => {
   });
 };
 
-const BLOCKED_CONSUMER_ROLES = new Set([
-  'ADMIN',
-  'SUPER_ADMIN',
-  'SUPPLIER',
-  'DROPSHIPPER',
-  'DRIVER',
-  'LOGISTICS_MANAGER',
-  'LOGISTICS_ADMIN',
-  'WAREHOUSE_MANAGER',
-]);
-
 function ensureJwtSecretConfigured(res) {
   if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
     res.status(500).json({
@@ -43,25 +32,7 @@ function ensureJwtSecretConfigured(res) {
   return true;
 }
 
-function assertConsumerPortalEligible(res, profile, portalName = 'this portal') {
-  if (!profile) return true;
-  if (profile.isDeleted === true || profile.isActive === false) {
-    res.status(403).json({
-      success: false,
-      message: 'Your account has been deactivated. Please contact customer support.',
-    });
-    return false;
-  }
-  const roleUpper = String(profile.role || '').toUpperCase();
-  if (BLOCKED_CONSUMER_ROLES.has(roleUpper)) {
-    res.status(403).json({
-      success: false,
-      message: `Access Denied: ${roleUpper} accounts cannot sign in via ${portalName}. Please use your dedicated portal.`,
-    });
-    return false;
-  }
-  return true;
-}
+const assertConsumerPortalEligible = assertConsumerPortalRole;
 
 async function resolveVerifiedPortalAuth(req, res, { include } = {}) {
   const authCtx = await authenticateLoginToken(req, res, { allowMissing: true });

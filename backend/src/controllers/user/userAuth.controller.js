@@ -8,6 +8,10 @@ import {
   authenticateLoginToken,
   resolveLoginProfileByVerifiedToken,
 } from '../../utils/tokenVerifier.util.js';
+import { assertConsumerPortalRole } from '../../middlewares/ownership.middleware.js';
+
+const MAX_LOGIN_OTP_ATTEMPTS = 5;
+const loginOtpAttemptKey = (email) => `login_otp:${email}`;
 
 // Ensure PostgreSQL login_otps table exists for durable multi-instance Serverless OTP storage
 let isOtpTableReady = false;
@@ -205,12 +209,7 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    if (profile.isDeleted === true || profile.isActive === false) {
-      return res.status(403).json({
-        success: false,
-        error: "Your account has been deactivated by administrator. Please contact customer support."
-      });
-    }
+    if (!assertConsumerPortalRole(res, profile, 'User Login')) return;
 
     const token = signOptionalServerToken({
       uid: profile.id,
@@ -242,7 +241,7 @@ export const sendLoginOtp = async (req, res) => {
 
     const cleanEmail = email.toLowerCase().trim();
     // 6-digit numeric OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
 
     let fullName = "MShoppy Customer";
@@ -266,6 +265,33 @@ export const sendLoginOtp = async (req, res) => {
       console.error("DB login_otps save failed:", dbErr.message);
       return res.status(500).json({ error: "Failed to store login OTP. Database is unavailable." });
     }
+
+    // Track OTP attempts cleanly in cod_otp_verifications without altering login_otps schema
+    try {
+      if (prisma.codOtpVerification?.upsert) {
+        const key = loginOtpAttemptKey(cleanEmail);
+        await prisma.codOtpVerification.upsert({
+          where: { lookupKey: key },
+          update: {
+            email: cleanEmail,
+            otp,
+            expiresAt: new Date(expiresAt),
+            lastSentAt: new Date(),
+            attempts: 0,
+            verified: false,
+          },
+          create: {
+            lookupKey: key,
+            email: cleanEmail,
+            otp,
+            expiresAt: new Date(expiresAt),
+            lastSentAt: new Date(),
+            attempts: 0,
+            verified: false,
+          },
+        });
+      }
+    } catch (_) {}
 
     const emailRes = await sendLoginOtpEmail({
       email: cleanEmail,
@@ -333,13 +359,42 @@ export const verifyLoginOtp = async (req, res) => {
     if (Date.now() > record.expiresAt) {
       try {
         await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail);
+        await prisma.codOtpVerification?.delete?.({ where: { lookupKey: loginOtpAttemptKey(cleanEmail) } }).catch(() => {});
       } catch (_) {}
       return res.status(400).json({ 
         error: "This OTP has expired. Please request a fresh OTP code." 
       });
     }
 
+    const attemptKey = loginOtpAttemptKey(cleanEmail);
+    let currentAttempts = 0;
+    try {
+      const attemptRecord = await prisma.codOtpVerification?.findUnique?.({ where: { lookupKey: attemptKey } });
+      currentAttempts = Number(attemptRecord?.attempts || 0);
+      if (currentAttempts >= MAX_LOGIN_OTP_ATTEMPTS) {
+        await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail).catch(() => {});
+        await prisma.codOtpVerification?.delete?.({ where: { lookupKey: attemptKey } }).catch(() => {});
+        return res.status(429).json({
+          error: "Too many invalid OTP attempts. Please request a fresh OTP code."
+        });
+      }
+    } catch (_) {}
+
     if (record.otp !== otp.toString().trim()) {
+      const nextAttempts = currentAttempts + 1;
+      try {
+        if (nextAttempts >= MAX_LOGIN_OTP_ATTEMPTS) {
+          await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail).catch(() => {});
+          await prisma.codOtpVerification?.delete?.({ where: { lookupKey: attemptKey } }).catch(() => {});
+          return res.status(429).json({
+            error: "Too many invalid OTP attempts. Please request a fresh OTP code."
+          });
+        }
+        await prisma.codOtpVerification?.update?.({
+          where: { lookupKey: attemptKey },
+          data: { attempts: { increment: 1 } },
+        }).catch(() => {});
+      } catch (_) {}
       return res.status(400).json({ 
         error: "Invalid OTP code. Please enter the correct 6-digit code sent to your email." 
       });
@@ -348,6 +403,7 @@ export const verifyLoginOtp = async (req, res) => {
     // OTP Verified! Clear it from DB
     try {
       await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail);
+      await prisma.codOtpVerification?.delete?.({ where: { lookupKey: attemptKey } }).catch(() => {});
     } catch (_) {}
 
     let profile;
@@ -366,20 +422,8 @@ export const verifyLoginOtp = async (req, res) => {
         profile = candidates[0];
       }
 
-      if (profile) {
-        const roleUpper = String(profile.role || '').toUpperCase();
-        if (roleUpper === 'ADMIN' || roleUpper === 'SUPER_ADMIN') {
-          return res.status(403).json({
-            success: false,
-            error: "Forbidden: Admin accounts cannot sign in via passwordless email OTP."
-          });
-        }
-        if (profile.isDeleted === true || profile.isActive === false) {
-          return res.status(403).json({
-            success: false,
-            error: "Your account has been deactivated. Please contact customer support."
-          });
-        }
+      if (profile && !assertConsumerPortalRole(res, profile, 'Email OTP Login')) {
+        return;
       }
 
       if (!profile) {

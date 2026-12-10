@@ -31,7 +31,8 @@ import {
   getStoredCustomer,
   updateCustomerProfile,
   logoutCustomer,
-  subscribeCustomerAuth
+  subscribeCustomerAuth,
+  resolveClientAuthToken
 } from '../../services/customerAuthService';
 import { auth } from '../../utils/firebase';
 import { addNotification } from '../../services/notificationService';
@@ -520,16 +521,14 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       saveAffiliateApp(updatedApp);
       setAffiliateApp(updatedApp);
 
-      const token = localStorage.getItem('firebase_token') || localStorage.getItem('mshoppy_auth_token');
-      await fetch(`${API_V1_BASE}/auth/payout-settings`, {
+      const token = await resolveClientAuthToken();
+      const payoutRes = await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-          'x-user-id': customerUser?.id || affiliateApp?.userId || ''
         },
         body: JSON.stringify({
-          userId: customerUser?.id || affiliateApp?.userId || '',
           bankDetails: {
             bankName: finalBankName,
             holderName: bankFormData.holderName.trim(),
@@ -539,6 +538,10 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
           upiId: bankFormData.upiId.trim()
         })
       });
+      if (!payoutRes.ok) {
+        const errData = await payoutRes.json().catch(() => ({}));
+        throw new Error(errData.message || errData.error || 'Failed to update bank details');
+      }
 
       setBankSuccessMsg('Bank account updated successfully! ✨');
       setTimeout(() => {

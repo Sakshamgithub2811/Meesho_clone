@@ -464,11 +464,46 @@ export async function ensureAuthenticatedProfile(prismaClient, userId, details =
   }
 }
 
+const ALLOWED_CONSUMER_PORTAL_ROLES = new Set(['CUSTOMER', 'RESELLER', 'AFFILIATE']);
+
+/**
+ * Restrict consumer/partner login portals to CUSTOMER, RESELLER, or AFFILIATE profiles.
+ * Rejects deactivated accounts and privileged/operational roles (ADMIN, SUPPLIER, DROPSHIPPER, DRIVER, logistics) with 403.
+ * @param {object} res
+ * @param {object|null} profile
+ * @param {string} [portalName]
+ * @returns {boolean}
+ */
+export function assertConsumerPortalRole(res, profile, portalName = 'this portal') {
+  if (!profile) return true;
+  if (profile.isDeleted === true || profile.isActive === false) {
+    res.status(403).json({
+      success: false,
+      error: 'Your account has been deactivated. Please contact customer support.',
+      message: 'Your account has been deactivated. Please contact customer support.',
+      code: 'ACCOUNT_DEACTIVATED',
+    });
+    return false;
+  }
+  const roleUpper = String(profile.role || '').trim().toUpperCase();
+  if (!ALLOWED_CONSUMER_PORTAL_ROLES.has(roleUpper)) {
+    const msg = `Access Denied: ${roleUpper || 'UNKNOWN'} accounts cannot sign in via ${portalName}. Please use your dedicated portal.`;
+    res.status(403).json({
+      success: false,
+      error: msg,
+      message: msg,
+    });
+    return false;
+  }
+  return true;
+}
+
 export default {
   normalizeRole,
   coercePrismaUserRole,
   getEffectiveRoles,
   parsePrefixedHexId,
+  assertConsumerPortalRole,
   getAuthenticatedUserId,
   getAuthenticatedUserRole,
   isAdminUser,

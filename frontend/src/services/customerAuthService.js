@@ -2,10 +2,38 @@
 import { clearAffiliateApp } from './affiliateSessionStore';
 import { resetCartCache } from '../hooks/useCart';
 import { API_V1_BASE } from '../config/apiConfig';
+import { auth } from '../utils/firebase';
 
 const API_BASE_URL = API_V1_BASE;
 const TOKEN_KEY = 'mshoppy_customer_token';
 const USER_KEY = 'mshoppy_customer_user';
+
+/**
+ * Resolve the best available Bearer token for authenticated consumer/partner calls.
+ * Checks stored portal JWT tokens first, falling back to active Firebase ID token.
+ */
+export async function resolveClientAuthToken() {
+  const candidates = [
+    localStorage.getItem('mshoppy_affiliate_token'),
+    localStorage.getItem('mshoppy_reseller_token'),
+    localStorage.getItem(TOKEN_KEY),
+    localStorage.getItem('mshoppy_auth_token'),
+    localStorage.getItem('firebase_token'),
+    localStorage.getItem('token'),
+  ];
+  for (const tok of candidates) {
+    if (tok && tok !== 'null' && tok !== 'undefined') {
+      return tok;
+    }
+  }
+  if (auth?.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      if (idToken) return idToken;
+    } catch (_) {}
+  }
+  return '';
+}
 
 const listeners = new Set();
 

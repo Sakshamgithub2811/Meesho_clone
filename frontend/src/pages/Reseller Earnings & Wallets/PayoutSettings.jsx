@@ -4,7 +4,16 @@ import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
 import BankAutocompleteSelect from '../../components/BankAutocompleteSelect';
 import { getAffiliateApp } from '../../services/affiliateSessionStore';
+import { resolveClientAuthToken } from '../../services/customerAuthService';
 import { API_V1_BASE } from '../../config/apiConfig';
+
+async function getPayoutAuthHeaders(includeContentType = false) {
+  const token = await resolveClientAuthToken();
+  return {
+    ...(includeContentType ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
 
 export default function PayoutSettings() {
   const navigate = useNavigate();
@@ -18,16 +27,8 @@ export default function PayoutSettings() {
     let isMounted = true;
     async function loadSettings() {
       try {
-        const token = localStorage.getItem('mshoppy_customer_token') || localStorage.getItem('token') || '';
-        const custUser = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
-        const userId = custUser?.id || custUser?.uid || '';
-
-        const res = await fetch(`${API_V1_BASE}/auth/payout-settings?userId=${encodeURIComponent(userId)}`, {
-          headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            'x-user-id': userId
-          }
-        });
+        const headers = await getPayoutAuthHeaders(false);
+        const res = await fetch(`${API_V1_BASE}/auth/payout-settings`, { headers });
         const data = await res.json();
         if (isMounted && data?.success) {
           if (data.bankDetails) setBankDetails(data.bankDetails);
@@ -73,19 +74,11 @@ export default function PayoutSettings() {
     setShowAddBankModal(false);
 
     try {
-      const token = localStorage.getItem('mshoppy_customer_token') || localStorage.getItem('token') || '';
-      const custUser = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
-      const userId = custUser?.id || custUser?.uid || '';
-
+      const headers = await getPayoutAuthHeaders(true);
       await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          'x-user-id': userId
-        },
+        headers,
         body: JSON.stringify({
-          userId,
           bankDetails: updated
         })
       });
@@ -108,19 +101,11 @@ export default function PayoutSettings() {
     setShowAddUpiModal(false);
 
     try {
-      const token = localStorage.getItem('mshoppy_customer_token') || localStorage.getItem('token') || '';
-      const custUser = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
-      const userId = custUser?.id || custUser?.uid || '';
-
+      const headers = await getPayoutAuthHeaders(true);
       await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          'x-user-id': userId
-        },
+        headers,
         body: JSON.stringify({
-          userId,
           upiList: updatedList
         })
       });
@@ -137,19 +122,11 @@ export default function PayoutSettings() {
     showToast("UPI ID removed.");
 
     try {
-      const token = localStorage.getItem('mshoppy_customer_token') || localStorage.getItem('token') || '';
-      const custUser = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
-      const userId = custUser?.id || custUser?.uid || '';
-
+      const headers = await getPayoutAuthHeaders(true);
       await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          'x-user-id': userId
-        },
+        headers,
         body: JSON.stringify({
-          userId,
           upiList: updatedList
         })
       });
