@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import prisma from '../config/prisma.js';
 import { restoreCatalogStockInTx } from '../utils/catalogStock.util.js';
 import transporter from '../config/emailTransporter.js';
+import { escapeHtml, normalizeEmail, normalizeShippingAddress } from '../utils/customerInput.util.js';
 import { calculateCouponDiscount } from './coupon.controller.js';
 import { getReferralCouponDiscount, recordReferralCouponRedemption } from '../utils/referralCoupon.util.js';
 import {
@@ -269,7 +270,7 @@ export const createOrder = async (req, res) => {
     }
     const validPaymentMethod = rawMethod;
 
-    if (!items || !items.length) {
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: 'Order items are required' });
     }
 
@@ -277,7 +278,10 @@ export const createOrder = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Shipping address is required' });
     }
 
-    let parsedShippingAddress = typeof shippingAddress === 'string' ? JSON.parse(shippingAddress) : shippingAddress;
+    let parsedShippingAddress = normalizeShippingAddress(shippingAddress);
+    if (!parsedShippingAddress || !Object.keys(parsedShippingAddress).length) {
+      return res.status(400).json({ success: false, message: 'Invalid shipping address' });
+    }
 
     const authEmail = (req.user?.email || '').trim().toLowerCase();
     const hasRealAuthEmail = Boolean(
@@ -289,11 +293,11 @@ export const createOrder = async (req, res) => {
     );
     const incomingEmail = hasRealAuthEmail
       ? authEmail
-      : (req.body.customerEmail || parsedShippingAddress?.email || '').trim().toLowerCase();
+      : normalizeEmail(req.body.customerEmail || parsedShippingAddress.email);
 
     await ensureAuthenticatedProfile(prisma, userId, {
       email: req.user?.email,
-      fullName: parsedShippingAddress?.name || req.user?.fullName,
+      fullName: req.user?.fullName,
       phone: req.user?.phone,
       role: req.user?.role || 'CUSTOMER'
     });
@@ -312,12 +316,6 @@ export const createOrder = async (req, res) => {
         ...(incomingEmail && incomingEmail.includes('@') ? { email: incomingEmail } : {})
       };
 
-      if (name) {
-        await prisma.profile.update({
-          where: { id: userId },
-          data: { fullName: name }
-        }).catch(() => {});
-      }
     }
 
     // Server-side authoritative price verification & stock check
@@ -569,7 +567,7 @@ export const createOrder = async (req, res) => {
               product: true
             }
           },
-          user: true
+          user: { select: { id: true, fullName: true, email: true } }
         }
       });
 
@@ -969,13 +967,12 @@ export const updateOrderStatus = async (req, res) => {
           !(await hasVerifiedOrderDelivery(tx, id))) {
         throw new HttpOrderError(409, 'Verified courier proof of delivery is required');
       }
+      if (upperStatus === 'CANCELLED') {
+        throw new HttpOrderError(409, 'Use the order cancellation workflow to cancel this order');
+      }
       if (['REFUNDED', 'RETURNED'].includes(upperStatus) ||
           ['CANCELLED', 'RETURNED', 'REFUNDED'].includes(currentOrder.orderStatus)) {
         throw new HttpOrderError(409, 'Use the returns and refunds workflow for this order');
-      }
-
-      if (upperStatus === 'CANCELLED' && currentOrder.orderStatus !== 'CANCELLED') {
-        await cancelOrderShipmentsAndReleaseStockInTx(tx, id, { items: existing.items });
       }
 
       const updatedOrder = await tx.order.update({
@@ -998,8 +995,6 @@ export const updateOrderStatus = async (req, res) => {
       if (upperStatus === 'DELIVERED') {
         await resolveOrderAffiliateSettlement(tx, updatedOrder);
         await awardReferralBonusOnDeliveryInTx(tx, updatedOrder);
-      } else if (['CANCELLED', 'RETURNED', 'REFUNDED'].includes(upperStatus)) {
-        await clawbackAffiliateMarginInTx(tx, updatedOrder.id);
       }
 
       let resolvedOtp = null;
@@ -1404,11 +1399,11 @@ export const sendCodOtp = async (req, res) => {
     if (!callerId) return;
 
     const { email, phone, name } = req.body;
-    const targetEmail = (email || '').trim().toLowerCase();
-    const targetPhone = (phone || '').trim();
+    const targetEmail = normalizeEmail(email);
+    const targetPhone = typeof phone === 'string' ? phone.trim() : '';
     const destination = targetEmail || targetPhone;
 
-    if (!destination) {
+    if (!destination || (email && !targetEmail) || (name != null && (typeof name !== 'string' || name.length > 120))) {
       return res.status(400).json({
         success: false,
         message: 'Email or Mobile Number is required for COD verification.'
@@ -1476,7 +1471,7 @@ export const sendCodOtp = async (req, res) => {
     <div style="text-align: center; margin-bottom: 20px;">
       <span style="background: #b7004d; color: #ffffff; padding: 4px 14px; border-radius: 20px; font-size: 11px; font-weight: 800; text-transform: uppercase;">COD Verification</span>
       <h2 style="margin: 12px 0 4px 0; font-size: 22px; color: #0f172a;">Verify Your Cash on Delivery Order</h2>
-      <p style="margin: 0; font-size: 13px; color: #64748b;">Hello ${name || 'Shopper'}, use the OTP below to confirm your order.</p>
+      <p style="margin: 0; font-size: 13px; color: #64748b;">Hello ${escapeHtml(name || 'Shopper')}, use the OTP below to confirm your order.</p>
     </div>
     <div style="background: #fff5f7; border: 2px dashed #f472b6; border-radius: 12px; padding: 18px; text-align: center; margin: 20px 0;">
       <span style="font-size: 32px; font-weight: 900; letter-spacing: 6px; color: #b7004d; font-family: monospace;">${otp}</span>
@@ -1519,12 +1514,12 @@ export const verifyCodOtp = async (req, res) => {
     if (!callerId) return;
 
     const { email, phone, otp } = req.body;
-    const targetEmail = (email || '').trim().toLowerCase();
-    const targetPhone = (phone || '').trim();
-    const inputOtp = String(otp ?? '').trim();
+    const targetEmail = normalizeEmail(email);
+    const targetPhone = typeof phone === 'string' ? phone.trim() : '';
+    const inputOtp = typeof otp === 'string' || typeof otp === 'number' ? String(otp).trim() : '';
 
     const contactKey = targetEmail || targetPhone;
-    if (!contactKey || !inputOtp) {
+    if (!contactKey || (email && !targetEmail) || !/^\d{6}$/.test(inputOtp)) {
       return res.status(400).json({ success: false, message: 'Contact info and 6-digit OTP are required.' });
     }
 

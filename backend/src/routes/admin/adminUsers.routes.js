@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { verifyAuth, authorizeRole } from '../../middlewares/auth.middleware.js';
+import { verifyAuth, authorizeRole, authorizeAdminPermission } from '../../middlewares/auth.middleware.js';
 import {
   getAllUsers,
   updateUserRole,
@@ -10,12 +10,12 @@ import {
 
 const router = Router();
 
-// Only ADMIN can access User Management
-router.get('/', verifyAuth, authorizeRole('ADMIN'), getAllUsers);
-router.put('/:id/role', verifyAuth, authorizeRole('ADMIN'), updateUserRole);
-router.put('/:id/status', verifyAuth, authorizeRole('ADMIN'), toggleUserStatus);
-router.put('/:id', verifyAuth, authorizeRole('ADMIN'), updateUser);
-router.delete('/:id', verifyAuth, authorizeRole('ADMIN'), deleteUser);
+router.use(verifyAuth, authorizeRole('ADMIN'), authorizeAdminPermission('users', 'partners-group'));
+router.get('/', getAllUsers);
+router.put('/:id/role', authorizeAdminPermission('ALL'), updateUserRole);
+router.put('/:id/status', authorizeAdminPermission('ALL'), toggleUserStatus);
+router.put('/:id', authorizeAdminPermission('ALL'), updateUser);
+router.delete('/:id', authorizeAdminPermission('ALL'), deleteUser);
 
 export default router;
 

@@ -9,16 +9,9 @@ import {
   resolveLoginProfileByVerifiedToken,
 } from '../../utils/tokenVerifier.util.js';
 import { assertConsumerPortalRole } from '../../middlewares/ownership.middleware.js';
+import { normalizeEmail } from '../../utils/customerInput.util.js';
 
-const MAX_LOGIN_OTP_ATTEMPTS = 5;
-const loginOtpAttemptKey = (email) => `login_otp:${email}`;
-
-async function clearLoginOtpRecords(cleanEmail) {
-  await prisma.loginOtp.delete({ where: { email: cleanEmail } }).catch(() => {});
-  await prisma.codOtpVerification
-    ?.delete?.({ where: { lookupKey: loginOtpAttemptKey(cleanEmail) } })
-    .catch(() => {});
-}
+import { verifyLoginOtpsTableRecord } from '../../utils/authOtp.util.js';
 
 // 1. REGISTER USER / CUSTOMER
 export const registerUser = async (req, res) => {
@@ -26,7 +19,7 @@ export const registerUser = async (req, res) => {
     const authCtx = await authenticateLoginToken(req, res);
     if (!authCtx) return;
 
-    const { fullName, phone } = req.body || {};
+    const { fullName } = req.body || {};
     const firebaseUid = authCtx.uid;
     const email = authCtx.tokenEmail;
 
@@ -53,7 +46,7 @@ export const registerUser = async (req, res) => {
           data: {
             id: firebaseUid,
             email,
-            phone: phone || null,
+            phone: authCtx.verifiedPhone || null,
             role: "CUSTOMER",
             fullName: fullName || "MShoppy Customer",
             wallet: {
@@ -238,12 +231,11 @@ export const loginUser = async (req, res) => {
 // 4. SEND LOGIN OTP TO USER EMAIL
 export const sendLoginOtp = async (req, res) => {
   try {
-    const { email } = req.body || {};
-    if (!email || typeof email !== 'string' || !email.trim()) {
-      return res.status(400).json({ error: "Email address is required" });
+    const cleanEmail = normalizeEmail(req.body?.email);
+    if (!cleanEmail) {
+      return res.status(400).json({ error: "A valid email address is required" });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
     // 6-digit numeric OTP
     const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
@@ -261,39 +253,12 @@ export const sendLoginOtp = async (req, res) => {
       if (existing?.createdAt && Date.now() - new Date(existing.createdAt).getTime() < 45_000) return false;
       await tx.loginOtp.upsert({
         where: { email: cleanEmail },
-        update: { otp, fullName, expiresAt: BigInt(expiresAt), createdAt: new Date() },
+        update: { otp, fullName, expiresAt: BigInt(expiresAt), attempts: 0, createdAt: new Date() },
         create: { email: cleanEmail, otp, fullName, expiresAt: BigInt(expiresAt) },
       });
       return true;
     }, { isolationLevel: 'Serializable' });
     if (!allowed) return res.status(429).json({ success: false, error: 'Wait before requesting another login code' });
-
-    // Track OTP attempts cleanly in cod_otp_verifications without altering login_otps schema
-    try {
-      if (prisma.codOtpVerification?.upsert) {
-        const key = loginOtpAttemptKey(cleanEmail);
-        await prisma.codOtpVerification.upsert({
-          where: { lookupKey: key },
-          update: {
-            email: cleanEmail,
-            otp,
-            expiresAt: new Date(expiresAt),
-            lastSentAt: new Date(),
-            attempts: 0,
-            verified: false,
-          },
-          create: {
-            lookupKey: key,
-            email: cleanEmail,
-            otp,
-            expiresAt: new Date(expiresAt),
-            lastSentAt: new Date(),
-            attempts: 0,
-            verified: false,
-          },
-        });
-      }
-    } catch (_) {}
 
     const emailRes = await sendLoginOtpEmail({
       email: cleanEmail,
@@ -316,101 +281,27 @@ export const sendLoginOtp = async (req, res) => {
 // 5. VERIFY LOGIN OTP
 export const verifyLoginOtp = async (req, res) => {
   try {
-    const { email, otp } = req.body || {};
-    if (!email || !otp) {
-      return res.status(400).json({ error: "Email and OTP are required" });
+    const cleanEmail = normalizeEmail(req.body?.email);
+    const otp = req.body?.otp;
+    const inputOtp = typeof otp === 'string' || typeof otp === 'number' ? String(otp).trim() : '';
+    if (!cleanEmail || !/^\d{6}$/.test(inputOtp)) {
+      return res.status(400).json({ error: 'A valid email and six-digit OTP are required' });
     }
 
     if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
       return res.status(500).json({
         success: false,
-        error: "Server authentication is not configured (JWT_SECRET missing)."
+        error: 'Server authentication is not configured (JWT_SECRET missing).',
       });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
-    let record = null;
-
-    // 1. Fetch from durable PostgreSQL storage via Prisma LoginOtp
-    try {
-      const row = await prisma.loginOtp.findUnique({
-        where: { email: cleanEmail },
-      });
-      if (row) {
-        record = {
-          otp: String(row.otp).trim(),
-          expiresAt: Number(row.expiresAt),
-          fullName: row.fullName,
-        };
-      }
-    } catch (dbErr) {
-      console.error("DB login_otps query failed:", dbErr.message);
-      return res.status(500).json({ error: "Failed to verify OTP. Database unavailable." });
-    }
-
-    if (!record) {
-      return res.status(400).json({ 
-        error: "No active OTP request found. Please request a new OTP code." 
+    const verification = await verifyLoginOtpsTableRecord(prisma, cleanEmail, inputOtp);
+    if (!verification?.ok) {
+      const status = verification?.status === 429 ? 429 : 400;
+      return res.status(status).json({
+        error: verification?.message || 'No active OTP request found. Please request a new OTP code.',
       });
     }
-
-    if (Date.now() > record.expiresAt) {
-      await clearLoginOtpRecords(cleanEmail);
-      return res.status(400).json({ 
-        error: "This OTP has expired. Please request a fresh OTP code." 
-      });
-    }
-
-    const attemptKey = loginOtpAttemptKey(cleanEmail);
-    let attemptRecord = null;
-    let currentAttempts = 0;
-    try {
-      attemptRecord = await prisma.codOtpVerification?.findUnique?.({ where: { lookupKey: attemptKey } });
-      currentAttempts = Number(attemptRecord?.attempts || 0);
-      if (currentAttempts >= MAX_LOGIN_OTP_ATTEMPTS) {
-        await clearLoginOtpRecords(cleanEmail);
-        return res.status(429).json({
-          error: "Too many invalid OTP attempts. Please request a fresh OTP code."
-        });
-      }
-    } catch (_) {}
-
-    if (record.otp !== otp.toString().trim()) {
-      const nextAttempts = currentAttempts + 1;
-      try {
-        if (nextAttempts >= MAX_LOGIN_OTP_ATTEMPTS) {
-          await clearLoginOtpRecords(cleanEmail);
-          return res.status(429).json({
-            error: "Too many invalid OTP attempts. Please request a fresh OTP code."
-          });
-        }
-        if (attemptRecord) {
-          await prisma.codOtpVerification?.update?.({
-            where: { lookupKey: attemptKey },
-            data: { attempts: { increment: 1 } },
-          }).catch(() => {});
-        } else {
-          await prisma.codOtpVerification?.upsert?.({
-            where: { lookupKey: attemptKey },
-            update: { attempts: { increment: 1 } },
-            create: {
-              lookupKey: attemptKey,
-              email: cleanEmail,
-              otp: record.otp,
-              expiresAt: new Date(record.expiresAt),
-              attempts: 1,
-              verified: false,
-            },
-          }).catch(() => {});
-        }
-      } catch (_) {}
-      return res.status(400).json({ 
-        error: "Invalid OTP code. Please enter the correct 6-digit code sent to your email." 
-      });
-    }
-
-    // OTP Verified! Clear it from DB
-    await clearLoginOtpRecords(cleanEmail);
 
     let profile;
     try {
@@ -439,7 +330,7 @@ export const verifyLoginOtp = async (req, res) => {
             id: generatedId,
             email: cleanEmail,
             role: "CUSTOMER",
-            fullName: record.fullName || cleanEmail.split('@')[0],
+            fullName: verification.fullName || cleanEmail.split('@')[0],
             wallet: {
               create: { balance: 0.0, pending: 0.0 }
             }

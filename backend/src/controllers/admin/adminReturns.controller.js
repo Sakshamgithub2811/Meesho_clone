@@ -250,12 +250,13 @@ export const updateReturnStatus = async (req, res) => {
         if (address?.wholesaleCost != null) {
           throw Object.assign(new Error('Dropshipper returns require manual settlement reconciliation'), { statusCode: 409 });
         }
-        const cap = Number(order.totalAmount);
-        const requested = customRefundAmount === undefined ? cap : Number(customRefundAmount);
-        refundAmt = Math.round(requested * 100) / 100;
-        if (typeof customRefundAmount === 'boolean' || !Number.isFinite(refundAmt) ||
-            refundAmt <= 0 || requested > cap || refundAmt > cap) {
-          throw Object.assign(new Error('Refund amount must be positive and within the amount paid'), { statusCode: 400 });
+        refundAmt = Math.round(Number(order.totalAmount) * 100) / 100;
+        const requested = typeof customRefundAmount === 'number' || typeof customRefundAmount === 'string'
+          ? Number(customRefundAmount)
+          : NaN;
+        if (!Number.isFinite(refundAmt) || refundAmt <= 0 ||
+            (customRefundAmount !== undefined && requested !== refundAmt)) {
+          throw Object.assign(new Error('A full return refund must match the amount paid'), { statusCode: 400 });
         }
       }
 
@@ -268,7 +269,7 @@ export const updateReturnStatus = async (req, res) => {
         include: {
           order: {
             include: {
-              user: true,
+              user: { select: { id: true, fullName: true, email: true, phone: true } },
               items: {
                 include: { product: true }
               }

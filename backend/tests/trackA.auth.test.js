@@ -8,7 +8,7 @@ import { mock } from 'node:test';
 
 import admin from '../src/config/firebaseAdmin.js';
 import prisma from '../src/config/prisma.js';
-import { verifyAuth, authorizeRole } from '../src/middlewares/auth.middleware.js';
+import { verifyAuth, authorizeRole, authorizeAdminPermission } from '../src/middlewares/auth.middleware.js';
 import { verifyFirebaseAuth, authorizeLogisticsRole } from '../src/middlewares/firebaseAuth.middleware.js';
 import {
   verifySupplier,
@@ -333,6 +333,19 @@ test('authorizeRole: enforces role permissions and preserves RESELLER/AFFILIATE 
     adminAllowed = true;
   });
   assert.equal(adminAllowed, true);
+});
+
+test('staff directory grants permit reads while account mutations require full administration', () => {
+  const directory = authorizeAdminPermission('users', 'partners-group');
+  const mutation = authorizeAdminPermission('ALL');
+  for (const permission of ['users', 'partners-group']) {
+    const staff = { user: { role: 'ADMIN' }, adminPermissions: [permission] };
+    assert.equal(directory(staff, createMockRes(), () => true), true);
+    const response = createMockRes();
+    mutation(staff, response, () => assert.fail('Scoped staff may not change accounts'));
+    assert.equal(response.statusCode, 403);
+  }
+  assert.equal(mutation({ adminPermissions: ['ALL'] }, createMockRes(), () => true), true);
 });
 
 test('verifyFirebaseAuth: rejects forged/unsigned JWTs and missing Firebase Admin with 401, never defaults missing profile to ADMIN', async () => {

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target_ref:
-        description: 'Git commit SHA or tag to roll back to (leave empty to use .last_good_sha if recorded)'
+        description: 'Git commit SHA or tag to roll back to (leave empty to use a recorded commit)'
         required: false
         default: ''
 
@@ -22,31 +22,42 @@ jobs:
 
     steps:
       - name: Encode Environment Variables
-        id: encode_env
         env:
           BACKEND_RAW: ${{ secrets.BACKEND_ENV }}
           FRONTEND_RAW: ${{ secrets.FRONTEND_ENV }}
         run: |
-          B64_BACKEND=$(printf '%s' "$BACKEND_RAW" | base64 -w 0)
-          B64_FRONTEND=$(printf '%s' "$FRONTEND_RAW" | base64 -w 0)
-          echo "backend_b64=$B64_BACKEND" >> "$GITHUB_OUTPUT"
-          echo "frontend_b64=$B64_FRONTEND" >> "$GITHUB_OUTPUT"
+          if [ -z "$BACKEND_RAW" ] || [ -z "$FRONTEND_RAW" ]; then
+            echo "Rollback environment secrets are missing." >&2
+            exit 1
+          fi
+          BACKEND_ENV_B64=$(printf '%s' "$BACKEND_RAW" | base64 -w 0)
+          FRONTEND_ENV_B64=$(printf '%s' "$FRONTEND_RAW" | base64 -w 0)
+          echo "::add-mask::$BACKEND_ENV_B64"
+          echo "::add-mask::$FRONTEND_ENV_B64"
+          printf 'BACKEND_ENV_B64=%s\nFRONTEND_ENV_B64=%s\n' "$BACKEND_ENV_B64" "$FRONTEND_ENV_B64" >> "$GITHUB_ENV"
 
       - name: Execute Rollback on VPS
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          ROLLBACK_REF: ${{ inputs.target_ref }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          envs: ROLLBACK_REF,BACKEND_ENV_B64,FRONTEND_ENV_B64
           script_stop: true
           script: |
             set -euo pipefail
+            umask 077
             APP_DIR="/home/ubuntu/Meesho_clone"
             cd "$APP_DIR"
 
-            TARGET="${{ inputs.target_ref }}"
-            if [ -z "$TARGET" ] && [ -f "/tmp/meesho_last_good_sha" ]; then
-              TARGET=$(cat "/tmp/meesho_last_good_sha")
+            TARGET="${ROLLBACK_REF:-}"
+            if [ -z "$TARGET" ] && [ -s /tmp/meesho_last_good_sha ]; then
+              LAST_GOOD_SHA=$(cat /tmp/meesho_last_good_sha)
+              if [ "$(git rev-parse HEAD)" != "$LAST_GOOD_SHA" ]; then
+                TARGET="$LAST_GOOD_SHA"
+              fi
             fi
             if [ -z "$TARGET" ] && [ -f "/tmp/meesho_prev_sha" ]; then
               TARGET=$(cat "/tmp/meesho_prev_sha")
@@ -58,10 +69,16 @@ jobs:
 
             echo "Rolling back VPS deployment to ref: $TARGET"
             git fetch --all --tags
-            git checkout -f "$TARGET"
+            if [[ "$TARGET" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              TARGET_SHA=$(git rev-parse --verify --end-of-options "$TARGET^{commit}")
+            else
+              git check-ref-format "refs/tags/$TARGET"
+              TARGET_SHA=$(git rev-parse --verify --end-of-options "refs/tags/$TARGET^{commit}")
+            fi
+            git checkout --detach -f "$TARGET_SHA"
 
-            echo "${{ steps.encode_env.outputs.backend_b64 }}" | base64 -d > "$APP_DIR/backend/.env"
-            echo "${{ steps.encode_env.outputs.frontend_b64 }}" | base64 -d > "$APP_DIR/frontend/.env"
+            printf '%s' "$BACKEND_ENV_B64" | base64 -d > "$APP_DIR/backend/.env"
+            printf '%s' "$FRONTEND_ENV_B64" | base64 -d > "$APP_DIR/frontend/.env"
             chmod 600 "$APP_DIR/backend/.env" "$APP_DIR/frontend/.env"
 
             docker compose down --remove-orphans || true

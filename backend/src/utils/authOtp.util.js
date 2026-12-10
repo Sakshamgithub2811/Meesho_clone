@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
+import { normalizeEmail } from './customerInput.util.js';
 
 const MAX_OTP_ATTEMPTS = 5;
 const OTP_TTL_MS = 10 * 60 * 1000;
+const inactiveOtp = { ok: false, status: 401, message: 'This OTP is no longer active. Please request a new OTP.' };
+const tooManyAttempts = { ok: false, status: 429, message: 'Too many invalid OTP attempts. Please request a new OTP.' };
 
 export function buildAuthOtpKey(channel, value) {
   return `auth:${channel}:${value}`;
@@ -13,7 +16,7 @@ export function buildAuthOtpKey(channel, value) {
  * @param {{ email?: string, phone?: string }} target
  */
 export async function issueStoredAuthOtp(prismaClient, { email = '', phone = '' } = {}) {
-  const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+  const cleanEmail = normalizeEmail(email);
   const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
 
   if (!cleanEmail && cleanPhone.length !== 10) {
@@ -59,54 +62,60 @@ async function verifyCodOtpRecord(prismaClient, lookupKey, inputOtp, channel, va
   });
 
   if (!record) return null;
+  const challenge = { lookupKey, otp: record.otp, expiresAt: record.expiresAt };
 
   if (Date.now() > new Date(record.expiresAt).getTime()) {
-    await prismaClient.codOtpVerification.delete({ where: { lookupKey } }).catch(() => {});
+    await prismaClient.codOtpVerification.deleteMany({ where: challenge });
     return { ok: false, status: 401, message: 'This OTP has expired. Please request a new OTP.' };
   }
 
   if ((record.attempts || 0) >= MAX_OTP_ATTEMPTS) {
-    await prismaClient.codOtpVerification.delete({ where: { lookupKey } }).catch(() => {});
-    return { ok: false, status: 429, message: 'Too many invalid OTP attempts. Please request a new OTP.' };
+    await prismaClient.codOtpVerification.deleteMany({ where: { ...challenge, attempts: { gte: MAX_OTP_ATTEMPTS } } });
+    return tooManyAttempts;
   }
 
   if (String(record.otp).trim() !== inputOtp) {
-    await prismaClient.codOtpVerification
-      .update({
-        where: { lookupKey },
-        data: { attempts: { increment: 1 } },
-      })
-      .catch(() => {});
+    await prismaClient.codOtpVerification.updateMany({
+      where: { ...challenge, attempts: { lt: MAX_OTP_ATTEMPTS } },
+      data: { attempts: { increment: 1 } },
+    });
     return { ok: false, status: 401, message: 'Invalid OTP code. Please enter the correct code.' };
   }
 
-  await prismaClient.codOtpVerification.delete({ where: { lookupKey } }).catch(() => {});
-  return { ok: true, channel, value };
+  const consumed = await prismaClient.codOtpVerification.deleteMany({
+    where: { ...challenge, attempts: { lt: MAX_OTP_ATTEMPTS } },
+  });
+  return consumed.count === 1 ? { ok: true, channel, value } : inactiveOtp;
 }
 
-async function verifyLoginOtpsTableRecord(prismaClient, cleanEmail, inputOtp) {
+export async function verifyLoginOtpsTableRecord(prismaClient, cleanEmail, inputOtp) {
   if (typeof prismaClient?.loginOtp?.findUnique !== 'function') return null;
 
-  let row = null;
-  try {
-    row = await prismaClient.loginOtp.findUnique({ where: { email: cleanEmail } });
-  } catch {
-    return null;
-  }
-
+  const row = await prismaClient.loginOtp.findUnique({ where: { email: cleanEmail } });
   if (!row) return null;
+  const challenge = { email: cleanEmail, otp: row.otp, expiresAt: row.expiresAt };
 
   if (Date.now() > Number(row.expiresAt)) {
-    await prismaClient.loginOtp.delete?.({ where: { email: cleanEmail } }).catch(() => {});
+    await prismaClient.loginOtp.deleteMany({ where: challenge });
     return { ok: false, status: 401, message: 'This OTP has expired. Please request a new OTP.' };
   }
 
+  const active = { ...challenge, attempts: { lt: MAX_OTP_ATTEMPTS } };
+  const locked = { ...challenge, attempts: { gte: MAX_OTP_ATTEMPTS } };
+  if (row.attempts >= MAX_OTP_ATTEMPTS) {
+    await prismaClient.loginOtp.deleteMany({ where: locked });
+    return tooManyAttempts;
+  }
+
   if (String(row.otp).trim() !== inputOtp) {
+    await prismaClient.loginOtp.updateMany({ where: active, data: { attempts: { increment: 1 } } });
+    const expired = await prismaClient.loginOtp.deleteMany({ where: locked });
+    if (expired.count === 1) return tooManyAttempts;
     return { ok: false, status: 401, message: 'Invalid OTP code. Please enter the correct code.' };
   }
 
-  await prismaClient.loginOtp.delete?.({ where: { email: cleanEmail } }).catch(() => {});
-  return { ok: true, channel: 'email', value: cleanEmail };
+  const consumed = await prismaClient.loginOtp.deleteMany({ where: active });
+  return consumed.count === 1 ? { ok: true, channel: 'email', value: cleanEmail, fullName: row.fullName } : inactiveOtp;
 }
 
 /**
@@ -117,11 +126,11 @@ async function verifyLoginOtpsTableRecord(prismaClient, cleanEmail, inputOtp) {
  */
 export async function verifyStoredAuthOtp(prismaClient, { email = '', phone = '', otp = '' } = {}) {
   const inputOtp = typeof otp === 'string' || typeof otp === 'number' ? String(otp).trim() : '';
-  if (!inputOtp) {
+  if (!/^\d{6}$/.test(inputOtp)) {
     return { ok: false, status: 401, message: 'Authentication token or OTP verification is required.' };
   }
 
-  const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+  const cleanEmail = normalizeEmail(email);
   const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
 
   if (cleanEmail && cleanPhone) {

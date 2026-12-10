@@ -70,7 +70,7 @@ export const updateUserRole = async (req, res) => {
     const { id } = req.params;
     const { role } = req.body;
 
-    const formattedRole = (role || '').toUpperCase();
+    const formattedRole = typeof role === 'string' ? role.trim().toUpperCase() : '';
     if (!ALLOWED_ROLES.includes(formattedRole)) {
       return res.status(400).json({
         success: false,
@@ -78,8 +78,11 @@ export const updateUserRole = async (req, res) => {
       });
     }
 
+    const existing = await prisma.profile.findUnique({ where: { id }, select: { role: true } });
+    if (!existing) return res.status(404).json({ success: false, error: 'User profile not found' });
+
     const updatedUser = await prisma.profile.update({
-      where: { id },
+      where: { id, role: existing.role },
       data: { role: formattedRole },
       select: {
         id: true,
@@ -109,6 +112,9 @@ export const updateUserRole = async (req, res) => {
       user: updatedUser
     });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(409).json({ success: false, error: 'The user role changed. Refresh before retrying.' });
+    }
     console.error("Update User Role Error:", error);
     return res.status(500).json({ success: false, error: error.message });
   }

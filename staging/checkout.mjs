@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const { STAGING_API_PORT, STAGING_INBOX_PORT, DATABASE_URL, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_KEY_SECRET } = process.env;
@@ -19,6 +21,7 @@ const [{ default: app }, { default: prisma }, { paymentGateway }, { signServerTo
 
 const gatewayOrders = new Map();
 const gatewayPayments = new Map();
+const emulatorAccounts = new Map();
 paymentGateway.getRazorpayClient = () => ({
   orders: {
     create: async (data) => {
@@ -31,7 +34,27 @@ paymentGateway.getRazorpayClient = () => ({
   payments: { fetch: async (id) => gatewayPayments.get(id) },
 });
 
-const server = app.listen(Number(STAGING_API_PORT), '127.0.0.1');
+// The normal request verifier deliberately excludes unsigned credentials.
+// Translate verified Auth Emulator credentials only for seeded staging accounts.
+const server = createServer(async (req, res) => {
+  const bearer = req.headers.authorization;
+  if (emulatorAccounts.size && bearer?.startsWith('Bearer ') && bearer.endsWith('.')) {
+    try {
+      const { auth } = await import('./src/config/firebaseAdmin.js');
+      const decoded = await auth.verifyIdToken(bearer.slice(7), true);
+      const account = emulatorAccounts.get(decoded.uid);
+      if (account?.email === decoded.email && decoded.email_verified) {
+        req.headers.authorization = `Bearer ${signServerToken({
+          uid: account.id, email: account.email, role: account.role, fullName: account.fullName,
+        })}`;
+      }
+    } catch {
+      // Leave rejected credentials to the application's standard 401 path.
+    }
+  }
+  app(req, res);
+});
+server.listen(Number(STAGING_API_PORT), '127.0.0.1');
 await once(server, 'listening');
 const apiBase = `http://127.0.0.1:${STAGING_API_PORT}/api/v1`;
 const inboxBase = `http://127.0.0.1:${STAGING_INBOX_PORT}`;
@@ -48,8 +71,9 @@ async function request(path, { method = 'GET', token, body, raw, signature, stat
     signal: AbortSignal.timeout(5000),
   });
   const payload = await response.json();
-  assert.equal(response.status, status, `${method} ${path}: ${payload.message || payload.error || response.status}`);
-  return payload;
+  const expectedStatuses = Array.isArray(status) ? status : [status];
+  assert.ok(expectedStatuses.includes(response.status), `${method} ${path} returned ${response.status}: ${payload.message || payload.error || ''}`);
+  return { ...payload, httpStatus: response.status };
 }
 
 async function getCodOtp(email) {
@@ -70,10 +94,13 @@ async function seed() {
   const profile = async (role, name) => prisma.profile.create({
     data: { id: randomUUID(), fullName: name, email: `${randomUUID()}@example.test`, role },
   });
-  const [buyer, manager, driver, category, warehouse] = await Promise.all([
+  const [buyer, manager, driver, owner, category, warehouse] = await Promise.all([
     profile('CUSTOMER', 'Staging Buyer'),
     profile('LOGISTICS_MANAGER', 'Staging Manager'),
     profile('DRIVER', 'Staging Rider'),
+    prisma.profile.create({ data: {
+      id: randomUUID(), fullName: 'Staging Owner', email: process.env.PLATFORM_OWNER_EMAIL, role: 'ADMIN',
+    } }),
     prisma.category.create({ data: { name: 'Staging Catalog', slug: 'staging-catalog' } }),
     prisma.logisticsWarehouse.create({ data: {
       warehouseCode: 'STAGING', name: 'Staging Hub', phone: '0000000000', addressLine1: 'Test Street',
@@ -89,7 +116,47 @@ async function seed() {
     } }),
   ]);
   const token = ({ id, email, role }) => signServerToken({ uid: id, email, role });
-  return { buyer, rider, product, warehouse, customer: token(buyer), hub: token(manager), courier: token(driver) };
+  return { buyer, rider, product, warehouse, manager, driver, owner,
+    customer: token(buyer), hub: token(manager), courier: token(driver), admin: token(owner) };
+}
+
+async function seedBrowserRoles(fixture) {
+  const { auth } = await import('./src/config/firebaseAdmin.js');
+  const [supplier, partner, reseller, logisticsAdmin, warehouseManager] = await Promise.all([
+    prisma.profile.create({ data: { id: randomUUID(), email: 'supplier@local-staging.test', fullName: 'QA Supplier',
+      role: 'SUPPLIER', storeName: 'Staging Store' } }),
+    prisma.profile.create({ data: { id: randomUUID(), email: 'dropshipper@local-staging.test', fullName: 'QA Dropshipper',
+      role: 'DROPSHIPPER', storeName: 'Staging Dropship' } }),
+    prisma.profile.create({ data: { id: randomUUID(), email: 'reseller@local-staging.test', fullName: 'QA Reseller',
+      role: 'RESELLER' } }),
+    prisma.profile.create({ data: { id: randomUUID(), email: 'logistics-admin@local-staging.test',
+      fullName: 'QA Logistics Admin', role: 'LOGISTICS_ADMIN' } }),
+    prisma.profile.create({ data: { id: randomUUID(), email: 'warehouse@local-staging.test',
+      fullName: 'QA Warehouse Manager', role: 'WAREHOUSE_MANAGER' } }),
+  ]);
+  await prisma.kYCApplication.createMany({ data: [
+    { userId: reseller.id, type: 'affiliate', status: 'APPROVED', documents: {} },
+    { userId: partner.id, type: 'dropshipper', status: 'APPROVED', documents: {} },
+  ] });
+  const roles = [
+    ['Customer', fixture.buyer, '/user/login?redirect=/orders', '^/orders$'],
+    ['Admin', fixture.owner, '/admin/auth/login', '^/admin$'],
+    ['Supplier', supplier, '/supplier/auth/login', '^/supplier/(dashboard|super-admin)$'],
+    ['Dropshipper', partner, '/dropshipper-login', '^/dropshipper-dashboard$'],
+    ['Reseller', reseller, '/affiliate/login', '^/affiliate-panel$'],
+    ['Hub manager', fixture.manager, '/logistics/login', '^/logistics$'],
+    ['Logistics admin', logisticsAdmin, '/logistics/login', '^/logistics$'],
+    ['Warehouse manager', warehouseManager, '/logistics/login', '^/logistics$'],
+    ['Rider', fixture.driver, '/rider/login', '^/rider$'],
+  ];
+  const password = `QA-${randomUUID()}!`;
+  await Promise.all(roles.map(([, profile]) => auth.createUser({
+    uid: profile.id, email: profile.email, emailVerified: true, displayName: profile.fullName, password,
+  })));
+  for (const [, profile] of roles) emulatorAccounts.set(profile.id, profile);
+  await writeFile('browser-fixtures.json', JSON.stringify({
+    password, roles: roles.map(([name, profile, path, target]) => ({ name, email: profile.email, path, target })),
+  }), { mode: 0o600 });
 }
 
 async function deliver(order, fixture, isCod) {
@@ -137,7 +204,24 @@ async function verify() {
     shippingAddress: { name: buyer.fullName, phone: '0000000000', addressLine: 'Test Street', city: 'Delhi', state: 'Delhi', pincode: '110001' },
   };
 
-  const intent = (await request('/payment/razorpay/create-order', { method: 'POST', token: customer, body: orderBody })).data;
+  const prepaidRequest = {
+    method: 'POST', token: customer, body: { ...orderBody, checkoutAttemptId: randomUUID() },
+  };
+  const simultaneous = await Promise.all([
+    request('/payment/razorpay/create-order', { ...prepaidRequest, status: [200, 409] }),
+    request('/payment/razorpay/create-order', { ...prepaidRequest, status: [200, 409] }),
+  ]);
+  const initial = simultaneous.find(({ httpStatus }) => httpStatus === 200);
+  assert.ok(initial);
+  const retry = await request('/payment/razorpay/create-order', prepaidRequest);
+  const intent = initial.data;
+  assert.equal(retry.data.orderId, intent.orderId);
+  assert.equal(gatewayOrders.size, 1);
+  await request('/payment/razorpay/create-order', {
+    ...prepaidRequest,
+    body: { ...prepaidRequest.body, items: [{ productId: product.id, quantity: 2 }] },
+    status: 409,
+  });
   const gatewayOrder = gatewayOrders.get(intent.orderId);
   gatewayOrder.status = 'paid';
   gatewayOrder.amount_paid = gatewayOrder.amount;
@@ -158,7 +242,7 @@ async function verify() {
   assert.equal(callback.id, prepaid.id);
   await deliver(prepaid, fixture, false);
   assert.equal(await prisma.order.count({ where: { userId: buyer.id } }), 1);
-  console.log('PASS prepaid: simulated capture and callback, replay protection, dispatch, OTP delivery');
+  console.log('PASS prepaid: duplicate submission, simulated capture and callback, replay protection, dispatch, OTP delivery');
 
   const contact = { email: buyer.email };
   const sent = await request('/orders/send-cod-otp', { method: 'POST', token: customer, body: contact });
@@ -176,6 +260,24 @@ async function verify() {
   await deliver(cod, fixture, true);
   assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: product.id } })).stock, 6);
   console.log('PASS COD: SMTP inbox OTP, single order, dispatch, rider delivery, matching hub deposit');
+
+  const returnRequest = await prisma.returnRequest.create({ data: {
+    orderId: prepaid.id, reason: 'Staging return', status: 'received_at_hub', images: [], refundEligible: true,
+  } });
+  const refundPath = `/admin-returns/${returnRequest.id}/status`;
+  await request(refundPath, {
+    method: 'PATCH', token: fixture.admin, status: 400,
+    body: { status: 'refunded', refundAmount: prepaid.totalAmount - 1 },
+  });
+  const refundable = { method: 'PATCH', token: fixture.admin, status: [200, 400, 409], body: { status: 'refunded' } };
+  const refunded = await Promise.all([request(refundPath, refundable), request(refundPath, refundable)]);
+  assert.equal(refunded.filter(({ httpStatus }) => httpStatus === 200).length, 1);
+  const credits = await prisma.walletTransaction.findMany({ where: { orderId: prepaid.id, type: 'credit' } });
+  assert.equal(credits.length, 1);
+  assert.equal(credits[0].amount, prepaid.totalAmount);
+  assert.equal((await prisma.order.findUniqueOrThrow({ where: { id: prepaid.id } })).paymentStatus, 'REFUNDED');
+  console.log('PASS wallet refund: partial amount rejected and concurrent full refund produced one credit');
+  if (process.argv.includes('--browser-fixtures')) await seedBrowserRoles(fixture);
 }
 
 try {

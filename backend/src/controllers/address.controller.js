@@ -1,4 +1,5 @@
 import prisma from '../config/prisma.js';
+import { normalizeShippingAddress } from '../utils/customerInput.util.js';
 import {
   requireAuthenticatedUser,
   assertResourceOwnership,
@@ -40,34 +41,30 @@ export const createAddress = async (req, res) => {
   try {
     const userId = requireAuthenticatedUser(req, res);
     if (!userId) return;
+    const address = normalizeShippingAddress(req.body);
+    if (!address) return res.status(400).json({ success: false, message: 'Invalid address fields' });
+    const cleanName = address.fullName || address.name;
+    const phone = address.phone || address.mobileNumber || address.phoneNumber || '';
+    const cleanPincode = address.pincode || address.postalCode || address.pin || '';
+    const cleanLine = address.addressLine || address.address || address.street;
+    const { city: cleanCity, state: cleanState } = address;
+    const isDefault = req.body.isDefault ?? false;
+    const cleanPhone = phone.replace(/[()\s-]/g, '').replace(/^\+91(?=\d{10}$)/, '');
+
+    if (!cleanName || !/^\d{10}$/.test(cleanPhone) || !/^\d{6}$/.test(cleanPincode) ||
+        !cleanLine || !cleanCity || !cleanState || typeof isDefault !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'Enter a name, 10-digit phone, 6-digit PIN, street address, city and state.'
+      });
+    }
+
     await ensureAuthenticatedProfile(prisma, userId, {
       email: req.user?.email,
       fullName: req.user?.fullName,
       phone: req.user?.phone,
       role: req.user?.role || 'CUSTOMER',
     });
-
-    const fullName = req.body.fullName || req.body.name;
-    const phone = req.body.phone || req.body.mobileNumber || req.body.phoneNumber;
-    const pincode = req.body.pincode || req.body.postalCode || req.body.pin;
-    const addressLine = req.body.addressLine || req.body.address || req.body.street;
-    const city = req.body.city;
-    const state = req.body.state;
-    const isDefault = Boolean(req.body.isDefault);
-
-    if (!fullName || !phone || !pincode || !addressLine || !city || !state) {
-      return res.status(400).json({
-        success: false,
-        message: 'All address fields (name, phone, pincode, address, city, state) are required'
-      });
-    }
-
-    const cleanPhone = String(phone).trim().replace(/\D/g, '').slice(-10);
-    const cleanPincode = String(pincode).trim();
-    const cleanLine = String(addressLine).trim();
-    const cleanCity = String(city).trim();
-    const cleanState = String(state).trim();
-    const cleanName = String(fullName).trim();
 
     // Deduplication check: Avoid double address creation under fast clicks or duplicate submissions
     const existing = await prisma.address.findFirst({
@@ -113,7 +110,7 @@ export const createAddress = async (req, res) => {
       data: {
         userId,
         fullName: cleanName,
-        phone: cleanPhone.length === 10 ? cleanPhone : String(phone).trim(),
+        phone: cleanPhone,
         pincode: cleanPincode,
         addressLine: cleanLine,
         city: cleanCity,

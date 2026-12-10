@@ -1,6 +1,7 @@
 import transporter from '../config/emailTransporter.js';
 import prisma from '../config/prisma.js';
 import { resolveOrPersistForwardShipmentOtp } from './shipmentOtp.util.js';
+import { escapeHtml } from './customerInput.util.js';
 
 /**
  * Generate high-conversion, professional Meesho-themed HTML email template
@@ -219,7 +220,7 @@ export const sendVerificationEmail = async ({ email, name, verificationLink }) =
  * Generate high-conversion, professional Meesho-themed Login OTP email
  */
 export const getLoginOtpEmailHtml = ({ name, otp }) => {
-  const safeName = name && name.trim() ? name.trim() : 'Valued Shopper';
+  const safeName = escapeHtml(typeof name === 'string' && name.trim() ? name.trim() : 'Valued Shopper');
 
   return `<!DOCTYPE html>
 <html lang="en">

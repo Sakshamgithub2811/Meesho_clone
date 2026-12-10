@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import prisma from '../config/prisma.js';
 import {
   initiateCallBridge,
   getCallSession,
@@ -43,15 +44,42 @@ export const initiateSecureCall = async (req, res) => {
     const callerId = requireAuthenticatedUser(req, res);
     if (!callerId) return;
 
-    const { orderId, driverId, driverPhone, driverName } = req.body || {};
-    const boundDriverId = isAdminUser(req) && driverId ? driverId : callerId;
+    const { orderId, driverId } = req.body || {};
+    if (typeof orderId !== 'string' || !orderId.trim() || orderId.length > 128) {
+      return res.status(400).json({ success: false, message: 'A valid order ID is required' });
+    }
+    const admin = isAdminUser(req) && req.adminPermissions?.includes('ALL');
+    const boundDriverId = admin && typeof driverId === 'string' ? driverId : callerId;
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        orderStatus: true,
+        deliveryTask: { select: { driverId: true } },
+        logisticsShipments: { where: { isDeleted: false, isReverse: false }, select: { assignedDriverId: true } },
+      },
+    });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    const assigned = order.logisticsShipments.length
+      ? order.logisticsShipments.some((shipment) => shipment.assignedDriverId === boundDriverId)
+      : order.deliveryTask?.driverId === boundDriverId;
+    if (!assigned || ['DELIVERED', 'CANCELLED', 'RETURNED', 'REFUNDED'].includes(order.orderStatus)) {
+      return res.status(403).json({ success: false, message: 'An active delivery assignment is required' });
+    }
+    const rider = await prisma.profile.findUnique({
+      where: { id: boundDriverId },
+      select: { phone: true, fullName: true, isActive: true, isDeleted: true },
+    });
+    const phone = rider?.phone?.replace(/[\s()-]/g, '');
+    if (!rider?.isActive || rider.isDeleted || !/^\+?\d{10,15}$/.test(phone || '')) {
+      return res.status(409).json({ success: false, message: 'The assigned rider needs a valid registered phone' });
+    }
 
     const result = await initiateCallBridge({
       orderId,
       callerId,
       driverId: boundDriverId,
-      driverPhone: driverPhone || req.user?.phone || '+919999988888',
-      driverName: driverName || req.user?.fullName || 'Delivery Partner'
+      driverPhone: phone,
+      driverName: rider.fullName || 'Delivery Partner'
     });
 
     return res.status(200).json({

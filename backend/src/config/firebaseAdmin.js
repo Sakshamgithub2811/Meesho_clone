@@ -56,7 +56,16 @@ if (!serviceAccount) {
 }
 
 // 4. Initialize Firebase Admin if serviceAccount is found
-if (serviceAccount) {
+const emulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+const demoProject = process.env.GCLOUD_PROJECT;
+if (emulatorHost) {
+  if (!process.env.DATABASE_URL?.includes('/meesho_staging?host=%2Fprivate%2Ftmp%2Fmeesho-staging-') ||
+      !/^127\.0\.0\.1:\d{1,5}$/.test(emulatorHost) || !/^demo-[a-z0-9-]+$/.test(demoProject || '') ||
+      serviceAccount) {
+    throw new Error('Firebase Auth emulator requires the isolated local staging database and a demo project.');
+  }
+  if (getApps().length === 0) initializeApp({ projectId: demoProject });
+} else if (serviceAccount) {
   try {
     if (getApps().length === 0) {
       initializeApp({

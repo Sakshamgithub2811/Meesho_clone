@@ -1,7 +1,7 @@
 import AffiliateLogin from './pages/Reseller Earnings & Wallets/AffiliateLogin';
 import UserLogin from './pages/customer & Reseller/UserLogin';
 import React, { lazy, Suspense, useState } from 'react';
-import { BrowserRouter, Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom';
+import { BrowserRouter, StaticRouter, Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import { recordAffiliateClick } from './services/affiliateAuthService';
@@ -1210,7 +1210,10 @@ function AppRoutes() {
   );
 }
 
-export default function App() {
+export default function App({ serverLocation } = {}) {
+  if (serverLocation !== undefined) {
+    return <StaticRouter location={serverLocation}><AppRoutes /></StaticRouter>;
+  }
   return (
     <BrowserRouter>
       <AppRoutes />

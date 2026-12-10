@@ -165,10 +165,10 @@ export const authorizeRole = (...allowedRoles) => {
   };
 };
 
-export function authorizeAdminPermission(permission) {
+export function authorizeAdminPermission(...requiredPermissions) {
   return (req, res, next) => {
     const permissions = req.adminPermissions;
-    if (permissions?.includes('ALL') || permissions?.includes(permission) ||
+    if (permissions?.includes('ALL') || requiredPermissions.some((permission) => permissions?.includes(permission)) ||
         (!permissions && process.env.NODE_ENV !== 'production' && getEffectiveRoles(req.user?.role).includes('ADMIN'))) {
       return next();
     }

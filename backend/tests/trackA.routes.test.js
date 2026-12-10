@@ -1206,13 +1206,26 @@ async function withMockServer(fn) {
         Object.assign(existing, update);
         return { ...existing };
       }
-      const row = { createdAt: new Date(), ...create };
+      const row = { createdAt: new Date(), attempts: 0, ...create };
       state.loginOtps.set(row.email, row);
       return { ...row };
     },
     findUnique: async ({ where }) => {
       const row = state.loginOtps.get(where.email);
       return row ? { ...row } : null;
+    },
+    updateMany: async ({ where, data }) => {
+      const row = state.loginOtps.get(where.email);
+      if (!row || row.otp !== where.otp || row.expiresAt !== where.expiresAt ||
+          row.attempts >= where.attempts.lt) return { count: 0 };
+      row.attempts += data.attempts.increment;
+      return { count: 1 };
+    },
+    deleteMany: async ({ where }) => {
+      const row = state.loginOtps.get(where.email);
+      if (!row || row.otp !== where.otp || row.expiresAt !== where.expiresAt ||
+          row.attempts >= where.attempts?.lt || row.attempts < where.attempts?.gte) return { count: 0 };
+      return { count: Number(state.loginOtps.delete(where.email)) };
     },
     delete: async ({ where }) => {
       const row = state.loginOtps.get(where.email);

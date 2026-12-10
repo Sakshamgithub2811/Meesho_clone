@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import admin from '../config/firebaseAdmin.js';
 import prisma from '../config/prisma.js';
 import {
@@ -6,6 +7,7 @@ import {
   resolveLoginProfileByVerifiedToken,
 } from '../utils/tokenVerifier.util.js';
 import { issueStoredAuthOtp, verifyStoredAuthOtp } from '../utils/authOtp.util.js';
+import { normalizeEmail } from '../utils/customerInput.util.js';
 import { sendLoginOtpEmail } from '../utils/emailTemplates.js';
 import { resolveTargetUserId, assertConsumerPortalRole } from '../middlewares/ownership.middleware.js';
 
@@ -71,7 +73,7 @@ async function resolveVerifiedPortalAuth(req, res, { include } = {}) {
       mode: 'token',
       authCtx,
       profile,
-      verifiedEmail: authCtx.tokenEmail || '',
+      verifiedEmail: authCtx.verifiedEmail || '',
       verifiedPhone: authCtx.verifiedPhone || '',
     };
   }
@@ -124,10 +126,10 @@ const cleanPhoneNumber = (phone) => {
 export const sendAuthOtp = async (req, res) => {
   try {
     const { phone, email, fullName } = req.body || {};
-    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanEmail = normalizeEmail(email);
     const cleanPhone = phone ? cleanPhoneNumber(phone) : '';
 
-    if (!cleanEmail && cleanPhone.length !== 10) {
+    if ((email && !cleanEmail) || (!cleanEmail && cleanPhone.length !== 10)) {
       return res.status(400).json({
         success: false,
         message: 'A valid 10-digit mobile number or email address is required.',
@@ -141,7 +143,7 @@ export const sendAuthOtp = async (req, res) => {
     const issued = await issueStoredAuthOtp(prisma, { email: cleanEmail });
     const delivery = await sendLoginOtpEmail({
       email: cleanEmail,
-      name: fullName || cleanEmail.split('@')[0] || 'MShoppy User',
+      name: (typeof fullName === 'string' ? fullName.trim().slice(0, 120) : '') || cleanEmail.split('@')[0],
       otp: issued.otp,
     });
     if (!delivery?.success && process.env.NODE_ENV === 'production') {
@@ -171,7 +173,7 @@ export const sendAuthOtp = async (req, res) => {
  */
 export const resellerLogin = async (req, res) => {
   try {
-    const { phone, fullName } = req.body || {};
+    const { fullName } = req.body || {};
 
     const resellerInclude = {
       wallet: true,
@@ -188,7 +190,7 @@ export const resellerLogin = async (req, res) => {
     const resolved = await resolveVerifiedPortalAuth(req, res, { include: resellerInclude });
     if (!resolved) return;
 
-    const cleanPhone = resolved.verifiedPhone || (resolved.mode === 'token' && phone ? cleanPhoneNumber(phone) : '');
+    const cleanPhone = resolved.verifiedPhone || '';
     if (resolved.mode === 'otp' && cleanPhone.length !== 10) {
       return res.status(400).json({
         success: false,
@@ -197,14 +199,6 @@ export const resellerLogin = async (req, res) => {
     }
 
     let profile = resolved.profile;
-    const userId = resolved.authCtx?.uid || (cleanPhone ? `reseller_${cleanPhone}` : '');
-
-    if (!profile && userId) {
-      profile = await prisma.profile.findFirst({
-        where: { id: userId },
-        include: resellerInclude,
-      });
-    }
 
     if (!profile) {
       return res.status(403).json({
@@ -299,7 +293,7 @@ export const resellerLogin = async (req, res) => {
  */
 export const customerLogin = async (req, res) => {
   try {
-    const { fullName, phone } = req.body || {};
+    const { fullName } = req.body || {};
 
     const customerInclude = {
       wallet: true,
@@ -316,10 +310,8 @@ export const customerLogin = async (req, res) => {
     if (!resolved) return;
 
     const cleanEmail = resolved.verifiedEmail || '';
-    const cleanPhone = resolved.verifiedPhone || (resolved.mode === 'token' && phone ? cleanPhoneNumber(phone) : '');
-    const userId =
-      resolved.authCtx?.uid ||
-      (cleanPhone ? `customer_${cleanPhone}` : `customer_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`);
+    const cleanPhone = resolved.verifiedPhone || '';
+    const userId = resolved.authCtx?.uid || randomUUID();
 
     let profile = null;
     if (resolved.mode === 'token') {
@@ -341,13 +333,6 @@ export const customerLogin = async (req, res) => {
         return new Date(a.createdAt) - new Date(b.createdAt);
       });
       profile = sorted[0];
-    }
-
-    if (!profile && userId) {
-      profile = await prisma.profile.findFirst({
-        where: { id: userId },
-        include: customerInclude,
-      });
     }
 
     if (!profile) {
@@ -452,7 +437,7 @@ export const customerLogin = async (req, res) => {
  */
 export const affiliateLogin = async (req, res) => {
   try {
-    const { fullName, referralCode, phone } = req.body || {};
+    const { fullName, referralCode } = req.body || {};
 
     const affiliateInclude = {
       wallet: true,
@@ -470,20 +455,10 @@ export const affiliateLogin = async (req, res) => {
     if (!resolved) return;
 
     const cleanEmail = resolved.verifiedEmail || '';
-    const cleanPhone = resolved.verifiedPhone || (resolved.mode === 'token' && phone ? cleanPhoneNumber(phone) : '');
-    const userId =
-      resolved.authCtx?.uid ||
-      (cleanPhone ? `affiliate_${cleanPhone}` : `affiliate_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`);
-    const generatedCode = referralCode || (cleanPhone ? `MSHOPPY${cleanPhone.slice(-4)}` : `MSHOPPY${userId.slice(-4).toUpperCase()}`);
+    const cleanPhone = resolved.verifiedPhone || '';
+    const userId = resolved.authCtx?.uid || randomUUID();
 
     let profile = resolved.profile;
-    if (!profile && userId) {
-      profile = await prisma.profile.findFirst({
-        where: { id: userId },
-        include: affiliateInclude,
-      });
-    }
-
     if (!profile) {
       profile = await prisma.profile.create({
         data: {
@@ -533,6 +508,9 @@ export const affiliateLogin = async (req, res) => {
     }
 
     const latestKyc = profile.kycApplications?.[0];
+    const generatedCode = referralCode || (cleanPhone
+      ? `MSHOPPY${cleanPhone.slice(-4)}`
+      : `MSHOPPY${profile.id.slice(-4).toUpperCase()}`);
     const kycStatus = latestKyc?.status || (profile.role === 'RESELLER' ? 'APPROVED' : 'NOT_SUBMITTED');
 
     // Real database stats
@@ -894,14 +872,23 @@ export const updateResellerProfile = async (req, res) => {
 export const updateCustomerProfile = async (req, res) => {
   try {
     const { id } = req.user;
-    const { fullName, email, avatarUrl, phone } = req.body;
+    const { fullName, email, avatarUrl, phone } = req.body || {};
+    if ((fullName !== undefined && (typeof fullName !== 'string' || !fullName.trim() || fullName.length > 120)) ||
+        (email != null && typeof email !== 'string') || (phone != null && typeof phone !== 'string') ||
+        (avatarUrl != null && (typeof avatarUrl !== 'string' || avatarUrl.length > 2048 || !/^https?:\/\//i.test(avatarUrl)))) {
+      return res.status(400).json({ success: false, message: 'Invalid profile details' });
+    }
+    const existing = await prisma.profile.findUnique({ where: { id }, select: { email: true, phone: true } });
+    if (!existing) return res.status(404).json({ success: false, message: 'Customer profile not found' });
     const cleanPhone = phone ? cleanPhoneNumber(phone) : '';
+    if ((email && email.trim().toLowerCase() !== existing.email?.toLowerCase()) ||
+        (phone && (!cleanPhone || cleanPhone !== cleanPhoneNumber(existing.phone)))) {
+      return res.status(400).json({ success: false, message: 'Verify a new email or phone before changing your sign-in details.' });
+    }
 
     const updateData = {};
-    if (fullName) updateData.fullName = fullName;
-    if (email) updateData.email = email.toLowerCase();
+    if (fullName) updateData.fullName = fullName.trim();
     if (avatarUrl) updateData.avatarUrl = avatarUrl;
-    if (cleanPhone) updateData.phone = cleanPhone;
 
     const profile = await prisma.profile.update({
       where: { id },

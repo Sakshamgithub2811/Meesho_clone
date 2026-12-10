@@ -103,63 +103,26 @@ export function isCustomerAuthenticated() {
  * Update Customer Profile
  */
 export async function updateCustomerProfile(updates) {
-  let session = getStoredCustomer();
-  let userObj = session?.user;
+  const session = getStoredCustomer();
+  const token = await resolveClientAuthToken();
+  if (!token) throw new Error('Sign in again to update your profile.');
 
-  if (!userObj) {
-    try {
-      const raw = localStorage.getItem(USER_KEY);
-      if (raw) userObj = JSON.parse(raw);
-    } catch {
-      // ignore localStorage parse error
-    }
-  }
+  const response = await fetch(`${API_BASE_URL}/auth/customer-profile`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(updates),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.user) throw new Error(data?.message || 'Could not update your profile.');
 
-  const cleanUpdates = {
-    ...updates,
-    phone: updates.phone ? updates.phone.toString().replace(/\D/g, '').slice(-10) : ''
-  };
-
-  const merged = { ...userObj, ...cleanUpdates };
-
-  // 1. Immediately persist to localStorage
+  const user = { ...session?.user, ...data.user };
   try {
-    localStorage.setItem(USER_KEY, JSON.stringify(merged));
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
   } catch {
-    // ignore storage quota error
+    // The server has already saved the profile.
   }
-
   notifyListeners();
-
-  try {
-    const token = session?.token || localStorage.getItem(TOKEN_KEY) || '';
-    const response = await fetch(`${API_BASE_URL}/auth/customer-profile`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(cleanUpdates),
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      if (data.user) {
-        const finalUser = {
-          ...merged,
-          ...data.user,
-          phone: data.user.phone || cleanUpdates.phone || merged.phone || ''
-        };
-        localStorage.setItem(USER_KEY, JSON.stringify(finalUser));
-        notifyListeners();
-        return finalUser;
-      }
-    }
-  } catch (e) {
-    console.warn('Could not update customer profile on server:', e);
-  }
-
-  return merged;
+  return user;
 }
 
 /**

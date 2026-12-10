@@ -13,6 +13,14 @@ COPY . .
 
 RUN npm run build
 
+# Build the React Router HTML renderer only for the internal SSR service.
+FROM builder AS ssr
+RUN npm run build:ssr
+ENV NODE_ENV=production SSR_HOST=0.0.0.0
+USER node
+EXPOSE 4180
+CMD ["node", "serve-ssr.mjs"]
+
 # ---------------------------------------------
 # Stage 2: Serve with Nginx High-Performance Web Server
 # ---------------------------------------------
