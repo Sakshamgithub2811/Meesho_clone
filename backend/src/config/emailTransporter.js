@@ -22,8 +22,8 @@ for (const p of envCandidates) {
 }
 dotenv.config();
 
-const smtpUser = process.env.SMTP_USER || "pramodlodhi2003born@gmail.com";
-const smtpPass = process.env.SMTP_PASS || "rtgichrdgjzxnkux";
+const smtpUser = process.env.SMTP_USER?.trim();
+const smtpPass = process.env.SMTP_PASS?.trim();
 const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
 const smtpPort = Number(process.env.SMTP_PORT) || 465;
 
@@ -60,7 +60,7 @@ if (hasSmtpConfig) {
         socketTimeout: 15000
       });
     }
-    console.log("📧 Email Transporter Configured with User:", smtpUser);
+    console.log("📧 Email transporter configured.");
   } catch (err) {
     console.warn("⚠️ Email Transporter Init Warning:", err.message);
   }

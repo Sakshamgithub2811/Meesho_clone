@@ -13,15 +13,14 @@ export default function PublicTrackingPage() {
   const navigate = useNavigate();
 
   const [awbInput, setAwbInput] = useState(routeAwb || '');
-  const [phoneLast4, setPhoneLast4] = useState('');
   const [tracking, setTracking] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const fetchTracking = async (targetAwb, verifyLast4) => {
+  const fetchTracking = async (targetAwb) => {
     if (!targetAwb || !targetAwb.trim()) return;
     try {
       setLoading(true);
-      const res = await logisticsApi.publicTrackByAwb(targetAwb.trim(), verifyLast4);
+      const res = await logisticsApi.publicTrackByAwb(targetAwb.trim());
       if (res.success) {
         setTracking(res.data);
       }
@@ -37,7 +36,7 @@ export default function PublicTrackingPage() {
     if (routeAwb) {
       Promise.resolve().then(() => {
         setAwbInput(routeAwb);
-        fetchTracking(routeAwb, '');
+        fetchTracking(routeAwb);
       });
     }
   }, [routeAwb]);
@@ -46,16 +45,7 @@ export default function PublicTrackingPage() {
     e.preventDefault();
     if (!awbInput.trim()) return;
     navigate(`/track/${encodeURIComponent(awbInput.trim())}`);
-    fetchTracking(awbInput.trim(), phoneLast4);
-  };
-
-  const handleUnlockOtp = (e) => {
-    e.preventDefault();
-    if (!/^\d{4}$/.test(phoneLast4.trim())) {
-      toast.error('Enter the last 4 digits of your registered mobile number.');
-      return;
-    }
-    fetchTracking(tracking?.awbNumber || awbInput, phoneLast4.trim());
+    fetchTracking(awbInput.trim());
   };
 
   return (
@@ -67,7 +57,7 @@ export default function PublicTrackingPage() {
           </div>
           <div>
             <span className="font-black text-base text-gray-900">MShoppy Express</span>
-            <span className="text-xs text-gray-500 block">Real-Time Shipment & Delivery OTP Tracker</span>
+            <span className="text-xs text-gray-500 block">Real-Time Shipment Tracking</span>
           </div>
         </Link>
         <div className="flex gap-3 text-xs font-bold">
@@ -123,30 +113,9 @@ export default function PublicTrackingPage() {
                       <KeyRound className="w-4 h-4" />
                       4-Digit Delivery OTP Required at Doorstep
                     </div>
-                    {tracking.deliveryOtp ? (
-                      <div className="flex items-center justify-between flex-wrap gap-2">
-                        <span className="text-xs text-gray-700">
-                          Share this code ONLY with Delivery Rider <strong>{tracking.riderName || ''}</strong> upon receiving your parcel:
-                        </span>
-                        <span className="px-4 py-1.5 rounded-xl bg-[#b7004d] text-white font-mono text-lg font-black tracking-[0.4em]">
-                          {tracking.deliveryOtp}
-                        </span>
-                      </div>
-                    ) : (
-                      <form onSubmit={handleUnlockOtp} className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs text-gray-700">Verify last 4 digits of your phone ({tracking.destinationSummary?.maskedPhone}):</span>
-                        <Input
-                          maxLength={4}
-                          value={phoneLast4}
-                          onChange={(e) => setPhoneLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                          placeholder="Last 4 digits"
-                          className="h-9 w-32 text-xs font-mono bg-white rounded-xl"
-                        />
-                        <Button type="submit" size="sm" className="h-9 rounded-xl text-xs bg-[#b7004d] text-white">
-                          View My OTP
-                        </Button>
-                      </form>
-                    )}
+                    <p className="text-xs text-gray-700">
+                      Open your order in your account to view its delivery OTP. Share the code with the rider when you receive your parcel.
+                    </p>
                   </div>
                 )}
 
@@ -154,7 +123,7 @@ export default function PublicTrackingPage() {
                   <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-900">
                     <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
                     <span>
-                      Delivered to <strong>{tracking.proofOfDelivery.receiverName}</strong> ({tracking.proofOfDelivery.receiverRelation}) • OTP Verified ✅
+                      Delivered to <strong>{tracking.proofOfDelivery.receiverName}</strong> ({tracking.proofOfDelivery.receiverRelation}){tracking.proofOfDelivery.otpVerified && ' • OTP verified'}
                     </span>
                   </div>
                 )}

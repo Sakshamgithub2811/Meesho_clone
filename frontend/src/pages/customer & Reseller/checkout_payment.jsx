@@ -601,7 +601,8 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
       const checkoutItems = cartItems.map(item => ({
         productId: item.productId,
         quantity: item.quantity,
-        size: item.size || ''
+        size: item.size || '',
+        affiliateMargin: Math.max(0, Number(item.affiliateMargin || affiliateMargin) || 0)
       }));
 
       // 1. Create authoritative Razorpay Order on backend
@@ -613,6 +614,8 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
           couponCode: appliedCoupon?.code || undefined,
           resellerMargin: resellerMarginTotal > 0 ? resellerMarginTotal : undefined,
           shippingAddress: address,
+          referralCode: localStorage.getItem('mshoppy_referral_code') || undefined,
+          orderPayload: { customerEmail: targetCustomerEmail },
           amount: finalAmount,
           currency: 'INR',
           receipt: `rcpt_${Date.now()}`,

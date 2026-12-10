@@ -96,7 +96,7 @@ export const loginStandalonePortal = async (req, res) => {
     }
 
     // HUB_MANAGER portal
-    if (!['ADMIN', 'LOGISTICS_MANAGER'].includes(role)) {
+    if (!['ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(role)) {
       return res.status(403).json({
         success: false,
         message: 'Access Denied: Hub Manager or Admin role required for /logistics control tower.',
@@ -250,19 +250,19 @@ export const createRiderByManager = async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const initialPassword = password && password.trim().length >= 6 ? password.trim() : 'Rider@123';
+    const initialPassword = typeof password === 'string' ? password.trim() : '';
+    if (initialPassword.length < 12 || initialPassword.length > 128) {
+      return res.status(400).json({ success: false, message: 'Provide an initial rider password of 12 to 128 characters.' });
+    }
 
     let firebaseUid = null;
     if (admin?.auth) {
       try {
-        const existingFb = await admin.auth().getUserByEmail(cleanEmail);
-        firebaseUid = existingFb.uid;
-        if (password && password.trim().length >= 6) {
-          await admin.auth().updateUser(firebaseUid, {
-            password: password.trim(),
-            displayName: fullName.trim(),
-          });
-        }
+        await admin.auth().getUserByEmail(cleanEmail);
+        return res.status(409).json({
+          success: false,
+          message: 'This identity is already registered. Use rider approval or the account recovery flow.',
+        });
       } catch (err) {
         if (err.code === 'auth/user-not-found') {
           const createdFb = await admin.auth().createUser({
@@ -344,7 +344,7 @@ export const createRiderByManager = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: `Rider "${fullName.trim()}" onboarded & activated! Login Password: ${initialPassword}`,
+      message: `Rider "${fullName.trim()}" onboarded & activated.`,
       data: result.rider,
     });
   } catch (error) {

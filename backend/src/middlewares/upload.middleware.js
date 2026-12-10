@@ -70,7 +70,7 @@ const fileFilter = (req, file, cb) => {
 };
 
 export const uploadProductMedia = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
   limits: {
     fileSize: 5 * 1024 * 1024, // 5MB per file
@@ -85,7 +85,6 @@ const assetFileFilter = (req, file, cb) => {
     'image/png',
     'image/webp',
     'image/jpg',
-    'image/svg+xml',
     'application/pdf',
     'text/csv'
   ];

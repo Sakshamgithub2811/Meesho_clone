@@ -1,20 +1,13 @@
 import axios from 'axios';
 import { API_BASE } from '../config/apiConfig';
-import { auth } from '../utils/firebase';
+import { resolveClientAuthToken } from '../utils/authToken';
 
 const LOGISTICS_BASE = `${API_BASE}/logistics`;
 
 async function getAuthHeaders() {
-  let token = null;
-  if (typeof auth.authStateReady === 'function') {
-    await auth.authStateReady().catch(() => {});
-  }
-  if (auth.currentUser) {
-    token = await auth.currentUser.getIdToken().catch(() => null);
-  }
-  if (!token) {
-    token = localStorage.getItem('adminToken') || localStorage.getItem('token');
-  }
+  const path = typeof window === 'undefined' ? '' : window.location.pathname;
+  const portal = path.startsWith('/admin') ? 'admin' : path.startsWith('/rider') ? 'rider' : 'logistics';
+  const token = await resolveClientAuthToken(portal);
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 

@@ -442,13 +442,13 @@ export const resolveNdrCase = async (req, res) => {
 export const submitProofOfDelivery = async (req, res) => {
   try {
     const { id } = req.params;
-    const { receiverName, receiverRelation, receiverPhone, otpVerified } = req.body;
+    const { receiverName, receiverRelation, receiverPhone, deliveryOtp } = req.body;
     const result = await recordProofOfDelivery({
       shipmentId: id,
       receiverName,
       receiverRelation,
       receiverPhone,
-      otpVerified,
+      deliveryOtp,
     });
 
     return res.status(200).json({

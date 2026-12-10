@@ -375,6 +375,7 @@ function createMockPaymentEnv({
       },
     },
     wallet: {
+      findUnique: async ({ where }) => state.wallets.get(where.userId) || null,
       update: async ({ where, data }) => {
         const w = Array.from(state.wallets.values()).find((x) => x.id === where.id || x.userId === where.userId);
         if (w && data?.balance?.increment) w.balance += data.balance.increment;
@@ -1176,6 +1177,7 @@ test('HTTP route integration: /api/v1/payment/razorpay/verify enforces auth + Ra
         order: prisma.order,
         cartItem: prisma.cartItem,
         coupon: prisma.coupon,
+        razorpayCheckout: prisma.razorpayCheckout,
         $transaction: prisma.$transaction,
       };
       prisma.profile = env.mockPrisma.profile;
@@ -1183,6 +1185,7 @@ test('HTTP route integration: /api/v1/payment/razorpay/verify enforces auth + Ra
       prisma.order = env.mockPrisma.order;
       prisma.cartItem = env.mockPrisma.cartItem;
       prisma.coupon = env.mockPrisma.coupon;
+      prisma.razorpayCheckout = { findUnique: async () => null };
       prisma.$transaction = env.mockPrisma.$transaction;
 
       const gwMock = mock.method(paymentController.paymentGateway, 'getRazorpayClient', () => env.mockRzpClient);
@@ -1546,7 +1549,7 @@ test('verifyRazorpayPayment: rejects uncaptured payment status, non-INR payment 
   );
 });
 
-test('createRazorpayOrder & verifyRazorpayPayment: validate resellerMargin bounds and record referral attribution without premature wallet credit', async () => {
+test('createRazorpayOrder & verifyRazorpayPayment: validate resellerMargin bounds and record referral attribution and credit the captured margin exactly once', async () => {
   await withEnv({ RAZORPAY_KEY_ID: TEST_RZP_KEY_ID, RAZORPAY_KEY_SECRET: TEST_RZP_SECRET }, async () => {
     // 1. Negative or excessive resellerMargin rejected with 400
     {
@@ -1587,6 +1590,8 @@ test('createRazorpayOrder & verifyRazorpayPayment: validate resellerMargin bound
           method: 'upi',
         }),
       });
+      env.mockPrisma.walletTransaction.findMany = async ({ where }) => env.state.walletTransactions
+        .filter((transaction) => transaction.walletId === where.walletId && transaction.orderId === where.orderId);
       const { createRazorpayOrder, verifyRazorpayPayment } = getHandlers(env);
 
       const createRes = createMockRes();
@@ -1623,7 +1628,7 @@ test('createRazorpayOrder & verifyRazorpayPayment: validate resellerMargin bound
         },
         verifyRes
       );
-      assert.equal(verifyRes.statusCode, 200);
+      assert.equal(verifyRes.statusCode, 200, JSON.stringify(verifyRes.body));
       assert.equal(verifyRes.body.data.totalAmount, 599);
       assert.equal(verifyRes.body.data.resellerMargin, 100);
       assert.equal(verifyRes.body.data.shippingAddress.resellerMargin, 100);
@@ -1632,7 +1637,8 @@ test('createRazorpayOrder & verifyRazorpayPayment: validate resellerMargin bound
       assert.equal(env.state.referrals[0].referrerId, 'cust_2');
       assert.equal(env.state.referrals[0].referredId, 'cust_1');
       assert.equal(env.state.referrals[0].rewardAmount, 0);
-      assert.equal(env.state.wallets.get('cust_2').balance, 0, 'Must NOT credit wallet prematurely before delivery');
+      assert.equal(env.state.wallets.get('cust_2').balance, 100);
+      assert.equal(env.state.walletTransactions.filter((transaction) => transaction.type === 'credit').length, 1);
     }
   });
 });

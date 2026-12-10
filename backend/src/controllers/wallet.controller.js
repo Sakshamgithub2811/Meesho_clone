@@ -216,6 +216,8 @@ export const requestWithdrawal = async (req, res) => {
           walletId: wallet.id,
           amount: numAmount,
           type: 'debit',
+          withdrawalStatus: 'PENDING',
+          withdrawalFromBalance: true,
           description: `Withdrawal Request: PENDING | Method: ${method.toUpperCase()} | Dest: ${destination}`
         }
       });

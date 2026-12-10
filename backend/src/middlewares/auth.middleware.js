@@ -80,6 +80,8 @@ export function createAuthMiddleware(deps = {}) {
         });
       }
 
+      req.adminPermissions = staffGate.permissions;
+
       let parentSupplier = undefined;
       if (profile && normalizeRole(profile.role) === 'SUPPLIER' && profile.parentSupplierId) {
         parentSupplier = await prismaClient.profile.findFirst({
@@ -162,6 +164,17 @@ export const authorizeRole = (...allowedRoles) => {
     return next();
   };
 };
+
+export function authorizeAdminPermission(permission) {
+  return (req, res, next) => {
+    const permissions = req.adminPermissions;
+    if (permissions?.includes('ALL') || permissions?.includes(permission) ||
+        (!permissions && process.env.NODE_ENV !== 'production' && getEffectiveRoles(req.user?.role).includes('ADMIN'))) {
+      return next();
+    }
+    return res.status(403).json({ success: false, error: 'The current staff role does not allow this action' });
+  };
+}
 
 // Aliases for compatibility across existing routes
 export const authenticateToken = verifyAuth;

@@ -49,10 +49,11 @@ jobs:
         run: npm run lint:syntax
 
       - name: Run backend test suite
+        env:
+          NODE_ENV: test
         run: npm test
 
       - name: Backend security audit (high/critical advisories)
-        continue-on-error: true
         run: npm audit --audit-level=high
 
   postgres-schema-check:
@@ -89,15 +90,22 @@ jobs:
       - name: Install backend dependencies
         run: npm ci
 
-      - name: Push baseline schema & test idempotent SQL migration
+      - name: Deploy migrations to a fresh database
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/meesho_ci?schema=public
           DIRECT_URL: postgresql://postgres@localhost:5432/meesho_ci?schema=public
         run: |
-          npx prisma db push --skip-generate
-          npx prisma db execute --file prisma/migrations/20261210040937_serverless_persistence_and_reverse_logistics/migration.sql --schema prisma/schema.prisma
-          npx prisma migrate resolve --applied 20261210040937_serverless_persistence_and_reverse_logistics
+          npx prisma migrate deploy
           npx prisma migrate status
+
+      - name: Verify concurrent transactions and checkout lifecycles
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/meesho_ci?schema=public
+          DIRECT_URL: postgresql://postgres@localhost:5432/meesho_ci?schema=public
+          MEESHO_EPHEMERAL_DB: 'true'
+          NODE_ENV: test
+          ENABLE_REDIS: 'false'
+        run: node --test tests/productionReadiness.postgres.js tests/checkoutLifecycle.postgres.js
 
   frontend-quality:
     name: Frontend Lint, Unit Tests & Production Build
@@ -129,8 +137,14 @@ jobs:
         run: npm run build
 
       - name: Frontend security audit (high/critical advisories)
-        continue-on-error: true
         run: npm audit --audit-level=high
+
+  vps-release-check:
+    name: VPS release ordering and readiness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/tests/test_vps_release.py
 
   docker-build-check:
     name: Docker Image Build Verification

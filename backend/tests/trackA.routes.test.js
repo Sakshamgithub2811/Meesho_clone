@@ -165,7 +165,7 @@ function createInitialDbState() {
       'admin_1',
       {
         id: 'admin_1',
-        email: 'sakshamshrivastava2811@gmail.com',
+        email: 'configured-owner@example.test',
         phone: '9999999999',
         fullName: 'Platform Admin',
         role: 'ADMIN',
@@ -675,10 +675,14 @@ function hydrateProfile(state, profile) {
 
 async function withMockServer(fn) {
   const state = createInitialDbState();
+  const prevNodeEnv = process.env.NODE_ENV;
   const prevJwtSecret = process.env.JWT_SECRET;
+  const prevOwnerEmail = process.env.PLATFORM_OWNER_EMAIL;
   const prevRzpKey = process.env.RAZORPAY_KEY_ID;
   const prevRzpSecret = process.env.RAZORPAY_KEY_SECRET;
+  process.env.NODE_ENV = 'test';
   process.env.JWT_SECRET = TEST_JWT_SECRET;
+  process.env.PLATFORM_OWNER_EMAIL = 'configured-owner@example.test';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_mock_key';
   process.env.RAZORPAY_KEY_SECRET = 'rzp_test_mock_secret';
 
@@ -703,6 +707,7 @@ async function withMockServer(fn) {
     coupon: prisma.coupon,
     codOtpVerification: prisma.codOtpVerification,
     loginOtp: prisma.loginOtp,
+    razorpayCheckout: prisma.razorpayCheckout,
     platformSettingsConfig: prisma.platformSettingsConfig,
     staffRoleConfig: prisma.staffRoleConfig,
     adminAuditLog: prisma.adminAuditLog,
@@ -1193,6 +1198,7 @@ async function withMockServer(fn) {
   txClient.referral = prisma.referral;
   txClient.codOtpVerification = prisma.codOtpVerification;
 
+  prisma.razorpayCheckout = { findUnique: async () => null };
   prisma.loginOtp = {
     upsert: async ({ where, update, create }) => {
       const existing = state.loginOtps.get(where.email);
@@ -1214,6 +1220,8 @@ async function withMockServer(fn) {
       return row || null;
     },
   };
+
+  txClient.loginOtp = prisma.loginOtp;
 
   prisma.platformSettingsConfig = {
     findUnique: async ({ where }) => {
@@ -1429,8 +1437,12 @@ async function withMockServer(fn) {
     mailMock.mock.restore();
     rzpMock.mock.restore();
     Object.assign(prisma, savedPrisma);
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
     if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = prevJwtSecret;
+    if (prevOwnerEmail === undefined) delete process.env.PLATFORM_OWNER_EMAIL;
+    else process.env.PLATFORM_OWNER_EMAIL = prevOwnerEmail;
     if (prevRzpKey === undefined) delete process.env.RAZORPAY_KEY_ID;
     else process.env.RAZORPAY_KEY_ID = prevRzpKey;
     if (prevRzpSecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
@@ -1816,7 +1828,7 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
   await withMockServer(async ({ state, request, tokenFor, firebaseTokenFor }) => {
     // 1. Unauthenticated / credential-free login & register attempts MUST be rejected with 401
     for (const [path, body] of [
-      ['/admin-auth/login', { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' }],
+      ['/admin-auth/login', { firebaseUid: 'admin_1', email: 'configured-owner@example.test' }],
       ['/admin-auth/register', { firebaseUid: 'evil_adm', email: 'evil_adm@example.com', fullName: 'Evil' }],
       ['/dropshipper/auth/login', { firebaseUid: 'drop_a', email: 'drop_a@store.com' }],
       ['/dropshipper/auth/register', { firebaseUid: 'drop_a', email: 'drop_a@store.com' }],
@@ -1845,7 +1857,7 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
     // 2. Spoofed firebaseUid mismatch with another user's valid Firebase token -> 403
     const custAFb = firebaseTokenFor({ uid: 'cust_a', email: 'cust_a@example.com', email_verified: true });
     assert.equal(
-      (await request('POST', '/admin-auth/login', { token: custAFb, body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' } })).status,
+      (await request('POST', '/admin-auth/login', { token: custAFb, body: { firebaseUid: 'admin_1', email: 'configured-owner@example.test' } })).status,
       403
     );
     assert.equal(
@@ -1853,28 +1865,28 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
       403
     );
     assert.equal(
-      (await request('POST', '/user/auth/login', { token: custAFb, body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' } })).status,
+      (await request('POST', '/user/auth/login', { token: custAFb, body: { firebaseUid: 'admin_1', email: 'configured-owner@example.test' } })).status,
       403
     );
 
     // 3. Unverified email_verified: false Firebase token MUST NOT match admin_1 / drop_a / sup_a by email
     const unverifiedAdminFb = firebaseTokenFor({
       uid: 'attacker_uid_1',
-      email: 'sakshamshrivastava2811@gmail.com',
+      email: 'configured-owner@example.test',
       email_verified: false,
     });
     const unverifiedAdminAttempt = await request('POST', '/admin-auth/login', {
       token: unverifiedAdminFb,
-      body: { firebaseUid: 'attacker_uid_1', email: 'sakshamshrivastava2811@gmail.com' },
+      body: { firebaseUid: 'attacker_uid_1', email: 'configured-owner@example.test' },
     });
     assert.notEqual(unverifiedAdminAttempt.status, 200);
     assert.equal(unverifiedAdminAttempt.body?.token, undefined);
 
     // 4. Verified Firebase tokens succeed on Firebase-backed login portals & issue HS256 JWTs
-    const adminFb = firebaseTokenFor({ uid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com', email_verified: true });
+    const adminFb = firebaseTokenFor({ uid: 'admin_1', email: 'configured-owner@example.test', email_verified: true });
     const adminLogin = await request('POST', '/admin-auth/login', {
       token: adminFb,
-      body: { firebaseUid: 'admin_1', email: 'sakshamshrivastava2811@gmail.com' },
+      body: { firebaseUid: 'admin_1', email: 'configured-owner@example.test' },
     });
     assert.equal(adminLogin.status, 200);
     assert.ok(adminLogin.body.token);
@@ -1977,7 +1989,7 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
     state.profiles.delete('admin_1');
     const unverifiedMasterRegFb = firebaseTokenFor({
       uid: 'unverified_master_1',
-      email: 'sakshamshrivastava2811@gmail.com',
+      email: 'configured-owner@example.test',
       email_verified: false,
     });
     const unverifiedMasterReg = await request('POST', '/admin-auth/register', {
@@ -2025,24 +2037,16 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
     assert.equal(affSync.status, 200);
     assert.ok(affSync.body.token);
 
-    // 6. Server-stored OTP login on /auth/send-otp -> /auth/reseller-login & /auth/customer-login (single-use)
+    // Phone OTP requires the managed identity provider and new resellers require approved KYC.
     const sendResOtp = await request('POST', '/auth/send-otp', { body: { phone: '9333333333' } });
-    assert.equal(sendResOtp.status, 200);
-    assert.equal(sendResOtp.body.otp, undefined, 'send-otp must never leak plaintext OTP in response');
-    const storedResOtp = state.codOtps.get('auth:phone:9333333333')?.otp;
-    assert.ok(storedResOtp, 'OTP must be persisted in CodOtpVerification');
-
-    const resOtpLogin = await request('POST', '/auth/reseller-login', {
-      body: { phone: '9333333333', otp: storedResOtp },
+    assert.equal(sendResOtp.status, 400);
+    assert.equal(state.codOtps.has('auth:phone:9333333333'), false);
+    const prospectiveReseller = firebaseTokenFor({ uid: 'new_reseller', phone_number: '+919333333333' });
+    const resellerSignup = await request('POST', '/auth/reseller-login', {
+      token: prospectiveReseller, body: { phone: '9333333333' },
     });
-    assert.equal(resOtpLogin.status, 200);
-    assert.ok(resOtpLogin.body.token);
-    assert.equal(resOtpLogin.body.user.role, 'RESELLER');
-    // Replay of same OTP must fail
-    assert.equal(
-      (await request('POST', '/auth/reseller-login', { body: { phone: '9333333333', otp: storedResOtp } })).status,
-      401
-    );
+    assert.equal(resellerSignup.status, 403);
+    assert.equal(state.profiles.has('new_reseller'), false);
 
     // 7. supplierAuth1.controller.js: password branch & Firebase fallback branch
     const supLogin = await request('POST', '/supplier/auth/login', {
@@ -2086,11 +2090,11 @@ test('server login endpoints require cryptographic proof (Firebase Bearer token,
     );
 
     const adminOtpReq = await request('POST', '/user/auth/send-login-otp', {
-      body: { email: 'sakshamshrivastava2811@gmail.com' },
+      body: { email: 'configured-owner@example.test' },
     });
     assert.equal(adminOtpReq.status, 200);
     const adminOtpVerify = await request('POST', '/user/auth/verify-login-otp', {
-      body: { email: 'sakshamshrivastava2811@gmail.com', otp: adminOtpReq.body.devOtp },
+      body: { email: 'configured-owner@example.test', otp: adminOtpReq.body.devOtp },
     });
     assert.equal(adminOtpVerify.status, 403, 'ADMIN accounts must be rejected from passwordless email OTP login');
 

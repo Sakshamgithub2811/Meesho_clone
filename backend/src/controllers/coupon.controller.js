@@ -1,5 +1,6 @@
 // backend/src/controllers/coupon.controller.js
 import prisma from '../config/prisma.js';
+import { getReferralCouponDiscount } from '../utils/referralCoupon.util.js';
 
 /**
  * 1. GET ALL ACTIVE COUPONS (For Customers at Checkout)
@@ -58,46 +59,27 @@ export const validateCoupon = async (req, res) => {
       where: { code: cleanCode }
     });
 
-    if (!coupon || !coupon.isActive) {
-      // Check if it's a valid friend referral invite code (e.g. MSHOPPY + user code)
-      const isRefCode = cleanCode.startsWith('MSHOPPY') || cleanCode.startsWith('REF');
-      if (isRefCode) {
-        const phoneSuffix = cleanCode.replace(/^MSHOPPY/, '');
-        const referrer = await prisma.profile.findFirst({
-          where: {
-            OR: [
-              { storeName: cleanCode },
-              ...(phoneSuffix.length >= 4 ? [{ phone: { endsWith: phoneSuffix } }] : [])
-            ]
-          }
-        });
-
-          if (referrer) {
-            const discount = Math.min(Math.round(total * 0.40), 100); // Flat 40% discount up to ₹100 (MShoppy referral offer)
-            return res.status(200).json({
-              success: true,
-              valid: true,
-              message: `🎉 Friend Referral Code "${cleanCode}" Applied! 40% OFF saved ₹${discount}`,
-              data: {
-                id: `ref_${cleanCode}`,
-                code: cleanCode,
-                type: 'PERCENT',
-                value: 40,
-                discountAmount: discount,
-                isReferralCode: true,
-                description: 'Friend Invite 40% OFF (Up to ₹100)'
-              }
-            });
-          }
-        }
-
-        return res.status(400).json({
-          success: false,
-          valid: false,
-          message: `Coupon or Referral code "${cleanCode}" is invalid or does not exist.`
+    if (!coupon) {
+      const discount = await getReferralCouponDiscount(prisma, cleanCode, total, req.user?.id);
+      if (discount > 0) {
+        return res.status(200).json({
+          success: true,
+          valid: true,
+          message: 'First-order referral discount applied',
+          data: {
+            id: `ref_${cleanCode}`,
+            code: cleanCode,
+            type: 'PERCENT',
+            value: 40,
+            discountAmount: discount,
+            isReferralCode: true,
+          },
         });
       }
+      return res.status(400).json({ success: false, valid: false, message: 'Coupon is invalid or ineligible' });
+    }
 
+      if (!coupon.isActive) return res.status(400).json({ success: false, valid: false, message: 'Coupon is inactive' });
       // Check expiration
       if (new Date(coupon.expiresAt) <= new Date()) {
         return res.status(400).json({
@@ -164,37 +146,15 @@ export const validateCoupon = async (req, res) => {
   /**
    * 3. SERVER-SIDE HELPER: Calculate verified coupon discount for Orders
    */
-  export const calculateCouponDiscount = async (code, cartTotal) => {
+  export const calculateCouponDiscount = async (code, cartTotal, { userId, client = prisma } = {}) => {
     if (!code || typeof code !== 'string') return 0;
     const cleanCode = code.trim().toUpperCase();
     const total = parseFloat(cartTotal) || 0;
 
     try {
-      const coupon = await prisma.coupon.findUnique({
-        where: { code: cleanCode }
-      });
-
-      if (!coupon || !coupon.isActive) {
-        // Also support friend referral invite codes (e.g. MSHOPPY... or REF...)
-        const isRefCode = cleanCode.startsWith('MSHOPPY') || cleanCode.startsWith('REF');
-        if (isRefCode) {
-          const phoneSuffix = cleanCode.replace(/^MSHOPPY/, '');
-          const referrer = await prisma.profile.findFirst({
-            where: {
-              OR: [
-                { storeName: cleanCode },
-                ...(phoneSuffix.length >= 4 ? [{ phone: { endsWith: phoneSuffix } }] : [])
-              ]
-            }
-          });
-
-          if (referrer) {
-            // Flat 40% discount up to ₹100 (MShoppy friend referral offer)
-            return Math.min(Math.round(total * 0.40), 100);
-          }
-        }
-        return 0;
-      }
+      const coupon = await client.coupon.findUnique({ where: { code: cleanCode } });
+      if (!coupon) return getReferralCouponDiscount(client, cleanCode, total, userId);
+      if (!coupon.isActive) return 0;
 
       if (new Date(coupon.expiresAt) <= new Date()) return 0;
       if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) return 0;

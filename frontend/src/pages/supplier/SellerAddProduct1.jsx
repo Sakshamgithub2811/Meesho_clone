@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
 import supplierApiService, { clearAuthSession, getCurrentSupplier } from '../../services/supplierApiService';
-import { supabase } from '../../utils/supabase';
 import { auth } from '../../utils/firebase';
 import { signOut } from 'firebase/auth';
 import { toast } from 'sonner';
@@ -950,44 +949,8 @@ export default function SellerAddProduct1({ onNavigate, embedded = false, onNavi
       };
 
       // 1. Submit product to backend API (handles file writing and deduplication)
-      const createdProduct = await supplierApiService.createSupplierProduct(payload);
-
-      const isHeldUnderReview = formData.categorySlug === 'CUSTOM' || createdProduct?.isUnderReview || createdProduct?.category?.status === 'PENDING';
-
-      // 2. Direct Supabase sync with the final images & video (ONLY sync to live catalog if category is approved)
-      if (!isHeldUnderReview) {
-        try {
-          if (supabase) {
-            const syncedImages = createdProduct?.images || payload.images;
-            await supabase.from('products').insert([
-              {
-                title: payload.title,
-                description: payload.description,
-                price: payload.price,
-                stock: payload.stock,
-                images: syncedImages,
-                category_slug: payload.categorySlug,
-                sizes: payload.sizes,
-                colors: payload.colors,
-                thickness: payload.thickness,
-                supplier_name: supplierDisplayName,
-                video_url: payload.videoUrl,
-                video_type: payload.videoType,
-              }
-            ]).select().catch(() => {});
-          }
-        } catch (sbErr) {
-          console.warn('Supabase client insert note:', sbErr);
-        }
-      }
-
-      if (isHeldUnderReview) {
-        toast.info(
-          `⏳ Custom category "${formData.customCategory.trim() || selectedCategory}" is under review. This product is saved as "Under Review" and will automatically be added to live catalog once approved by Admin.`
-        );
-      } else {
-        toast.success(`🎉 Product "${formData.title}" published successfully to live catalog${videoUrl ? ' with product video' : ''}!`);
-      }
+      await supplierApiService.createSupplierProduct(payload);
+      toast.info(`Product "${formData.title}" submitted for catalog approval.`);
 
       setTimeout(() => {
         handleNav('/supplier-inventory1');

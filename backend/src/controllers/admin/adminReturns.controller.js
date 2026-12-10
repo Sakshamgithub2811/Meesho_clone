@@ -1,3 +1,4 @@
+import { clawbackAffiliateMarginInTx } from '../../utils/affiliateSettlement.util.js';
 import prisma from '../../config/prisma.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import { formatSpfClaimRecord, summarizeSpfClaims } from '../../utils/storeAudit.util.js';
@@ -185,7 +186,7 @@ export const updateReturnStatus = async (req, res) => {
 
     const validStatuses = ['requested', 'approved', 'picked_up', 'refunded', 'rejected'];
 
-    if (!status || !validStatuses.includes(status.toLowerCase())) {
+    if (typeof status !== 'string' || !validStatuses.includes(status.toLowerCase())) {
       return res.status(400).json({
         success: false,
         message: `Invalid status. Allowed values: ${validStatuses.join(', ')}`
@@ -193,6 +194,10 @@ export const updateReturnStatus = async (req, res) => {
     }
 
     const lowerStatus = status.toLowerCase();
+    if (lowerStatus === 'refunded' && req.adminPermissions &&
+        !req.adminPermissions.includes('ALL') && !req.adminPermissions.includes('finance')) {
+      return res.status(403).json({ success: false, message: 'Finance permission is required to issue refunds' });
+    }
 
     // 1. Fetch existing ReturnRequest record
     const existingReturn = await prisma.returnRequest.findUnique({
@@ -226,9 +231,36 @@ export const updateReturnStatus = async (req, res) => {
 
     // 2. Process status update with atomic database transaction
     const result = await prisma.$transaction(async (tx) => {
-      // A. Update ReturnRequest status
-      const updatedReturn = await tx.returnRequest.update({
+      const current = await tx.returnRequest.findUnique({
         where: { id },
+        include: { order: true },
+      });
+      if (!current || current.status === 'refunded') {
+        throw Object.assign(new Error('Return has already been processed'), { statusCode: 409 });
+      }
+      let refundAmt = 0;
+      if (lowerStatus === 'refunded') {
+        const order = current.order;
+        if (!current.refundEligible || order?.paymentStatus !== 'PAID') {
+          throw Object.assign(new Error('Refund requires an eligible return and confirmed payment'), { statusCode: 409 });
+        }
+        const address = typeof order.shippingAddress === 'string'
+          ? JSON.parse(order.shippingAddress)
+          : order.shippingAddress;
+        if (address?.wholesaleCost != null) {
+          throw Object.assign(new Error('Dropshipper returns require manual settlement reconciliation'), { statusCode: 409 });
+        }
+        const cap = Number(order.totalAmount);
+        const requested = customRefundAmount === undefined ? cap : Number(customRefundAmount);
+        refundAmt = Math.round(requested * 100) / 100;
+        if (typeof customRefundAmount === 'boolean' || !Number.isFinite(refundAmt) ||
+            refundAmt <= 0 || requested > cap || refundAmt > cap) {
+          throw Object.assign(new Error('Refund amount must be positive and within the amount paid'), { statusCode: 400 });
+        }
+      }
+
+      const updatedReturn = await tx.returnRequest.update({
+        where: { id, status: current.status },
         data: {
           status: lowerStatus,
           ...(adminNotes !== undefined ? { adminNotes } : {}),
@@ -250,18 +282,18 @@ export const updateReturnStatus = async (req, res) => {
       // B. Synchronize Order status based on return state
       if (updatedReturn.orderId) {
         if (lowerStatus === 'refunded') {
-          await tx.order.update({
-            where: { id: updatedReturn.orderId },
-            data: {
-              orderStatus: 'REFUNDED',
-              paymentStatus: 'REFUNDED'
-            }
+          const refundedOrder = await tx.order.updateMany({
+            where: { id: updatedReturn.orderId, paymentStatus: 'PAID' },
+            data: { orderStatus: 'REFUNDED', paymentStatus: 'REFUNDED' },
           });
-
-          // C. Compute refund amount (custom or entire order amount)
-          const refundAmt = customRefundAmount !== undefined && !isNaN(parseFloat(customRefundAmount))
-            ? parseFloat(customRefundAmount)
-            : (updatedReturn.order?.totalAmount || 0);
+          if (refundedOrder.count !== 1) {
+            throw Object.assign(new Error('Payment has already been refunded'), { statusCode: 409 });
+          }
+          await tx.orderItem.updateMany({
+            where: { orderId: updatedReturn.orderId },
+            data: { itemStatus: 'REFUNDED' },
+          });
+          await clawbackAffiliateMarginInTx(tx, updatedReturn.orderId);
 
           const customerId = updatedReturn.order?.userId;
 
@@ -366,6 +398,9 @@ export const updateReturnStatus = async (req, res) => {
       ...(result.reversePickup ? { reversePickup: result.reversePickup } : {}),
     });
   } catch (error) {
+    if (['P2034', 'P2025'].includes(error?.code)) {
+      return res.status(409).json({ success: false, message: 'Return changed concurrently. Retry the operation.' });
+    }
     if (error?.statusCode) {
       return res.status(error.statusCode).json({
         success: false,

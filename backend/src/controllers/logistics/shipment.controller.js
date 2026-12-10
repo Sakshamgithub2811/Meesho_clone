@@ -10,8 +10,13 @@ import {
 export const getShipments = async (req, res) => {
   try {
     const { page = 1, limit = 20, status, search, partnerId, warehouseId } = req.query;
-    const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
-    const take = parseInt(limit, 10);
+    const pageNumber = Number(page);
+    const take = Number(limit);
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > 10000 ||
+        !Number.isInteger(take) || take < 1 || take > 100) {
+      return res.status(400).json({ success: false, message: 'Page must be 1–10,000 and limit must be 1–100' });
+    }
+    const skip = (pageNumber - 1) * take;
 
     const where = { isDeleted: false };
     if (status && status !== 'ALL') where.status = status;
@@ -47,7 +52,7 @@ export const getShipments = async (req, res) => {
       count: shipments.length,
       pagination: {
         total: totalCount,
-        page: parseInt(page, 10),
+        page: pageNumber,
         totalPages: Math.ceil(totalCount / take),
       },
       data: shipments,
@@ -116,6 +121,10 @@ export const updateShipmentStatus = async (req, res) => {
 
     if (!status) {
       return res.status(400).json({ success: false, message: 'Status is required.' });
+    }
+
+    if (String(status).toUpperCase() === 'DELIVERED') {
+      return res.status(400).json({ success: false, message: 'Record proof of delivery with the recipient OTP.' });
     }
 
     const updated = await ShipmentService.updateStatus({

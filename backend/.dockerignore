@@ -7,3 +7,7 @@ npm-debug.log
 uploads
 tmp
 dist
+*.log
+**/*serviceAccount*.json
+tests
+test-*.js

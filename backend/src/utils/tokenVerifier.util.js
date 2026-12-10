@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import admin from '../config/firebaseAdmin.js';
+import { isPlatformOwnerEmail } from '../config/platformOwner.js';
 
 const BASE64URL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
 
@@ -445,7 +446,7 @@ export function buildVerifiedFallbackUser(verified, { useCleanUid = false, email
 export async function verifyAdminStaffGate(prismaClient, profile, verified) {
   if (!profile) return { allowed: true };
   const roleUpper = String(profile.role || '').trim().toUpperCase();
-  if (!['ADMIN', 'SUPER_ADMIN', 'LOGISTICS_ADMIN'].includes(roleUpper)) {
+  if (!['ADMIN', 'SUPER_ADMIN'].includes(roleUpper)) {
     return { allowed: true };
   }
 
@@ -453,12 +454,13 @@ export async function verifyAdminStaffGate(prismaClient, profile, verified) {
   const isEmailTrusted = Boolean(
     verified?.email && (verified.authSource === 'jwt' || verified.claims?.email_verified === true)
   );
-  if (cleanEmail === 'sakshamshrivastava2811@gmail.com' && isEmailTrusted) {
-    return { allowed: true };
+  if (isPlatformOwnerEmail(cleanEmail) && isEmailTrusted && verified.email.trim().toLowerCase() === cleanEmail) {
+    return { allowed: true, permissions: ['ALL'] };
   }
 
   const findFirstFn = prismaClient?.staffRoleConfig?.findFirst;
   if (typeof findFirstFn !== 'function') {
+    if (process.env.NODE_ENV === 'production') throw new Error('Admin staff model is unavailable');
     return { allowed: true };
   }
 
@@ -473,13 +475,16 @@ export async function verifyAdminStaffGate(prismaClient, profile, verified) {
       },
     });
   } catch (err) {
-    if (!process.env.DATABASE_URL && String(err?.message || '').includes('DATABASE_URL')) {
+    if (process.env.NODE_ENV !== 'production' && !process.env.DATABASE_URL && String(err?.message || '').includes('DATABASE_URL')) {
       return { allowed: true };
     }
     throw err;
   }
 
-  if (staff && (!staff.isVerified || staff.status !== 'ACTIVE')) {
+  if (!staff && process.env.NODE_ENV === 'production') {
+    return { allowed: false, code: 'ACCOUNT_PENDING_VERIFICATION', error: 'An active staff role is required.' };
+  }
+  if (staff && (!staff.isVerified || staff.status !== 'ACTIVE' || staff.role === 'PENDING')) {
     return {
       allowed: false,
       code: staff.isVerified ? 'ACCOUNT_DEACTIVATED' : 'ACCOUNT_PENDING_VERIFICATION',
@@ -487,7 +492,11 @@ export async function verifyAdminStaffGate(prismaClient, profile, verified) {
     };
   }
 
-  return { allowed: true };
+  if (!staff) return { allowed: true };
+  const permissions = staff.role === 'SUPER_ADMIN'
+    ? ['ALL']
+    : Array.isArray(staff.permissions) ? staff.permissions : [];
+  return { allowed: true, permissions };
 }
 
 /**

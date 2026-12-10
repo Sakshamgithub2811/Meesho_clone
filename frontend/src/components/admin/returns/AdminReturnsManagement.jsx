@@ -2,6 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { useSelector } from 'react-redux';
 import { toast } from 'sonner';
 import { exportToCsv } from '../../../utils/csvExporter';
@@ -18,6 +19,8 @@ const RETURN_STATUS_TABS = [
   { id: 'requested', label: 'Pending Review ⏳' },
   { id: 'approved', label: 'Pickup Scheduled 🚚' },
   { id: 'picked_up', label: 'Picked Up 📦' },
+  { id: 'received_at_hub', label: 'Received at Hub' },
+  { id: 'qc_rejected', label: 'QC Rejected' },
   { id: 'refunded', label: 'Refunded ✅' },
   { id: 'rejected', label: 'Rejected ❌' }
 ];
@@ -70,7 +73,7 @@ export default function AdminReturnsManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const params = new URLSearchParams();
 
@@ -109,10 +112,10 @@ export default function AdminReturnsManagement() {
   };
 
   useEffect(() => {
-    if (auth.currentUser || currentUser?.id) {
+    if (auth?.currentUser || currentUser?.id) {
       Promise.resolve().then(() => fetchReturns());
       // Sync pending SPF claims badge on mount
-      Promise.resolve(auth.currentUser?.getIdToken() || currentUser?.id).then((tok) => {
+      resolveClientAuthToken('admin').then((tok) => {
         if (!tok) return;
         axios
           .get(`${API_V1_BASE}/admin-returns/spf-claims`, { headers: { Authorization: `Bearer ${tok}` } })
@@ -122,12 +125,12 @@ export default function AdminReturnsManagement() {
           .catch(() => {});
       });
     }
-    const unsubscribe = auth.onAuthStateChanged((user) => {
+    const unsubscribe = auth?.onAuthStateChanged((user) => {
       if (user) {
         fetchReturns();
       }
     });
-    return () => unsubscribe();
+    return () => unsubscribe?.();
   }, [statusFilter]);
 
   // Debounced search
@@ -143,7 +146,7 @@ export default function AdminReturnsManagement() {
   const handleUpdateStatus = async (returnId, newStatus) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
 
       const res = await axios.patch(

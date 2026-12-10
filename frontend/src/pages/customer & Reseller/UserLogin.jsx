@@ -180,10 +180,12 @@ export default function UserLogin() {
     setLoading(true);
 
     try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Sign in again to resend the verification email.');
       await axios.post(`${apiBase}/user-auth/resend-verification`, {
         email: registerEmail,
         fullName: registerName
-      });
+      }, { headers: { Authorization: `Bearer ${token}` } });
 
       setResendTimer(45);
       setSuccessMsg('Fresh verification email sent. Please check spam/junk if not in primary inbox.');

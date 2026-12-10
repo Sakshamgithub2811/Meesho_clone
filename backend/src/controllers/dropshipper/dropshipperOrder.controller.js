@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
+import { findDropshipperProduct, reserveDropshipperProductInTx } from '../../utils/dropshipperCatalog.util.js';
 import { cancelOrderShipmentsAndReleaseStockInTx } from '../order.controller.js';
 import { paymentGateway } from '../payment.controller.js';
 import { clawbackAffiliateMarginInTx } from '../../utils/affiliateSettlement.util.js';
@@ -302,9 +303,7 @@ export const pushDropshipperOrder = async (req, res) => {
       productSku,
       productName,
       quantity = 1,
-      wholesaleCost = 500,
       customerPrice = 999,
-      shippingFee = 60,
       courier = 'Delhivery Express',
       paymentMode = 'COD',
       whiteLabelStoreName = 'Aura Boutique'
@@ -346,23 +345,15 @@ export const pushDropshipperOrder = async (req, res) => {
       });
     }
 
-    // 3. Resolve Product ID
-    let resolvedProduct = null;
-    if (productId) {
-      resolvedProduct = await prisma.product.findFirst({
-        where: { id: productId, isDeleted: false, isActive: true }
-      });
+    const resolvedProduct = await findDropshipperProduct(prisma, { productId, productSku });
+    if (!resolvedProduct) throw new HttpDropshipperOrderError(400, 'Provide an approved catalog product ID or unique SKU.');
+    const baseWholesale = resolvedProduct.price;
+    const qty = Number(quantity);
+    const selling = Number(customerPrice);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 1000 || !Number.isFinite(selling) || selling <= 0) {
+      throw new HttpDropshipperOrderError(400, 'Provide a valid quantity and selling price.');
     }
-    if (!resolvedProduct) {
-      // Find first existing active product in database to link OrderItem
-      resolvedProduct = await prisma.product.findFirst({
-        where: { isDeleted: false, isActive: true }
-      });
-    }
-
-    const baseWholesale = Number(wholesaleCost);
-    const qty = Math.max(1, Number(quantity) || 1);
-    const totalWholesaleCost = baseWholesale * qty;
+    const totalWholesaleCost = Math.round(baseWholesale * qty * 100) / 100;
     const originPincode = await resolveDefaultOriginPincode();
     const shippingQuote = await calculateServerShippingQuote(prisma, {
       destinationPincode: pincode,
@@ -373,6 +364,9 @@ export const pushDropshipperOrder = async (req, res) => {
       applyFreeShipping: false,
     });
     const resolvedShippingFee = shippingQuote.shippingFee;
+    if (String(paymentMode).toUpperCase() === 'COD' && selling < totalWholesaleCost + resolvedShippingFee) {
+      throw new HttpDropshipperOrderError(400, 'COD selling price must cover wholesale cost and shipping.');
+    }
     const calculatedMargin = Math.max(
       0,
       Math.round((Number(customerPrice) - totalWholesaleCost - resolvedShippingFee) * 100) / 100
@@ -403,17 +397,11 @@ export const pushDropshipperOrder = async (req, res) => {
       paymentMode: paymentMode.toUpperCase()
     };
 
-    const wantsWalletDebit =
-      req.body?.payWithWallet === true ||
-      String(req.body?.prepaidSettlementMethod || '').trim().toUpperCase() === 'WALLET';
-    const hasRazorpayProof = Boolean(req.body?.razorpayPaymentId || req.body?.razorpayOrderId || req.body?.razorpaySignature);
-    const runTx = (fn) =>
-      (wantsWalletDebit || hasRazorpayProof) && typeof prisma.$transaction === 'function'
-        ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
-        : fn(prisma);
-
-    // 3. Verify payment proof or debit wallet atomically, then create Order & OrderItem
-    const newOrder = await runTx(async (tx) => {
+    // Reserve inventory in the same transaction as payment and order creation.
+    const newOrder = await prisma.$transaction(async (tx) => {
+      if (!(await reserveDropshipperProductInTx(tx, resolvedProduct, qty))) {
+        throw new HttpDropshipperOrderError(409, 'Catalog price or available stock changed.');
+      }
       const paymentResolution = await resolveDropshipperPaymentInTx(tx, {
         userId: profile.id,
         paymentMode,
@@ -437,7 +425,10 @@ export const pushDropshipperOrder = async (req, res) => {
               create: {
                 productId: resolvedProduct.id,
                 quantity: qty,
-                price: Number(customerPrice)
+                price: selling / qty,
+                supplierCostSnapshot: baseWholesale,
+                marginAmountSnapshot: calculatedMargin / qty,
+                catalogStockDeducted: true,
               }
             }
           })
@@ -567,7 +558,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
 
     const { orders = [], whiteLabelStoreName } = req.body;
 
-    if (!orders || orders.length === 0) {
+    if (!Array.isArray(orders) || orders.length < 1 || orders.length > 100) {
       return res.status(400).json({ success: false, message: 'No orders provided in batch' });
     }
 
@@ -587,9 +578,6 @@ export const pushBulkDropshipperOrders = async (req, res) => {
       });
     }
 
-    const fallbackProduct = await prisma.product.findFirst({
-      where: { isDeleted: false, isActive: true }
-    });
     const createdOrders = [];
     let totalBatchMargin = 0;
     const originPincode = await resolveDefaultOriginPincode();
@@ -600,10 +588,20 @@ export const pushBulkDropshipperOrders = async (req, res) => {
       String(req.body?.prepaidSettlementMethod || '').trim().toUpperCase() === 'WALLET';
 
     for (const item of orders) {
-      const baseWholesale = Number(item.wholesaleCost || item.wholesale || 500);
-      const qty = Math.max(1, Number(item.quantity || item.qty || 1));
-      const totalWholesale = baseWholesale * qty;
-      const selling = Number(item.customerPrice || item.selling || 999);
+      const product = await findDropshipperProduct(prisma, {
+        productId: item.productId,
+        productSku: item.productSku || item.sku,
+      });
+      if (!product) {
+        throw new HttpDropshipperOrderError(400, `Row ${preparedItems.length + 1} requires an approved catalog product ID or unique SKU.`);
+      }
+      const baseWholesale = product.price;
+      const qty = Number(item.quantity ?? item.qty ?? 1);
+      const selling = Number(item.customerPrice ?? item.selling);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 1000 || !Number.isFinite(selling) || selling <= 0) {
+        throw new HttpDropshipperOrderError(400, `Row ${preparedItems.length + 1} has an invalid quantity or selling price.`);
+      }
+      const totalWholesale = Math.round(baseWholesale * qty * 100) / 100;
       const itemPaymentMode = (item.paymentMode || item.mode || 'COD').toUpperCase();
       const itemPincode = item.pincode || item.pin || '400001';
       const shippingQuote = await calculateServerShippingQuote(prisma, {
@@ -615,6 +613,9 @@ export const pushBulkDropshipperOrders = async (req, res) => {
         applyFreeShipping: false,
       });
       const shipping = shippingQuote.shippingFee;
+      if (itemPaymentMode === 'COD' && selling < totalWholesale + shipping) {
+        throw new HttpDropshipperOrderError(400, 'Each COD selling price must cover wholesale cost and shipping.');
+      }
       const margin = Math.max(0, Math.round((selling - totalWholesale - shipping) * 100) / 100);
       totalBatchMargin = Math.round((totalBatchMargin + margin) * 100) / 100;
 
@@ -649,6 +650,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
 
       preparedItems.push({
         item,
+        product,
         baseWholesale,
         totalWholesale,
         qty,
@@ -660,15 +662,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
       });
     }
 
-    const hasAnyRazorpayProof = preparedItems.some(
-      (p) => Boolean(p.item?.razorpayPaymentId || p.item?.razorpayOrderId || p.item?.razorpaySignature)
-    );
-    const runBatch = (fn) =>
-      ((wantsBatchWallet && totalWalletDebit > 0) || hasAnyRazorpayProof) && typeof prisma.$transaction === 'function'
-        ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
-        : fn(prisma);
-
-    await runBatch(async (tx) => {
+    await prisma.$transaction(async (tx) => {
       const seenOrderIds = new Set();
       const seenPaymentIds = new Set();
       let debitedWalletId = null;
@@ -701,6 +695,9 @@ export const pushBulkDropshipperOrders = async (req, res) => {
       }
 
       for (const prep of preparedItems) {
+        if (!(await reserveDropshipperProductInTx(tx, prep.product, prep.qty))) {
+          throw new HttpDropshipperOrderError(409, 'A bulk order product price or available stock changed.');
+        }
         let resolvedMethod = prep.itemPaymentMode === 'COD' ? 'COD' : 'UPI';
         let resolvedStatus = 'PENDING';
         let paymentMeta = null;
@@ -739,15 +736,16 @@ export const pushBulkDropshipperOrders = async (req, res) => {
             paymentMethod: resolvedMethod,
             paymentStatus: resolvedStatus,
             orderStatus: 'ORDERED',
-            ...(fallbackProduct && {
-              items: {
-                create: {
-                  productId: fallbackProduct.id,
-                  quantity: prep.qty,
-                  price: prep.selling
-                }
-              }
-            })
+            items: {
+              create: {
+                productId: prep.product.id,
+                quantity: prep.qty,
+                price: prep.selling / prep.qty,
+                supplierCostSnapshot: prep.baseWholesale,
+                marginAmountSnapshot: prep.margin / prep.qty,
+                catalogStockDeducted: true,
+              },
+            }
           }
         });
 
@@ -768,7 +766,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
           state: prep.shippingAddress.state,
           pincode: prep.shippingAddress.pincode,
           productName: prep.shippingAddress.productName,
-          productImg: fallbackProduct?.images?.[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=150&auto=format&fit=crop&q=80',
+          productImg: prep.product.images?.[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=150&auto=format&fit=crop&q=80',
           sku: prep.shippingAddress.productSku,
           qty: prep.qty,
           wholesaleCost: prep.baseWholesale * prep.qty,
@@ -1209,7 +1207,7 @@ export const cancelDropshipperOrder = async (req, res) => {
 };
 
 /**
- * 6. Permanently Delete an Order from Ledger
+ * 6. Archive a closed order
  * DELETE /api/v1/dropshipper/orders/:orderId
  */
 export const deleteDropshipperOrder = async (req, res) => {
@@ -1218,22 +1216,14 @@ export const deleteDropshipperOrder = async (req, res) => {
 
     const order = await resolveOwnedDropshipperOrder(req, res, orderId);
     if (!order) return;
-    const dbOrderId = order.id;
-
-    // Delete associated order items first to satisfy foreign key constraints
-    await prisma.orderItem.deleteMany({
-      where: { orderId: dbOrderId }
+    const archived = await prisma.order.updateMany({
+      where: { id: order.id, isDeleted: false, orderStatus: 'CANCELLED', paymentStatus: { not: 'PAID' } },
+      data: { isDeleted: true, isActive: false, deletedAt: new Date() },
     });
-
-    await prisma.order.delete({
-      where: { id: dbOrderId }
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: `Order #${orderId} has been permanently deleted from database.`
-    });
-
+    if (archived.count !== 1) {
+      return res.status(409).json({ success: false, message: 'Only cancelled orders with no outstanding payment can be archived' });
+    }
+    return res.status(200).json({ success: true, message: 'Order archived' });
   } catch (error) {
     console.error('Error in deleteDropshipperOrder:', error);
     return res.status(500).json({

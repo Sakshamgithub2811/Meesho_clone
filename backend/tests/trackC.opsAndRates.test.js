@@ -176,6 +176,7 @@ async function withMockOpsEnv(fn) {
   const keys = [
     'profile',
     'product',
+    'razorpayCheckout',
     'order',
     'orderItem',
     'cartItem',
@@ -338,6 +339,8 @@ async function withMockOpsEnv(fn) {
     },
   };
 
+  for (const product of state.products.values()) product.approvalStatus = 'APPROVED';
+  prisma.razorpayCheckout = { findUnique: async () => null, create: async () => ({}) };
   prisma.product = {
     findMany: async ({ where } = {}) => Array.from(state.products.values()).filter((p) => matchesWhere(p, where)),
     findFirst: async ({ where } = {}) => Array.from(state.products.values()).find((p) => matchesWhere(p, where)) || null,
@@ -1008,7 +1011,7 @@ test('Track C3 Rate Engine Checkout & Dropshipper Push: server-side quote enforc
     assert.equal(pushRes.status, 201);
     // Expected server rateEngine quote for ZONE_C prepaid 0.5kg = 74.34 (NOT client 0 or flat 60)
     assert.equal(pushRes.body.order.shippingFee, 74.34);
-    assert.equal(pushRes.body.order.margin, Math.round((999 - 400 - 74.34) * 100) / 100);
+    assert.equal(pushRes.body.order.margin, Math.round((999 - 599 - 74.34) * 100) / 100);
 
     const bulkRes = await request('POST', '/api/v1/dropshipper/orders/bulk-push', {
       token: dropToken,
@@ -1021,6 +1024,7 @@ test('Track C3 Rate Engine Checkout & Dropshipper Push: server-side quote enforc
             city: 'Mumbai',
             state: 'MH',
             pincode: '400001',
+            productId: 'prod_kurti',
             quantity: 1,
             wholesaleCost: 400,
             customerPrice: 999,
@@ -1032,7 +1036,7 @@ test('Track C3 Rate Engine Checkout & Dropshipper Push: server-side quote enforc
     });
     assert.equal(bulkRes.status, 201);
     assert.equal(bulkRes.body.orders[0].shippingFee, 74.34);
-    assert.equal(bulkRes.body.orders[0].margin, Math.round((999 - 400 - 74.34) * 100) / 100);
+    assert.equal(bulkRes.body.orders[0].margin, Math.round((999 - 599 - 74.34) * 100) / 100);
     assert.ok(state.orders.size >= 3);
   });
 });
@@ -1213,6 +1217,7 @@ test('Fix Round 1 - Dropshipper Offline Fallback Never Trusts Client shippingFee
             city: 'Mumbai',
             state: 'MH',
             pincode: '400001',
+            productId: 'prod_kurti',
             quantity: 1,
             wholesaleCost: 300,
             customerPrice: 999,

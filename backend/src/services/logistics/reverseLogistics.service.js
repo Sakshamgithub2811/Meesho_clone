@@ -1,3 +1,4 @@
+import { restoreCatalogStockInTx } from '../../utils/catalogStock.util.js';
 import crypto from 'crypto';
 import prisma from '../../config/prisma.js';
 import { isValidTransition, syncShipmentToParentOrder } from './trackingStateMachine.js';
@@ -846,14 +847,15 @@ export async function completeInboundReturnQc(
     if (!shipment || shipment.isDeleted) {
       throw new ReverseLogisticsError(404, 'Shipment not found.');
     }
-    if (!shipment.isReverse && shipment.shipmentType !== 'REVERSE_PICKUP') {
-      throw new ReverseLogisticsError(400, 'Inbound return QC only applies to reverse pickup shipments.');
+    if (!shipment.isReverse && !['REVERSE_PICKUP', 'RTO'].includes(shipment.shipmentType) &&
+        shipment.status !== 'RTO_IN_TRANSIT') {
+      throw new ReverseLogisticsError(400, 'Inbound return QC requires a reverse pickup or RTO shipment.');
     }
 
     if (shipment.status === 'RETURNED_TO_WAREHOUSE') {
       throw new ReverseLogisticsError(400, 'Inbound return QC has already been completed for this shipment.');
     }
-    const validInboundStatuses = ['IN_TRANSIT_RETURN', 'PICKED_UP', 'IN_TRANSIT'];
+    const validInboundStatuses = ['IN_TRANSIT_RETURN', 'RTO_IN_TRANSIT', 'PICKED_UP', 'IN_TRANSIT'];
     if (!validInboundStatuses.includes(shipment.status)) {
       throw new ReverseLogisticsError(
         400,
@@ -882,7 +884,7 @@ export async function completeInboundReturnQc(
     const isRestockable = normalizedCondition === 'RESTOCKABLE';
 
     const updatedShipment = await db.logisticsShipment.update({
-      where: { id: shipmentId },
+      where: { id: shipmentId, status: shipment.status, hubInboundReceivedAt: null },
       data: {
         status: 'RETURNED_TO_WAREHOUSE',
         reverseQcStatus: isRestockable ? 'HUB_VERIFIED_RESTOCKABLE' : 'HUB_VERIFIED_DAMAGED',
@@ -973,6 +975,10 @@ export async function completeInboundReturnQc(
           qcNotes: notes || shipment.reverseQcNotes || null,
         },
       });
+    }
+
+    if (isRestockable && shipment.orderId) {
+      await restoreCatalogStockInTx(db, shipment.orderId, shipment.items?.length ? shipment.items : undefined);
     }
 
     await syncShipmentToParentOrder(db, updatedShipment, 'RETURNED_TO_WAREHOUSE');

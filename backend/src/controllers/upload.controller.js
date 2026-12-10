@@ -5,7 +5,6 @@ const ALLOWED_IMAGE_TYPES = [
   'image/jpg',
   'image/png',
   'image/webp',
-  'image/svg+xml',
   'image/gif',
   'video/mp4',
   'video/webm',
@@ -32,7 +31,7 @@ export const uploadSingleImage = async (req, res) => {
     if (!ALLOWED_IMAGE_TYPES.includes(file.mimetype)) {
       return res.status(400).json({
         success: false,
-        message: `Unsupported file type: ${file.mimetype}. Allowed types: JPEG, PNG, WEBP, SVG, GIF.`
+        message: `Unsupported file type: ${file.mimetype}. Use JPEG, PNG, WebP, GIF, or a supported video format.`
       });
     }
 

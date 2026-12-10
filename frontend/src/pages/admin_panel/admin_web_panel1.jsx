@@ -1,7 +1,7 @@
+import { resolveClientAuthToken } from '../../utils/authToken';
 import { useState, useEffect, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import axios from 'axios';
-import { auth } from '../../utils/firebase';
 import { API_V1_BASE } from '../../config/apiConfig';
 import { useLogout } from '../../hooks/useLogout';
 import UserProfile from '../../components/common/UserProfile';
@@ -133,11 +133,8 @@ export default function AdminWebPanel() {
   useEffect(() => {
     const fetchCurrentStaffPermissions = async () => {
       try {
-        let token = localStorage.getItem('adminToken') || localStorage.getItem('token');
-        if (auth.currentUser) {
-          const idToken = await auth.currentUser.getIdToken().catch(() => null);
-          if (idToken) token = idToken;
-        }
+        const token = await resolveClientAuthToken('admin');
+        if (!token) return;
         const res = await axios.get(`${API_V1_BASE}/admin-staff`, {
           headers: { Authorization: `Bearer ${token}` }
         });
@@ -158,8 +155,7 @@ export default function AdminWebPanel() {
     }
   }, [user?.email]);
 
-  const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
-  const isMasterRoot = user?.email?.toLowerCase() === ROOT_MASTER_EMAIL;
+  const isMasterRoot = staffInfo?.isPlatformOwner === true && staffInfo.isVerified === true && staffInfo.status === 'ACTIVE';
   
   // Non-master users MUST have active, verified staff record with assigned role
   const isPendingApproval = !isMasterRoot && (

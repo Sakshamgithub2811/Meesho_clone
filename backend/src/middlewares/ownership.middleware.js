@@ -301,7 +301,7 @@ export function hasOperationalOrderAccess(req, order, options = {}) {
     if (order.deliveryTask?.driverId === callerId) {
       return true;
     }
-    if (Array.isArray(order.logisticsShipments) && order.logisticsShipments.some((s) => s?.driverId === callerId)) {
+    if (Array.isArray(order.logisticsShipments) && order.logisticsShipments.some((shipment) => shipment?.assignedDriverId === callerId)) {
       return true;
     }
   }

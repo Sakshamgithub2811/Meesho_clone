@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { verifyAuth, authorizeRole } from '../../middlewares/auth.middleware.js';
+import { verifyAuth, authorizeRole, authorizeAdminPermission } from '../../middlewares/auth.middleware.js';
 import {
   getFinanceOverview,
   adjustWalletBalance,
@@ -11,12 +11,12 @@ import {
 const router = Router();
 
 // All Admin Finance endpoints require valid token and ADMIN role
-router.get('/', verifyAuth, authorizeRole('ADMIN'), getFinanceOverview);
-router.post('/wallets/:walletId/adjust', verifyAuth, authorizeRole('ADMIN'), adjustWalletBalance);
+router.get('/', verifyAuth, authorizeRole('ADMIN'), authorizeAdminPermission('finance'), getFinanceOverview);
+router.post('/wallets/:walletId/adjust', verifyAuth, authorizeRole('ADMIN'), authorizeAdminPermission('finance'), adjustWalletBalance);
 
 // Withdrawals & Payouts Queue
-router.get('/withdrawals', verifyAuth, authorizeRole('ADMIN'), getWithdrawalsQueue);
-router.post('/withdrawals/:id/approve', verifyAuth, authorizeRole('ADMIN'), approveWithdrawal);
-router.post('/withdrawals/:id/reject', verifyAuth, authorizeRole('ADMIN'), rejectWithdrawal);
+router.get('/withdrawals', verifyAuth, authorizeRole('ADMIN'), authorizeAdminPermission('finance'), getWithdrawalsQueue);
+router.post('/withdrawals/:id/approve', verifyAuth, authorizeRole('ADMIN'), authorizeAdminPermission('finance'), approveWithdrawal);
+router.post('/withdrawals/:id/reject', verifyAuth, authorizeRole('ADMIN'), authorizeAdminPermission('finance'), rejectWithdrawal);
 
 export default router;

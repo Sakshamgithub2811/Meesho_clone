@@ -1,5 +1,12 @@
 import prisma from '../../config/prisma.js';
-import { dispatchDeliveryOtpEmail } from '../order.controller.js';
+import { cancelOrderShipmentsAndReleaseStockInTx, dispatchDeliveryOtpEmail } from '../order.controller.js';
+import {
+  awardReferralBonusOnDeliveryInTx,
+  clawbackAffiliateMarginInTx,
+  ensureWalletInTx,
+  resolveOrderAffiliateSettlement,
+} from '../../utils/affiliateSettlement.util.js';
+import { hasVerifiedOrderDelivery, resolveOrPersistForwardShipmentOtp } from '../../utils/shipmentOtp.util.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import {
   sendOrderDispatchedEmail,
@@ -253,6 +260,7 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
+    if (existingOrder.isDeleted) return res.status(404).json({ success: false, message: 'Order not found' });
     const updateData = {};
     let upperOrder = null;
 
@@ -275,14 +283,17 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     if (paymentStatus) {
-      const upperPayment = paymentStatus.toUpperCase();
+      const upperPayment = String(paymentStatus).toUpperCase();
       if (!validPaymentStatuses.includes(upperPayment)) {
         return res.status(400).json({
           success: false,
           message: `Invalid payment status. Allowed: ${validPaymentStatuses.join(', ')}`
         });
       }
-      updateData.paymentStatus = upperPayment;
+      if (upperPayment !== existingOrder.paymentStatus &&
+          !(upperPayment === 'PAID' && existingOrder.paymentMethod === 'COD' && upperOrder === 'DELIVERED')) {
+        return res.status(409).json({ success: false, message: 'Payment state changes require delivery or the payment/refund workflow' });
+      }
     }
 
     // Process Courier Partner & AWB tracking details into shippingAddress JSON
@@ -311,32 +322,62 @@ export const updateOrderStatus = async (req, res) => {
       };
     }
 
-    const updatedOrder = await prisma.order.update({
-      where: { id },
-      data: updateData,
-      include: {
-        user: {
-          select: {
-            id: true,
-            fullName: true,
-            email: true,
-            phone: true
-          }
-        },
-        items: {
-          include: {
-            product: {
-              select: {
-                id: true,
-                title: true,
-                images: true
-              }
-            }
-          }
-        },
-        deliveryTask: true
+    let resolvedOtp;
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      const changed = upperOrder && upperOrder !== existingOrder.orderStatus;
+      const terminalStatuses = ['CANCELLED', 'RETURNED', 'REFUNDED'];
+      if (changed && (terminalStatuses.includes(existingOrder.orderStatus) || ['RETURNED', 'REFUNDED'].includes(upperOrder))) {
+        throw Object.assign(new Error('Use the returns and refunds workflow for this order'), { statusCode: 409 });
       }
-    });
+      if (changed && upperOrder === 'DELIVERED' && !(await hasVerifiedOrderDelivery(tx, id))) {
+        throw Object.assign(new Error('Verified courier proof of delivery is required'), { statusCode: 409 });
+      }
+      if (changed && upperOrder === 'CANCELLED') {
+        if (currAddr.wholesaleCost != null) {
+          throw Object.assign(new Error('Use the dropshipper cancellation workflow'), { statusCode: 409 });
+        }
+        if (existingOrder.orderStatus === 'DELIVERED') {
+          throw Object.assign(new Error('Delivered orders require a return request'), { statusCode: 409 });
+        }
+        await cancelOrderShipmentsAndReleaseStockInTx(tx, id, { items: existingOrder.items });
+        if (existingOrder.paymentStatus === 'PAID') {
+          const wallet = await ensureWalletInTx(tx, existingOrder.userId);
+          await tx.wallet.update({
+            where: { id: wallet.id },
+            data: { balance: { increment: existingOrder.totalAmount } },
+          });
+          await tx.walletTransaction.create({
+            data: {
+              walletId: wallet.id, orderId: id, type: 'credit', amount: existingOrder.totalAmount,
+              description: 'Refund for cancelled order',
+            },
+          });
+          updateData.paymentStatus = 'REFUNDED';
+        }
+      }
+      if (changed) {
+        await tx.orderItem.updateMany({ where: { orderId: id }, data: { itemStatus: upperOrder } });
+      }
+      const order = await tx.order.update({
+        where: { id },
+        data: updateData,
+        include: {
+          user: { select: { id: true, fullName: true, email: true, phone: true } },
+          items: { include: { product: true } },
+          deliveryTask: true,
+        },
+      });
+      if (changed && upperOrder === 'DELIVERED') {
+        await resolveOrderAffiliateSettlement(tx, order);
+        await awardReferralBonusOnDeliveryInTx(tx, order);
+      } else if (changed && upperOrder === 'CANCELLED') {
+        await clawbackAffiliateMarginInTx(tx, id);
+      } else if (upperOrder === 'OUT_FOR_DELIVERY') {
+        const info = await resolveOrPersistForwardShipmentOtp(tx, id);
+        resolvedOtp = info.deliveryOtp;
+      }
+      return order;
+    }, { isolationLevel: 'Serializable' });
 
     // Synchronize DeliveryTask state based on order progress
     if (upperOrder === 'SHIPPED') {
@@ -393,10 +434,8 @@ export const updateOrderStatus = async (req, res) => {
       }).catch(() => {});
     }
 
-    if (upperOrder === 'OUT_FOR_DELIVERY') {
-      // Universal Verification OTP for both Prepaid & COD
-      sendOrderOutForDeliveryEmail({ order: updatedOrder })
-        .then((otpResult) => console.log(`🚚 [Admin Order ${id}] OUT_FOR_DELIVERY OTP automatically emailed to: ${otpResult.sentTo} (OTP: ${otpResult.otp})`))
+    if (resolvedOtp) {
+      sendOrderOutForDeliveryEmail({ order: updatedOrder, otp: resolvedOtp })
         .catch((err) => console.warn(`⚠️ [Admin Order ${id}] OTP email notice:`, err.message));
     }
 
@@ -416,6 +455,9 @@ export const updateOrderStatus = async (req, res) => {
       order: updatedOrder
     });
   } catch (error) {
+    if (error.statusCode || error.code === 'P2034') {
+      return res.status(error.statusCode || 409).json({ success: false, message: 'Order update blocked: ' + error.message });
+    }
     console.error('Error updating order status:', error);
     return res.status(500).json({
       success: false,
@@ -433,7 +475,7 @@ export const getLiveOrderUpdates = async (req, res) => {
   try {
     const { since } = req.query;
 
-    if (!since) {
+    if (since === undefined || since === '') {
       const latestOrder = await prisma.order.findFirst({
         orderBy: { createdAt: 'desc' },
         select: { id: true, createdAt: true }
@@ -447,25 +489,26 @@ export const getLiveOrderUpdates = async (req, res) => {
       });
     }
 
-    const sinceDate = new Date(since);
+    const sinceDate = typeof since === 'string' ? new Date(since) : null;
+    if (!sinceDate || Number.isNaN(sinceDate.getTime())) {
+      return res.status(400).json({ success: false, message: 'Invalid since timestamp' });
+    }
+
     const newOrders = await prisma.order.findMany({
       where: {
         createdAt: { gt: sinceDate }
       },
       orderBy: { createdAt: 'desc' },
       take: 10,
-      include: {
-        user: {
+      select: {
+        id: true,
+        totalAmount: true,
+        orderStatus: true,
+        createdAt: true,
+        user: { select: { fullName: true } },
+        items: {
+          take: 1,
           select: {
-            id: true,
-            fullName: true,
-            email: true,
-            phone: true
-          }
-        },
-        orderItems: {
-          take: 3,
-          include: {
             product: {
               select: { title: true }
             }
@@ -489,12 +532,12 @@ export const getLiveOrderUpdates = async (req, res) => {
         totalAmount: o.totalAmount,
         status: o.orderStatus,
         createdAt: o.createdAt,
-        firstItemTitle: o.orderItems?.[0]?.product?.title || 'Meesho Product'
+        firstItemTitle: o.items[0]?.product?.title || 'Meesho Product'
       }))
     });
   } catch (error) {
     console.error('Error in live order polling:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Failed to fetch live order updates' });
   }
 };
 

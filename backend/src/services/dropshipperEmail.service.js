@@ -1,7 +1,7 @@
 import transporter from '../config/emailTransporter.js';
 
 const FROM_NAME = process.env.EMAIL_FROM_NAME || 'MShoppy B2B Dropship Hub';
-const FROM_EMAIL = process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com';
+const FROM_EMAIL = process.env.SMTP_USER;
 const APP_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 
 /**
@@ -118,7 +118,7 @@ export const sendEmailSafely = async ({ to, subject, html, text }) => {
 
   try {
     const info = await transporter.sendMail({
-      from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
+      from: FROM_EMAIL ? `"${FROM_NAME}" <${FROM_EMAIL}>` : undefined,
       to,
       subject,
       html,

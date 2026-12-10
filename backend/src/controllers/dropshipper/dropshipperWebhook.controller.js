@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
+import { findDropshipperProduct, reserveDropshipperProductInTx } from '../../utils/dropshipperCatalog.util.js';
+import { calculateServerShippingQuote } from '../../services/logistics/rateEngine.service.js';
 
 const WEBHOOK_TOKEN_PREFIX = 'wh_live_';
 const ALLOWED_DROPSHIPPER_ROLES = ['DROPSHIPPER', 'RESELLER', 'ADMIN'];
@@ -98,8 +100,6 @@ export const receiveInboundWebhook = async (req, res) => {
     const { webhookToken } = req.params;
     const payload = req.body;
 
-    console.log(`[Inbound Webhook] Received event for token: ${webhookToken}`);
-
     const profile = await resolveDropshipperByWebhookToken(webhookToken);
     if (!profile) {
       return res.status(404).json({
@@ -196,57 +196,82 @@ export const receiveInboundWebhook = async (req, res) => {
     const pincode = customer.zip || customer.pincode || '400001';
     const addressLine = customer.address1 || customer.address || 'Online Store Delivery';
 
-    const lineItems = payload.line_items || [];
-    const firstItem = lineItems[0] || {};
-    const productName = firstItem.title || firstItem.name || payload.product_name || 'Imported Sourced Product';
-    const productSku = firstItem.sku || payload.sku || 'SKU-EXT-01';
-    const quantity = Number(firstItem.quantity || payload.quantity || 1);
-    const totalPrice = Number(payload.total_price || payload.customer_price || 999);
+    const lineItems = Array.isArray(payload.line_items) && payload.line_items.length ? payload.line_items : [{
+      sku: payload.sku, quantity: payload.quantity ?? 1,
+    }];
+    const totalPrice = Number(payload.total_price ?? payload.customer_price);
+    const externalId = String(payload.id || payload.order_id || '').trim();
+    if (!externalId || externalId.length > 128 || lineItems.length > 50 ||
+        !Number.isFinite(totalPrice) || totalPrice <= 0) {
+      return res.status(400).json({ success: false, message: 'Provide a unique external order ID, selling total, and up to 50 catalog line items.' });
+    }
 
-    const fallbackProduct = await prisma.product.findFirst({
-      where: { isDeleted: false, isActive: true }
+    const externalOrderKey = crypto.createHash('sha256').update(JSON.stringify([profile.id, shopDomain, externalId])).digest('hex');
+    const previous = await prisma.order.findUnique({ where: { externalOrderKey } });
+    if (previous) return res.status(200).json({ success: true, orderId: previous.id, replay: true });
+
+    const items = [];
+    for (const line of lineItems) {
+      const quantity = Number(line.quantity);
+      const product = await findDropshipperProduct(prisma, { productSku: line.sku });
+      const unitPrice = lineItems.length === 1 ? totalPrice / quantity : Number(line.price);
+      if (!product || !Number.isInteger(quantity) || quantity < 1 || quantity > 1000 ||
+          !Number.isFinite(unitPrice) || unitPrice < 0) {
+        return res.status(400).json({ success: false, message: 'Each line requires one approved catalog SKU, quantity, and valid price' });
+      }
+      items.push({ product, quantity, unitPrice });
+    }
+    const quantity = items.reduce((sum, item) => sum + item.quantity, 0);
+    const productName = items.map((item) => item.product.title).join(', ').slice(0, 240);
+    const productSku = items[0].product.sku;
+    const paymentMode = (payload.financial_status === 'paid' || payload.payment_mode === 'PREPAID') ? 'PREPAID' : 'COD';
+    const quote = await calculateServerShippingQuote(prisma, {
+      destinationPincode: pincode, subtotal: totalPrice, paymentMethod: paymentMode,
+      weightKg: Math.max(0.5, quantity * 0.5), applyFreeShipping: false,
     });
+    const wholesaleCost = Math.round(items.reduce((sum, item) => sum + item.product.price * item.quantity, 0) * 100) / 100;
+    if (paymentMode === 'COD' && totalPrice < wholesaleCost + quote.shippingFee) {
+      return res.status(400).json({ success: false, message: 'COD selling price must cover wholesale cost and shipping' });
+    }
+    const margin = Math.max(0, Math.round((totalPrice - wholesaleCost - quote.shippingFee) * 100) / 100);
     const randomAwb = `DEL-${crypto.randomInt(1000000000, 10000000000)}`;
-
     const shippingAddress = {
-      fullName: customerName,
-      phone: customerPhone,
-      addressLine,
-      city,
-      state,
-      pincode,
+      fullName: customerName, phone: customerPhone, addressLine, city, state, pincode,
       whiteLabelStoreName: profile.storeName || 'Online Fashion Boutique',
-      productName,
-      productSku,
-      quantity,
-      customerPrice: totalPrice,
-      wholesaleCost: totalPrice * 0.6,
-      shippingFee: 60,
-      dropshipperMargin: Math.max(0, totalPrice * 0.34),
-      courier: 'Delhivery Air',
-      awb: randomAwb,
-      paymentMode: (payload.financial_status === 'paid' || payload.payment_mode === 'PREPAID') ? 'PREPAID' : 'COD'
+      productName, productSku, quantity, customerPrice: totalPrice, wholesaleCost,
+      shippingFee: quote.shippingFee, dropshipperMargin: margin, awb: randomAwb, paymentMode,
     };
 
-    const newOrder = await prisma.order.create({
-      data: {
-        userId: profile.id,
-        totalAmount: totalPrice,
-        shippingAddress,
-        paymentMethod: shippingAddress.paymentMode === 'COD' ? 'COD' : 'UPI',
-        paymentStatus: shippingAddress.paymentMode === 'COD' ? 'PENDING' : 'PAID',
-        orderStatus: 'ORDERED',
-        ...(fallbackProduct && {
-          items: {
-            create: {
-              productId: fallbackProduct.id,
-              quantity,
-              price: totalPrice
-            }
+    let newOrder;
+    try {
+      newOrder = await prisma.$transaction(async (tx) => {
+        const orderedItems = [...items].sort((left, right) => left.product.id.localeCompare(right.product.id));
+        for (const item of orderedItems) {
+          if (!(await reserveDropshipperProductInTx(tx, item.product, item.quantity))) {
+            throw Object.assign(new Error('Catalog stock or pricing changed'), { statusCode: 409 });
           }
-        })
+        }
+        return tx.order.create({
+          data: {
+            userId: profile.id, externalOrderKey, totalAmount: totalPrice, shippingAddress,
+            paymentMethod: paymentMode === 'COD' ? 'COD' : 'UPI',
+            paymentStatus: 'PENDING', orderStatus: 'ORDERED',
+            items: { create: items.map((item) => ({
+              productId: item.product.id, quantity: item.quantity, price: item.unitPrice,
+              supplierCostSnapshot: item.product.price,
+              marginAmountSnapshot: Math.max(0, item.unitPrice - item.product.price),
+              catalogStockDeducted: true,
+            })) },
+          },
+        });
+      });
+    } catch (error) {
+      if (error.code === 'P2002' || error.statusCode === 409) {
+        const replay = await prisma.order.findUnique({ where: { externalOrderKey } });
+        if (replay) return res.status(200).json({ success: true, orderId: replay.id, replay: true });
       }
-    });
+      throw error;
+    }
 
     return res.status(200).json({
       success: true,
@@ -257,6 +282,7 @@ export const receiveInboundWebhook = async (req, res) => {
     });
 
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
     console.error('Error in receiveInboundWebhook:', error);
     return res.status(500).json({
       success: false,

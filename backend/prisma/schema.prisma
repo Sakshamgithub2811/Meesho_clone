@@ -19,6 +19,8 @@ enum UserRole {
   ADMIN
   DROPSHIPPER
   LOGISTICS_MANAGER
+  LOGISTICS_ADMIN
+  WAREHOUSE_MANAGER
 }
 
 enum KYCStatus {
@@ -260,6 +262,7 @@ model Order {
   paymentMethod   PaymentMethod @default(COD) @map("payment_method")
   paymentStatus   PaymentStatus @default(PENDING) @map("payment_status")
   orderStatus     OrderStatus   @default(ORDERED) @map("order_status")
+  externalOrderKey String? @unique @map("external_order_key")
   deliveryTask    DeliveryTask?
   returnRequest   ReturnRequest?
   logisticsShipments LogisticsShipment[]
@@ -285,11 +288,37 @@ model OrderItem {
   product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
   quantity   Int
   price      Float
+  supplierCostSnapshot Float? @map("supplier_cost_snapshot")
+  marginAmountSnapshot Float? @map("margin_amount_snapshot")
+  catalogStockDeducted Boolean @default(false) @map("catalog_stock_deducted")
+  catalogRestockedQuantity Int @default(0) @map("catalog_restocked_quantity")
   size       String?
   itemStatus OrderStatus @default(ORDERED) @map("item_status")
   shipmentItems ShipmentItem[]
 
   @@map("order_items")
+}
+
+model RazorpayCheckout {
+  gatewayOrderId String @id @map("gateway_order_id")
+  userId String @map("user_id")
+  amountPaise Int @map("amount_paise")
+  snapshot Json
+  paymentId String? @unique @map("payment_id")
+  orderId String? @unique @map("order_id")
+  reviewReason String? @map("review_reason")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("razorpay_checkouts")
+}
+
+model ReferralCouponRedemption {
+  userId String @id @map("user_id")
+  orderId String @unique @map("order_id")
+  code String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("referral_coupon_redemptions")
 }
 
 // ── 9. Reviews ─────────────────────────────────────────────────
@@ -340,10 +369,19 @@ model WalletTransaction {
   type        String  // credit | debit | reversed
   description String?
   orderId     String? @map("order_id")
+  withdrawalStatus WithdrawalStatus? @map("withdrawal_status")
+  withdrawalFromBalance Boolean? @map("withdrawal_from_balance")
+  withdrawalReference String? @unique @map("withdrawal_reference")
 
   createdAt DateTime @default(now()) @map("created_at")
 
   @@map("wallet_transactions")
+}
+
+enum WithdrawalStatus {
+  PENDING
+  PAID
+  REJECTED
 }
 
 // ── 12. KYC Applications ───────────────────────────────────────
@@ -380,6 +418,7 @@ model ReturnRequest {
   qcPhotos         String[]            @default([]) @map("qc_photos")
   refundEligible   Boolean             @default(false) @map("refund_eligible")
   hubReceivedAt    DateTime?           @map("hub_received_at")
+  supplierAcknowledgements String[]   @default([]) @map("supplier_acknowledgements")
   reverseShipments LogisticsShipment[]
 
   createdAt DateTime @default(now()) @map("created_at")

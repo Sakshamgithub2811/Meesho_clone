@@ -67,8 +67,6 @@ export function getAuthToken() {
       localStorage.getItem(TOKEN_KEY) ||
       localStorage.getItem('supplierToken') ||
       localStorage.getItem('supplier_token') ||
-      localStorage.getItem('token') ||
-      localStorage.getItem('firebase_token') ||
       localStorage.getItem('mshoppy_supplier_token');
 
     if (directToken && directToken !== 'null' && directToken !== 'undefined') {
@@ -78,8 +76,7 @@ export function getAuthToken() {
     // Fallback: Check stored supplier / user profile object
     const rawUser =
       localStorage.getItem(SUPPLIER_KEY) ||
-      localStorage.getItem('supplier') ||
-      localStorage.getItem('user');
+      localStorage.getItem('supplier');
 
     if (rawUser) {
       const parsed = JSON.parse(rawUser);
@@ -97,8 +94,7 @@ export function getCurrentSupplier() {
   try {
     const raw =
       localStorage.getItem(SUPPLIER_KEY) ||
-      localStorage.getItem('supplier') ||
-      localStorage.getItem('user');
+      localStorage.getItem('supplier');
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;

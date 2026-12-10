@@ -1,3 +1,4 @@
+import { uploadFileToSupabase } from '../services/supabaseStorage.service.js';
 import prisma from '../config/prisma.js';
 import redisClient from '../config/redisClient.js';
 import {
@@ -31,6 +32,7 @@ export const getProducts = async (req, res) => {
     const conditions = [
       { isDeleted: false }, // Soft delete filter: do not show discontinued/deleted products in live catalog
       { isActive: true }, // Only show active products (exclude under-review products)
+      { approvalStatus: 'APPROVED' },
       { category: { status: 'APPROVED' } } // Category must be approved by admin before appearing in live catalog
     ];
 
@@ -346,8 +348,8 @@ export const getProductById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const product = await prisma.product.findUnique({
-      where: { id },
+    const product = await prisma.product.findFirst({
+      where: { id, isDeleted: false, isActive: true, approvalStatus: 'APPROVED', category: { status: 'APPROVED' } },
       include: {
         category: true,
         reviews: {
@@ -511,8 +513,10 @@ export const createProduct = async (req, res) => {
       ? parseInt(discountPercentage, 10)
       : Math.max(0, Math.round(((parsedOriginalPrice - parsedPrice) / parsedOriginalPrice) * 100));
 
-    const productImages = Array.isArray(images) && images.filter(Boolean).length > 0
-      ? images.filter(Boolean)
+    const uploadedImages = await storeProductMedia(req.files);
+    const providedImages = [...(Array.isArray(images) ? images.filter(Boolean) : []), ...uploadedImages];
+    const productImages = providedImages.length
+      ? providedImages
       : ['https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=600&auto=format&fit=crop&q=80'];
 
     const productSizes = Array.isArray(sizes) ? sizes : [];
@@ -628,11 +632,7 @@ export const updateProduct = async (req, res) => {
       }
     }
 
-    if (req.files && req.files.length > 0) {
-      const baseUrl = `${req.protocol}://${req.get('host')}`;
-      const newUrls = req.files.map((f) => `${baseUrl}/uploads/${f.filename}`);
-      resolvedImages = [...resolvedImages, ...newUrls];
-    }
+    resolvedImages = [...resolvedImages, ...await storeProductMedia(req.files)];
 
     if (resolvedImages.length > 0 || (images !== undefined && Array.isArray(images))) {
       data.images = resolvedImages;
@@ -773,3 +773,13 @@ export const restoreProduct = async (req, res) => {
   }
 };
 
+
+async function storeProductMedia(files = []) {
+  const images = await Promise.all(files.map((file) => uploadFileToSupabase({
+    buffer: file.buffer,
+    originalname: file.originalname,
+    mimetype: file.mimetype,
+    folder: 'products',
+  })));
+  return images.map((file) => file.url);
+}

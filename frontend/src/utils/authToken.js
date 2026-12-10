@@ -17,10 +17,8 @@ const DROPSHIPPER_TOKEN_KEYS = [
   'dropshipperToken',
 ];
 
-const RIDER_TOKEN_KEYS = [
-  'riderToken',
-  ...ADMIN_TOKEN_KEYS,
-];
+const RIDER_TOKEN_KEYS = ['riderToken'];
+const LOGISTICS_TOKEN_KEYS = ['logisticsToken'];
 
 const CONSUMER_TOKEN_KEYS = [
   'mshoppy_affiliate_token',
@@ -78,7 +76,8 @@ function detectPortalFromPathname() {
     if (p.startsWith('/admin')) return 'admin';
     if (p.startsWith('/supplier')) return 'supplier';
     if (p.startsWith('/dropshipper')) return 'dropshipper';
-    if (p.startsWith('/rider') || p.startsWith('/logistics')) return 'rider';
+    if (p.startsWith('/rider')) return 'rider';
+    if (p.startsWith('/logistics')) return 'logistics';
   } catch {
     // ignore window errors
   }
@@ -95,6 +94,7 @@ export function getStoredAuthTokenSync(portalHint) {
   if (portal === 'supplier') return readFirstValidToken(SUPPLIER_TOKEN_KEYS);
   if (portal === 'dropshipper') return readDropshipperSessionToken();
   if (portal === 'rider') return readFirstValidToken(RIDER_TOKEN_KEYS);
+  if (portal === 'logistics') return readFirstValidToken(LOGISTICS_TOKEN_KEYS);
   return readFirstValidToken(CONSUMER_TOKEN_KEYS);
 }
 
@@ -129,6 +129,9 @@ export async function resolveClientAuthToken(portalHint) {
   }
   if (portal === 'rider') {
     return readFirstValidToken(RIDER_TOKEN_KEYS) || getActiveFirebaseIdToken();
+  }
+  if (portal === 'logistics') {
+    return readFirstValidToken(LOGISTICS_TOKEN_KEYS) || getActiveFirebaseIdToken();
   }
 
   // Consumer / Affiliate / Reseller storefront: prefer fresh Firebase ID token if signed in via Firebase

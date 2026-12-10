@@ -46,18 +46,6 @@ export default defineConfig({
             }
             return 'vendor-others';
           }
-          if (id.includes('pages/supplier')) {
-            return 'panel-supplier';
-          }
-          if (id.includes('pages/logistics')) {
-            return 'panel-logistics';
-          }
-          if (id.includes('pages/dropshipper')) {
-            return 'panel-dropshipper';
-          }
-          if (id.includes('pages/admin_panel')) {
-            return 'panel-admin';
-          }
         }
       }
     }

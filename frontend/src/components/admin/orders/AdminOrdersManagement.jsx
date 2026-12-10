@@ -2,6 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { useSelector } from 'react-redux';
 import { toast } from 'sonner';
 import { exportToCsv } from '../../../utils/csvExporter';
@@ -75,7 +76,7 @@ export default function AdminOrdersManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const params = new URLSearchParams();
 
@@ -115,15 +116,15 @@ export default function AdminOrdersManagement() {
   };
 
   useEffect(() => {
-    if (auth.currentUser || currentUser?.id) {
+    if (auth?.currentUser || currentUser?.id) {
       Promise.resolve().then(() => fetchOrders());
     }
-    const unsubscribe = auth.onAuthStateChanged((user) => {
+    const unsubscribe = auth?.onAuthStateChanged((user) => {
       if (user) {
         fetchOrders();
       }
     });
-    return () => unsubscribe();
+    return () => unsubscribe?.();
   }, [statusFilter, paymentFilter]);
 
   // Debounced search
@@ -139,7 +140,7 @@ export default function AdminOrdersManagement() {
   const handleUpdateStatus = async (orderId, { orderStatus, paymentStatus }) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
 
       const res = await axios.patch(

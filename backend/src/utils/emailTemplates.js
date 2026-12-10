@@ -198,7 +198,7 @@ export const getVerificationEmailHtml = ({ name, verificationLink }) => {
 export const sendVerificationEmail = async ({ email, name, verificationLink }) => {
   try {
     const html = getVerificationEmailHtml({ name, verificationLink });
-    const sender = process.env.EMAIL_FROM || `"MShoppy Support" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+    const sender = process.env.EMAIL_FROM || `"MShoppy Support" <${process.env.SMTP_USER}>`;
 
     const info = await transporter.sendMail({
       from: sender,
@@ -363,7 +363,7 @@ export const getLoginOtpEmailHtml = ({ name, otp }) => {
 export const sendLoginOtpEmail = async ({ email, name, otp }) => {
   try {
     const html = getLoginOtpEmailHtml({ name, otp });
-    const sender = process.env.EMAIL_FROM || `"MShoppy Security" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+    const sender = process.env.EMAIL_FROM || `"MShoppy Security" <${process.env.SMTP_USER}>`;
 
     const info = await transporter.sendMail({
       from: sender,
@@ -654,9 +654,9 @@ export const resolveCustomerEmailAndName = async (order, customEmail, customName
     }
   }
 
-  // 5. Fallback to configured SMTP user for local development if still missing
-  if (!targetEmail || targetEmail.endsWith('@customer.meesho')) {
-    targetEmail = process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com';
+  // Skip transactional email when the order has no deliverable recipient.
+  if (targetEmail?.endsWith('@customer.meesho')) {
+    targetEmail = null;
   }
 
   return {
@@ -688,7 +688,7 @@ export const sendOrderConfirmationEmail = async ({ order, email, name, trackingU
     });
 
     const shortId = (orderData?.id || '').slice(0, 10).toUpperCase();
-    const sender = process.env.EMAIL_FROM || `"MShoppy Orders" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+    const sender = process.env.EMAIL_FROM || `"MShoppy Orders" <${process.env.SMTP_USER}>`;
 
     const info = await transporter.sendMail({
       from: sender,
@@ -978,7 +978,7 @@ export const sendOrderDispatchedEmail = async ({
     });
 
     const shortId = (targetOrderId || '').slice(0, 10).toUpperCase();
-    const sender = process.env.EMAIL_FROM || `"MShoppy Logistics" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+    const sender = process.env.EMAIL_FROM || `"MShoppy Logistics" <${process.env.SMTP_USER}>`;
 
     const info = await transporter.sendMail({
       from: sender,
@@ -1239,7 +1239,7 @@ export const sendOrderOutForDeliveryEmail = async ({
     });
 
     const shortId = (targetOrderId || '').slice(0, 10).toUpperCase();
-    const sender = process.env.EMAIL_FROM || `"MShoppy Delivery" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+    const sender = process.env.EMAIL_FROM || `"MShoppy Delivery" <${process.env.SMTP_USER}>`;
 
     const info = await transporter.sendMail({
       from: sender,
@@ -1382,7 +1382,7 @@ export const sendOrderDeliveredEmail = async ({ order, orderId, customEmail, rec
     });
 
     const shortId = (targetOrderId || '').slice(0, 10).toUpperCase();
-    const sender = process.env.EMAIL_FROM || `"MShoppy Orders" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+    const sender = process.env.EMAIL_FROM || `"MShoppy Orders" <${process.env.SMTP_USER}>`;
 
     const info = await transporter.sendMail({
       from: sender,

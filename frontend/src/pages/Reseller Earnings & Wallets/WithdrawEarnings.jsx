@@ -78,8 +78,8 @@ export default function WithdrawEarnings() {
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
 
-  // Find active withdrawal (currently in PROCESSING state)
-  const activeWithdrawal = withdrawals.find((w) => w.status === 'PROCESSING');
+  // Older sessions can contain the legacy processing label.
+  const activeWithdrawal = withdrawals.find((w) => ['PENDING', 'PROCESSING'].includes(w.status));
 
   // Amount input handler
   const handleAmountChange = (e) => {
@@ -173,7 +173,7 @@ export default function WithdrawEarnings() {
           method: payoutMethod,
           accountLabel: chosenBankName,
           date: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-          status: 'PROCESSING',
+          status: 'PENDING',
           statusLabel: 'Processing (24 - 48 Hrs)',
           estimatedArrival: '24 to 48 Hours',
           progress: 50
@@ -184,7 +184,7 @@ export default function WithdrawEarnings() {
       // Dispatch Real Live Notification
       addNotification({
         title: 'Payout Request Initiated! 🏦',
-        message: `Your withdrawal of ₹${numAmount.toLocaleString('en-IN')} to ${chosenBankName} has been processed successfully. Ref: ${payoutData.txnId}`,
+        message: `Your withdrawal of ₹${numAmount.toLocaleString('en-IN')} to ${chosenBankName} was submitted for review. Ref: ${payoutData.txnId}`,
         category: 'Earnings',
         icon: 'account_balance',
         iconBg: 'bg-emerald-50 text-emerald-600',
@@ -326,7 +326,7 @@ export default function WithdrawEarnings() {
             </h3>
             <button
               type="button"
-              onClick={() => navigate('/dropshipper-dashboard?tab=profile')}
+              onClick={() => navigate('/payout-settings')}
               className="text-xs font-bold text-[#b90041] hover:underline cursor-pointer"
             >
               Manage in Settings
@@ -509,7 +509,7 @@ export default function WithdrawEarnings() {
                     </button>
                     
                     {/* Status Tag / Badge */}
-                    {w.status === 'PROCESSING' && (
+                    {['PENDING', 'PROCESSING'].includes(w.status) && (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>
                         <span>Processing (24 - 48 Hrs)</span>
@@ -543,7 +543,7 @@ export default function WithdrawEarnings() {
                     ₹{w.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </span>
                   <p className="text-[11px] text-gray-500">
-                    {w.status === 'PROCESSING' ? (
+                    {['PENDING', 'PROCESSING'].includes(w.status) ? (
                       <span className="text-amber-700 font-semibold">ETA: 24 to 48 Hrs</span>
                     ) : (
                       <span className="text-emerald-600 font-medium">Settled via {w.method === 'bank' ? 'NEFT/IMPS' : 'UPI'}</span>

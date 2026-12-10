@@ -3,3 +3,6 @@ dist
 .git
 .gitignore
 npm-debug.log
+tests
+docs_navigation_flow
+*.log

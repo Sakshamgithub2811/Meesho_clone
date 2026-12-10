@@ -417,6 +417,7 @@ async function withMockReverseEnv(fn) {
       return { ...pkp };
     },
   };
+  prisma.orderItem = { findMany: async () => [] };
   prisma.logisticsShipment = {
     findMany: async ({ where } = {}) =>
       Array.from(state.shipments.values())

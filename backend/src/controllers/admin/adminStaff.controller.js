@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import prisma from '../../config/prisma.js';
+import { isPlatformOwnerEmail } from '../../config/platformOwner.js';
 import admin from '../../config/firebaseAdmin.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 
@@ -29,6 +31,7 @@ function normalizeStaffRecord(row) {
   return {
     ...row,
     permissions: Array.isArray(perms) ? perms : [],
+    isPlatformOwner: isPlatformOwnerEmail(row.email),
   };
 }
 
@@ -41,12 +44,10 @@ async function findStaffByIdentifier(id) {
   });
 }
 
-const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
-
 async function syncLinkedAdminProfile(staffRow, { promote = false, demote = false } = {}) {
   if (!staffRow || !prisma?.profile?.updateMany) return;
   const cleanEmail = typeof staffRow.email === 'string' ? staffRow.email.trim().toLowerCase() : '';
-  if (demote && cleanEmail === ROOT_MASTER_EMAIL) return;
+  if (demote && isPlatformOwnerEmail(cleanEmail)) return;
 
   const orClauses = [];
   if (staffRow.firebaseUid) orClauses.push({ id: staffRow.firebaseUid });
@@ -109,7 +110,7 @@ export const getStaffList = async (req, res) => {
           (adminUser.id && s.firebaseUid === adminUser.id) ||
           s.firebaseUid === cleanEmail
       );
-      const isMaster = cleanEmail === 'sakshamshrivastava2811@gmail.com';
+      const isMaster = isPlatformOwnerEmail(cleanEmail);
 
       if (!existing) {
         try {
@@ -120,9 +121,7 @@ export const getStaffList = async (req, res) => {
               id: 'staff_' + adminUser.id,
               firebaseUid: adminUser.id,
               email: cleanEmail,
-              fullName: isMaster
-                ? 'Saksham Shrivastava'
-                : adminUser.fullName || 'Registered Admin',
+              fullName: adminUser.fullName || 'Registered Admin',
               role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
               permissions: isMaster ? ['ALL'] : [],
               status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
@@ -156,7 +155,6 @@ export const getStaffList = async (req, res) => {
           patch.role = 'SUPER_ADMIN';
           patch.status = 'ACTIVE';
           patch.permissions = ['ALL'];
-          patch.fullName = 'Saksham Shrivastava';
         }
         if (Object.keys(patch).length > 0) {
           try {
@@ -213,6 +211,9 @@ export const createStaffMember = async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    if (isPlatformOwnerEmail(cleanEmail)) {
+      return res.status(403).json({ success: false, message: 'The platform owner must register using their verified identity' });
+    }
     const existingStaff = await prisma.staffRoleConfig.findFirst({
       where: { email: { equals: cleanEmail, mode: 'insensitive' } },
     });
@@ -227,8 +228,9 @@ export const createStaffMember = async (req, res) => {
     const permissions = resolvePermissions(role, customPermissions, ['orders', 'returns']);
 
     let firebaseUid = null;
-    const initialPassword =
-      password && password.trim().length >= 6 ? password.trim() : 'Meesho@123';
+    const initialPassword = typeof password === 'string' && password.trim().length >= 6
+      ? password.trim()
+      : randomBytes(24).toString('base64url');
 
     try {
       const authInstance = typeof admin?.auth === 'function' ? admin.auth() : admin?.auth;
@@ -333,7 +335,7 @@ export const createStaffMember = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: `Staff member "${fullName.trim()}" created successfully with login credentials! (Password: ${initialPassword})`,
+      message: `Staff member "${fullName.trim()}" created. The account holder can set or reset their password through sign-in.`,
       data: normalizeStaffRecord(newStaff),
     });
   } catch (error) {

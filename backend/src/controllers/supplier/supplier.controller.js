@@ -1,13 +1,12 @@
+import { restoreCatalogStockInTx } from '../../utils/catalogStock.util.js';
 import fs from 'fs';
-import path from 'path';
 import prisma from '../../config/prisma.js';
 import slugify from 'slugify';
 import {
   sendOrderDispatchedEmail,
   sendOrderOutForDeliveryEmail
 } from '../../utils/emailTemplates.js';
-import { getUploadDir } from '../../middlewares/upload.middleware.js';
-import { uploadFileToSupabase } from '../../services/supabaseStorage.service.js';
+import { uploadBase64ToSupabase, uploadFileToSupabase } from '../../services/supabaseStorage.service.js';
 import { generateOrderPdf, generateBatchShippingLabelsPdf } from '../../services/invoicePdf.service.js';
 import { ensureOrderAwb } from '../../utils/awbTracking.util.js';
 import {
@@ -24,6 +23,7 @@ import {
 import {
   computeSupplierFinancials,
   resolveEffectiveOrderItemStatus,
+  resolveSupplierUnitCost,
   SETTLED_ITEM_STATUSES,
   ESCROW_ITEM_STATUSES,
   roundPaise,
@@ -32,62 +32,25 @@ import {
 
 export { computeSupplierFinancials };
 
-// Helper to persist uploaded files to Supabase Storage or fallback to local/tmp URL
-const uploadFileToStorage = async (file, baseUrl) => {
-  if (file?.buffer || (file?.path && fs.existsSync(file.path))) {
-    try {
-      const buffer = file.buffer || fs.readFileSync(file.path);
-      const res = await uploadFileToSupabase({
-        buffer,
-        originalname: file.originalname || file.filename || 'product.jpg',
-        mimetype: file.mimetype || 'image/jpeg',
-        folder: 'products'
-      });
-      if (res?.url) return res.url;
-    } catch (sbErr) {
-      console.warn('Supabase product upload error:', sbErr.message);
-    }
-  }
-  return `${baseUrl}/uploads/${file.filename}`;
+// Persist uploaded product media before publishing the catalog URL.
+const uploadFileToStorage = async (file) => {
+  const buffer = file?.buffer || (file?.path ? fs.readFileSync(file.path) : null);
+  const result = await uploadFileToSupabase({
+    buffer,
+    originalname: file.originalname || file.filename || 'product.jpg',
+    mimetype: file.mimetype || 'image/jpeg',
+    folder: 'products',
+  });
+  return result.url;
 };
 
-// Helper to save base64 data URLs as cloud files in Supabase Storage
-const saveBase64Image = async (base64Str, baseUrl) => {
-  try {
-    const matches = base64Str.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-    if (!matches || matches.length !== 3) {
-      return base64Str;
-    }
-    const mimeType = matches[1];
-    const dataBuffer = Buffer.from(matches[2], 'base64');
-    let ext = '.jpg';
-    if (mimeType.includes('png')) ext = '.png';
-    else if (mimeType.includes('webp')) ext = '.webp';
-    else if (mimeType.includes('jpeg')) ext = '.jpeg';
-
-    try {
-      const res = await uploadFileToSupabase({
-        buffer: dataBuffer,
-        originalname: `product_${Date.now()}${ext}`,
-        mimetype: mimeType,
-        folder: 'products'
-      });
-      if (res?.url) return res.url;
-    } catch (sbErr) {
-      console.warn('Supabase base64 upload error:', sbErr.message);
-    }
-
-    const uploadDir = getUploadDir();
-    const filename = `img_${Date.now()}_${Math.round(Math.random() * 1e9)}${ext}`;
-    const filePath = path.join(uploadDir, filename);
-    fs.writeFileSync(filePath, dataBuffer);
-
-    return `${baseUrl}/uploads/${filename}`;
-  } catch (err) {
-    console.warn('Failed to save base64 image:', err.message);
-    return base64Str;
+async function saveBase64Image(image) {
+  if (!/^data:image\/(?:jpe?g|png|webp|gif);base64,/i.test(image) || image.length > 7 * 1024 * 1024) {
+    throw Object.assign(new Error('Use a supported JPEG, PNG, WebP or GIF image up to 5 MB'), { statusCode: 400 });
   }
-};
+  const result = await uploadBase64ToSupabase({ base64Data: image, filename: 'product-image', folder: 'products' });
+  return result.url;
+}
 
 // Helper: Derive aggregated status from a list of OrderItem rows
 export const deriveAggregateOrderStatus = (items = []) => {
@@ -355,9 +318,8 @@ export const addProduct = async (req, res, next) => {
     // Handle Uploaded Images & Multiple Image URLs
     let imageUrls = [];
     if (req.files && req.files.length > 0) {
-      const baseUrl = `${req.protocol}://${req.get('host')}`;
       for (const file of req.files) {
-        const storedUrl = await uploadFileToStorage(file, baseUrl);
+        const storedUrl = await uploadFileToStorage(file);
         imageUrls.push(storedUrl);
       }
     }
@@ -386,11 +348,10 @@ export const addProduct = async (req, res, next) => {
     }
 
     // Convert any base64 images into saved cloud files
-    const hostBaseUrl = `${req.protocol}://${req.get('host')}`;
     imageUrls = await Promise.all(
       imageUrls.map(async (u) => {
         if (typeof u === 'string' && u.startsWith('data:image/')) {
-          return await saveBase64Image(u, hostBaseUrl);
+          return await saveBase64Image(u);
         }
         return u;
       })
@@ -578,17 +539,22 @@ export const updateProduct = async (req, res, next) => {
       });
     }
 
-    const updateData = { ...req.body };
-    delete updateData.id;
-    delete updateData.supplierId; // Cannot transfer ownership
+    const editableFields = [
+      'title', 'description', 'price', 'originalPrice', 'stock', 'discountPercentage',
+      'categorySlug', 'categoryName', 'images', 'existingImages', 'replaceImages',
+      'sizes', 'colors', 'specifications', 'thickness', 'thicknesses', 'isFreeDelivery',
+      'sku', 'videoUrl', 'videoType', 'variants',
+    ];
+    const updateData = Object.fromEntries(editableFields
+      .filter((field) => Object.hasOwn(req.body, field))
+      .map((field) => [field, req.body[field]]));
 
-    const hostBaseUrl = `${req.protocol}://${req.get('host')}`;
 
     // Handle newly uploaded image files via Multer (uploadProductMedia)
     let uploadedUrls = [];
     if (req.files && req.files.length > 0) {
       for (const file of req.files) {
-        const storedUrl = await uploadFileToStorage(file, hostBaseUrl);
+        const storedUrl = await uploadFileToStorage(file);
         if (storedUrl) uploadedUrls.push(storedUrl);
       }
     }
@@ -632,7 +598,7 @@ export const updateProduct = async (req, res, next) => {
       bodyImages = (await Promise.all(
         bodyImages.map(async (u) => {
           if (typeof u === 'string' && u.startsWith('data:image/')) {
-            return await saveBase64Image(u, hostBaseUrl);
+            return await saveBase64Image(u);
           }
           return u;
         })
@@ -751,7 +717,8 @@ export const updateProduct = async (req, res, next) => {
     delete updateData.categoryName;
 
     // If product was previously rejected and supplier updates it, reset to PENDING for re-review
-    if (existing.approvalStatus === 'REJECTED') {
+    if (existing.approvalStatus === 'REJECTED' ||
+        ['title', 'description', 'categorySlug', 'images', 'videoUrl'].some((field) => Object.hasOwn(updateData, field))) {
       updateData.approvalStatus = 'PENDING';
       updateData.isActive = false;
       updateData.rejectionReason = null;
@@ -1182,9 +1149,7 @@ export const bulkUploadProducts = async (req, res, next) => {
       const existingCat = await prisma.category.findUnique({
         where: { slug: catSlug },
       });
-      let isCatPending = false;
       if (!existingCat) {
-        isCatPending = true;
         await prisma.category.create({
           data: {
             name: catName,
@@ -1193,8 +1158,6 @@ export const bulkUploadProducts = async (req, res, next) => {
             requestedBySupplierId: supplierId || null,
           },
         });
-      } else if (existingCat.status === 'PENDING') {
-        isCatPending = true;
       }
 
       // Parse sizes
@@ -1295,7 +1258,8 @@ export const bulkUploadProducts = async (req, res, next) => {
           isFreeDelivery: item.isFreeDelivery !== false,
           supplierName: supplierDisplayName,
           supplierId,
-          isActive: !isCatPending,
+          approvalStatus: 'PENDING',
+          isActive: false,
         },
       });
 
@@ -1304,7 +1268,7 @@ export const bulkUploadProducts = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: `🎉 Successfully published ${createdProducts.length} product(s) to live catalog!`,
+      message: `🎉 Submitted ${createdProducts.length} product(s) for review.`,
       count: createdProducts.length,
       errors: errors.length > 0 ? errors : undefined,
       data: createdProducts,
@@ -1569,6 +1533,17 @@ export const getSupplierOrders = async (req, res, next) => {
  * 8. Update Order Status (Per-Item + Parent Order Aggregation)
  * PATCH /api/supplier/orders/:id/status
  */
+async function releaseSupplierReservations(tx, orderId, items) {
+  const activeShipment = await tx.logisticsShipment.findFirst({
+    where: { orderId, isReverse: false, isDeleted: false, status: { not: 'CANCELLED' } },
+    select: { id: true },
+  });
+  if (activeShipment) {
+    throw Object.assign(new Error('The dispatch is active. Cancel through the logistics or admin workflow.'), { statusCode: 409 });
+  }
+  await restoreCatalogStockInTx(tx, orderId, items.map((item) => ({ orderItemId: item.id, quantity: item.quantity })));
+}
+
 export const updateOrderStatus = async (req, res, next) => {
   try {
     const supplierId = req.supplierId || req.user?.id;
@@ -1583,17 +1558,7 @@ export const updateOrderStatus = async (req, res, next) => {
     const { orderItemId } = req.body;
     const targetStatus = (req.body.orderStatus || req.body.status || '').toUpperCase();
 
-    const allowedStatuses = [
-      'ORDERED',
-      'CONFIRMED',
-      'SHIPPED',
-      'OUT_FOR_DELIVERY',
-      'DELIVERED',
-      'CANCELLED',
-      'RETURN_REQUESTED',
-      'RETURNED',
-      'REFUNDED',
-    ];
+    const allowedStatuses = ['CONFIRMED', 'SHIPPED', 'CANCELLED'];
 
     if (!allowedStatuses.includes(targetStatus)) {
       return res.status(400).json({
@@ -1639,7 +1604,21 @@ export const updateOrderStatus = async (req, res, next) => {
       }
     }
 
+    if (targetStatus === 'CANCELLED' && order.paymentStatus === 'PAID') {
+      return res.status(409).json({
+        success: false,
+        message: 'A paid order needs an admin cancellation with a payment reversal.',
+      });
+    }
+    if (['DELIVERED', 'RETURN_REQUESTED', 'RETURNED', 'REFUNDED', 'CANCELLED'].includes(order.orderStatus)) {
+      return res.status(409).json({ success: false, message: 'The order can no longer be changed by the supplier' });
+    }
+    const selectedItems = orderItemId ? supplierItems.filter((item) => item.id === orderItemId) : supplierItems;
+
     const result = await prisma.$transaction(async (tx) => {
+      if (targetStatus === 'CANCELLED') {
+        await releaseSupplierReservations(tx, id, selectedItems);
+      }
       // 1. Update ONLY the target item (or all items belonging to this supplier in this order)
       if (orderItemId) {
         await tx.orderItem.update({
@@ -1795,6 +1774,7 @@ export const getSupplierSettlements = async (req, res, next) => {
       tdsRate,
       grossRevenue,
       settledAmount,
+      unreconciledItemCount,
       escrowBalance,
       tdsWithheld,
       commissionDeducted,
@@ -1912,12 +1892,12 @@ export const getSupplierSettlements = async (req, res, next) => {
     });
 
     if (activeOrderItems.length > 0) {
-      const deliveredItems = activeOrderItems.filter((i) =>
-        SETTLED_ITEM_STATUSES.has(resolveEffectiveOrderItemStatus(i))
+      const deliveredItems = activeOrderItems.filter((item) =>
+        SETTLED_ITEM_STATUSES.has(resolveEffectiveOrderItemStatus(item)) && resolveSupplierUnitCost(item) !== null
       );
       if (deliveredItems.length > 0) {
         const batchGross = roundPaise(
-          deliveredItems.reduce((acc, i) => acc + ((i.price || 0) * (i.quantity || 1)), 0)
+          deliveredItems.reduce((sum, item) => sum + resolveSupplierUnitCost(item) * (item.quantity || 1), 0)
         );
         const batchCommission = roundPaise(batchGross * (activeCommissionRate / 100));
         const batchTds = roundPaise(batchGross * STATUTORY_TDS_RATE_DECIMAL);
@@ -1967,6 +1947,7 @@ export const getSupplierSettlements = async (req, res, next) => {
       success: true,
       data: {
         lifetimeSettled: roundPaise(settledAmount),
+        unreconciledItemCount,
         escrowBalance: roundPaise(escrowBalance),
         nextPayoutAmount: availableWithdrawable,
         availableWithdrawable,
@@ -2208,7 +2189,11 @@ export const getSupplierAnalytics = async (req, res, next) => {
     const pendingCount = orderItems.filter((i) => ['ORDERED', 'CONFIRMED'].includes(i.itemStatus || i.order?.orderStatus)).length;
     const returnCount = orderItems.filter((i) => ['CANCELLED', 'RETURN_REQUESTED', 'RETURNED', 'REFUNDED'].includes(i.itemStatus || i.order?.orderStatus)).length;
 
-    const totalSales = orderItems.reduce((acc, i) => acc + ((i.price || 0) * (i.quantity || 1)), 0);
+    const revenueItems = orderItems.filter((item) => {
+      const status = resolveEffectiveOrderItemStatus(item);
+      return status && !['CANCELLED', 'RETURNED', 'REFUNDED'].includes(status);
+    });
+    const totalSales = revenueItems.reduce((acc, i) => acc + ((i.price || 0) * (i.quantity || 1)), 0);
     const avgOrderValue = totalOrdersCount > 0 ? Math.round(totalSales / totalOrdersCount) : 0;
     const fulfillmentRate = totalOrdersCount > 0 ? Math.round(((deliveredCount + shippedCount) / totalOrdersCount) * 100) : 100;
     const returnRate = totalOrdersCount > 0 ? Math.round((returnCount / totalOrdersCount) * 100) : 0;
@@ -2346,12 +2331,18 @@ export const downloadOrderInvoice = async (req, res, next) => {
       });
     }
 
-    let supplierProfile = await prisma.profile.findUnique({ where: { id: supplierId } }).catch(() => null);
+    const supplierProfile = await prisma.profile.findUnique({
+      where: { id: supplierId },
+      include: { addresses: { where: { isDefault: true }, orderBy: { createdAt: 'desc' }, take: 1 } },
+    });
+    const address = supplierProfile?.addresses?.[0];
+    const registeredAddress = address
+      ? [address.addressLine, address.city, address.state, address.pincode].filter(Boolean).join(', ')
+      : null;
+    const pdfDoc = generateOrderPdf(order, { ...supplierProfile, address: registeredAddress }, 'invoice');
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="Invoice-${order.id.slice(0, 8).toUpperCase()}.pdf"`);
-
-    const pdfDoc = generateOrderPdf(order, supplierProfile, 'invoice');
     pdfDoc.pipe(res);
   } catch (error) {
     console.error('Error generating invoice PDF:', error);
@@ -2505,7 +2496,7 @@ export const bulkUpdateOrderStatus = async (req, res, next) => {
     const { orderIds, status: rawStatus } = req.body;
     const targetStatus = (rawStatus || '').toUpperCase();
 
-    const allowedStatuses = ['CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'];
+    const allowedStatuses = ['CONFIRMED', 'SHIPPED', 'CANCELLED'];
     if (!allowedStatuses.includes(targetStatus)) {
       return res.status(400).json({
         success: false,
@@ -2538,9 +2529,10 @@ export const bulkUpdateOrderStatus = async (req, res, next) => {
 
     let updatedCount = 0;
     for (const ord of orders) {
-      const supplierItemIds = ord.items
-        .filter((it) => it.product?.supplierId === supplierId)
-        .map((it) => it.id);
+      if (targetStatus === 'CANCELLED' && ord.paymentStatus === 'PAID') continue;
+      if (['DELIVERED', 'RETURN_REQUESTED', 'RETURNED', 'REFUNDED', 'CANCELLED'].includes(ord.orderStatus)) continue;
+      const selectedItems = ord.items.filter((item) => item.product?.supplierId === supplierId);
+      const supplierItemIds = selectedItems.map((item) => item.id);
 
       if (supplierItemIds.length === 0) continue;
 
@@ -2557,6 +2549,9 @@ export const bulkUpdateOrderStatus = async (req, res, next) => {
       }
 
       await prisma.$transaction(async (tx) => {
+        if (targetStatus === 'CANCELLED') {
+          await releaseSupplierReservations(tx, ord.id, selectedItems);
+        }
         // 1. Update this supplier's items in the order
         await tx.orderItem.updateMany({
           where: { id: { in: supplierItemIds } },
@@ -2729,6 +2724,7 @@ export const getSupplierReturns = async (req, res, next) => {
         orderId: ord.id,
         orderStatus: itemStatus,
         rtoStatus,
+        supplierAcknowledged: retReq?.supplierAcknowledgements?.includes(supplierId) || false,
         reason: retReq?.reason || (isCancelled ? 'Order cancelled before delivery' : 'Customer return requested'),
         customerReason: retReq?.reason || (isCancelled ? 'Order cancelled by customer before delivery' : 'Customer doorstep return initiated'),
         images: proofImages,
@@ -2793,8 +2789,12 @@ export const updateReturnStatus = async (req, res, next) => {
     const { id } = req.params;
     const { status, disputeReason } = req.body;
 
-    if (!status) {
-      return res.status(400).json({ success: false, message: 'Status is required' });
+    const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
+    if (!['acknowledged', 'disputed'].includes(normalizedStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Suppliers can acknowledge received returns or open a dispute.',
+      });
     }
 
     const cleanId = typeof id === 'string' && id.startsWith('ret_') ? id.replace('ret_', '') : id;
@@ -2853,67 +2853,34 @@ export const updateReturnStatus = async (req, res, next) => {
       });
     }
 
-    const normalizedStatus = status.toLowerCase();
-
-    if (returnReq) {
-      const updateData = { status: normalizedStatus };
-      if (disputeReason && typeof disputeReason === 'string' && disputeReason.trim()) {
-        updateData.reason = `${returnReq.reason} | [Supplier Dispute]: ${disputeReason.trim()}`;
-      }
-
-      const updated = await prisma.returnRequest.update({
-        where: { id: returnReq.id },
-        data: updateData,
-      });
-
-      const itemStatusMap = {
-        approved: 'RETURN_APPROVED',
-        refunded: 'RETURNED',
-        rejected: 'RETURN_REJECTED',
-        disputed: 'DISPUTED',
-      };
-      const newItemStatus = itemStatusMap[normalizedStatus] || 'RETURNED';
-
-      await prisma.orderItem.updateMany({
-        where: { orderId: order.id, product: { supplierId } },
-        data: { itemStatus: newItemStatus },
-      }).catch(() => null);
-
-      const allItems = await prisma.orderItem.findMany({ where: { orderId: order.id } }).catch(() => []);
-      const aggregateStatus = allItems.length > 0 ? deriveAggregateOrderStatus(allItems) : newItemStatus;
-
-      await prisma.order.update({
-        where: { id: order.id },
-        data: { orderStatus: aggregateStatus },
-      }).catch(() => null);
-
-      return res.status(200).json({
-        success: true,
-        message: `Return claim status updated to ${status}`,
-        data: updated,
-      });
+    if (!returnReq) {
+      return res.status(404).json({ success: false, message: 'Return record not found' });
     }
 
-    // Fallback: update supplier's OrderItems and aggregate Order status when ReturnRequest record doesn't exist
-    const newStatus = status.toUpperCase();
-    await prisma.orderItem.updateMany({
-      where: { orderId: order.id, product: { supplierId } },
-      data: { itemStatus: newStatus },
-    }).catch(() => null);
+    if (normalizedStatus === 'acknowledged') {
+      if (!['received_at_hub', 'refunded'].includes(returnReq.status)) {
+        return res.status(409).json({ success: false, message: 'Hub receipt is required before acknowledgment' });
+      }
+      await prisma.returnRequest.updateMany({
+        where: { id: returnReq.id, NOT: { supplierAcknowledgements: { has: supplierId } } },
+        data: { supplierAcknowledgements: { push: supplierId } },
+      });
+    } else {
+      const reason = typeof disputeReason === 'string' ? disputeReason.trim() : '';
+      if (!reason || reason.length > 1000) {
+        return res.status(400).json({ success: false, message: 'Provide a dispute reason of up to 1,000 characters' });
+      }
+      const disputed = await prisma.returnRequest.updateMany({
+        where: { id: returnReq.id, status: { in: ['requested', 'approved', 'picked_up', 'received_at_hub'] } },
+        data: { status: 'disputed', reason: `${returnReq.reason} | [Supplier Dispute]: ${reason}` },
+      });
+      if (disputed.count !== 1) {
+        return res.status(409).json({ success: false, message: 'This return cannot be disputed in its current state' });
+      }
+    }
 
-    const allItems = await prisma.orderItem.findMany({ where: { orderId: order.id } }).catch(() => []);
-    const aggregateStatus = allItems.length > 0 ? deriveAggregateOrderStatus(allItems) : newStatus;
-
-    const updatedOrder = await prisma.order.update({
-      where: { id: order.id },
-      data: { orderStatus: aggregateStatus },
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: `Order return status updated to ${status}`,
-      data: updatedOrder,
-    });
+    const updated = await prisma.returnRequest.findUnique({ where: { id: returnReq.id } });
+    return res.status(200).json({ success: true, data: updated });
   } catch (error) {
     next(error);
   }
@@ -2925,12 +2892,11 @@ export const updateReturnStatus = async (req, res, next) => {
  */
 export const uploadReturnProofMedia = async (req, res, next) => {
   try {
-    const hostBaseUrl = `${req.protocol}://${req.get('host')}`;
     const uploadedUrls = [];
 
     if (req.files && req.files.length > 0) {
       for (const file of req.files) {
-        const storedUrl = await uploadFileToStorage(file, hostBaseUrl);
+        const storedUrl = await uploadFileToStorage(file);
         if (storedUrl) uploadedUrls.push(storedUrl);
       }
     }
@@ -3191,6 +3157,8 @@ export const requestSupplierPayout = async (req, res, next) => {
           walletId: wallet.id,
           amount: numAmount,
           type: 'debit',
+          withdrawalStatus: 'PENDING',
+          withdrawalFromBalance: false,
           description: `Payout Request to ${destinationStr} | Status: PENDING | Type: ${payoutType}`,
         },
       });

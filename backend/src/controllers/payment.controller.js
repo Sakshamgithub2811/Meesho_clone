@@ -1,7 +1,9 @@
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import prisma from '../config/prisma.js';
+import { creditAffiliateMarginIdempotent, findAffiliateByReferralCode } from '../utils/affiliateSettlement.util.js';
 import { calculateCouponDiscount } from './coupon.controller.js';
+import { getReferralCouponDiscount, recordReferralCouponRedemption } from '../utils/referralCoupon.util.js';
 import { calculateServerShippingQuote } from '../services/logistics/rateEngine.service.js';
 import { sendOrderConfirmationEmail } from '../utils/emailTemplates.js';
 import { broadcastNewOrderToSuppliers } from '../utils/orderBroadcaster.util.js';
@@ -93,7 +95,7 @@ function resolveRazorpayPaymentMethod(rzpPayment) {
 
 async function computeVerifiedOrder(
   prismaClient,
-  { items, couponCode, shippingAddress, resellerMargin } = {},
+  { items, couponCode, shippingAddress, resellerMargin, userId } = {},
   { calculateCouponDiscountFn, calculateShippingFeeFn }
 ) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -122,7 +124,7 @@ async function computeVerifiedOrder(
     }
 
     const size = typeof item?.size === 'string' && item.size.trim() ? item.size.trim() : 'Free Size';
-    normalizedItems.push({ productId, quantity: qty, size });
+    normalizedItems.push({ productId, quantity: qty, size, requestedMarkup: item.affiliateMargin });
     qtyByProductId.set(productId, (qtyByProductId.get(productId) || 0) + qty);
   }
 
@@ -133,6 +135,7 @@ async function computeVerifiedOrder(
   const productMap = new Map(dbProducts.map((p) => [p.id, p]));
 
   let subtotal = 0;
+  let itemBasedMargin = 0;
   const validatedItems = [];
 
   for (const item of normalizedItems) {
@@ -140,7 +143,7 @@ async function computeVerifiedOrder(
     if (!product) {
       throw new HttpPaymentError(404, `Product with ID ${item.productId} was not found.`);
     }
-    if (product.isDeleted || product.isActive === false) {
+    if (product.isDeleted || product.isActive === false || (product.approvalStatus && product.approvalStatus !== 'APPROVED')) {
       throw new HttpPaymentError(
         400,
         `Product "${product.title || item.productId}" is discontinued or unavailable.`
@@ -160,11 +163,19 @@ async function computeVerifiedOrder(
       );
     }
 
+    const markup = Number(item.requestedMarkup ?? 0);
+    if (typeof item.requestedMarkup === 'boolean' || !Number.isFinite(markup) || markup < 0 || markup > 10000) {
+      throw new HttpPaymentError(400, 'An item margin must be between ₹0 and ₹10,000');
+    }
+    const marginAmountSnapshot = Math.round(markup * 100) / 100;
+    itemBasedMargin += marginAmountSnapshot * item.quantity;
     subtotal += unitPrice * item.quantity;
     validatedItems.push({
       productId: product.id,
       quantity: item.quantity,
-      price: unitPrice,
+      price: unitPrice + marginAmountSnapshot,
+      supplierCostSnapshot: unitPrice,
+      marginAmountSnapshot,
       size: item.size,
     });
   }
@@ -188,6 +199,13 @@ async function computeVerifiedOrder(
     validatedResellerMargin = Math.round(parsedMargin * 100) / 100;
   }
 
+  itemBasedMargin = Math.round(itemBasedMargin * 100) / 100;
+  if (itemBasedMargin > Math.min(10000, subtotal * 2) ||
+      (resellerMargin != null && itemBasedMargin > validatedResellerMargin)) {
+    throw new HttpPaymentError(400, 'Per-item margins exceed the verified order margin');
+  }
+  validatedResellerMargin = Math.max(validatedResellerMargin, itemBasedMargin);
+
   const cleanCouponCode = typeof couponCode === 'string' ? couponCode.trim().toUpperCase() : '';
   let discount = 0;
   let dbCoupon = null;
@@ -196,7 +214,7 @@ async function computeVerifiedOrder(
       dbCoupon = await prismaClient.coupon.findUnique({ where: { code: cleanCouponCode } });
     }
     if (typeof calculateCouponDiscountFn === 'function') {
-      const rawDiscount = Number(await calculateCouponDiscountFn(cleanCouponCode, subtotal));
+      const rawDiscount = Number(await calculateCouponDiscountFn(cleanCouponCode, subtotal, { userId, client: prismaClient }));
       if (Number.isFinite(rawDiscount) && rawDiscount > 0) {
         discount = Math.min(subtotal, rawDiscount);
       }
@@ -347,14 +365,15 @@ export function createPaymentHandlers({
         couponCode: bodyCouponCode,
         shippingAddress: bodyShippingAddress,
         resellerMargin: bodyResellerMargin,
+        referralCode: bodyReferralCode,
         orderPayload,
       } = req.body || {};
 
       const cleanCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : 'INR';
-      if (!/^[A-Z]{3}$/.test(cleanCurrency)) {
+      if (cleanCurrency !== 'INR') {
         return res.status(400).json({
           success: false,
-          message: 'Valid 3-letter currency code is required',
+          message: 'Only INR is supported for checkout',
         });
       }
 
@@ -366,15 +385,35 @@ export function createPaymentHandlers({
         bodyResellerMargin !== undefined ? bodyResellerMargin : orderPayload?.resellerMargin;
 
       let amountInPaise = 0;
+      let checkoutSnapshot;
+      const referralCode = String(bodyReferralCode ?? orderPayload?.referralCode ?? '').trim().toUpperCase();
 
       if (items !== undefined) {
         const parsedAddr = parseShippingAddressSafe(rawShippingAddress);
         const verified = await computeVerifiedOrder(
           prismaClient,
-          { items, couponCode, shippingAddress: parsedAddr, resellerMargin },
+          { items, couponCode, shippingAddress: parsedAddr, resellerMargin, userId },
           { calculateCouponDiscountFn, calculateShippingFeeFn }
         );
         amountInPaise = verified.verifiedAmountPaise;
+        checkoutSnapshot = {
+          address: parsedAddr,
+          referralCode,
+          customerEmail: buildVerifiedEmailAddress(req, parsedAddr, orderPayload?.customerEmail) || null,
+          verified: {
+            subtotal: verified.subtotal,
+            discount: verified.discount,
+            shippingFee: verified.shippingFee,
+            shippingQuoteSource: verified.shippingQuoteSource,
+            validatedResellerMargin: verified.validatedResellerMargin,
+            verifiedTotal: verified.verifiedTotal,
+            verifiedAmountPaise: verified.verifiedAmountPaise,
+            validatedItems: verified.validatedItems,
+            qtyByProductId: [...verified.qtyByProductId],
+            couponCode: verified.couponCode,
+            isDbCoupon: verified.isDbCoupon,
+          },
+        };
 
         if (amount !== undefined && amount !== null && amount !== '') {
           const parsedClientAmount = typeof amount === 'boolean' ? NaN : Number(amount);
@@ -422,6 +461,17 @@ export function createPaymentHandlers({
       };
 
       const order = await rzp.orders.create(options);
+      if (prismaClient.razorpayCheckout) {
+        await ensureAuthenticatedProfile(prismaClient, userId, {
+          email: req.user?.email,
+          fullName: req.user?.fullName || 'Customer',
+          phone: req.user?.phone,
+          role: req.user?.role || 'CUSTOMER',
+        });
+        await prismaClient.razorpayCheckout.create({
+          data: { gatewayOrderId: order.id, userId, amountPaise: amountInPaise, snapshot: checkoutSnapshot },
+        });
+      }
       const { keyId } = getRazorpayCredentials();
 
       return res.status(200).json({
@@ -453,7 +503,8 @@ export function createPaymentHandlers({
    * Verify Razorpay Payment Signature, authoritative Razorpay API state, and finalize order
    * POST /api/v1/payment/razorpay/verify
    */
-  const verifyRazorpayPayment = async (req, res) => {
+  const processRazorpayPayment = async (req, res, webhookCheckout = null) => {
+    let capturedCheckout = null;
     try {
       const userId = requireAuthenticatedUser(req, res);
       if (!userId) return;
@@ -469,7 +520,7 @@ export function createPaymentHandlers({
       const razorpayPaymentId = typeof razorpay_payment_id === 'string' ? razorpay_payment_id.trim() : '';
       const razorpaySignature = typeof razorpay_signature === 'string' ? razorpay_signature.trim() : '';
 
-      if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      if (!razorpayOrderId || !razorpayPaymentId || (!webhookCheckout && !razorpaySignature)) {
         return res.status(400).json({
           success: false,
           message: 'Payment verification parameters missing',
@@ -485,7 +536,7 @@ export function createPaymentHandlers({
       }
 
       if (
-        !verifyTimingSafeSignature({
+        !webhookCheckout && !verifyTimingSafeSignature({
           razorpayOrderId,
           razorpayPaymentId,
           razorpaySignature,
@@ -495,6 +546,23 @@ export function createPaymentHandlers({
         return res.status(400).json({
           success: false,
           message: 'Invalid payment signature. Payment verification failed.',
+        });
+      }
+
+      const checkout = webhookCheckout || await prismaClient.razorpayCheckout?.findUnique({
+        where: { gatewayOrderId: razorpayOrderId },
+      });
+      if (checkout && checkout.userId !== userId) {
+        return res.status(403).json({ success: false, message: 'Payment belongs to a different user' });
+      }
+      if (checkout?.orderId && checkout.paymentId === razorpayPaymentId) {
+        const order = await prismaClient.order.findUnique({
+          where: { id: checkout.orderId },
+          include: { items: { include: { product: true } } },
+        });
+        return res.status(200).json({
+          success: true,
+          data: { ...order, razorpayOrderId, razorpayPaymentId },
         });
       }
 
@@ -522,13 +590,16 @@ export function createPaymentHandlers({
 
       const resellerMargin =
         payloadResellerMargin !== undefined ? payloadResellerMargin : req.body?.resellerMargin;
-      const referralCode =
-        payloadReferralCode !== undefined ? payloadReferralCode : req.body?.referralCode;
+      const referralCode = checkout?.snapshot.referralCode ?? (
+        payloadReferralCode !== undefined ? payloadReferralCode : req.body?.referralCode);
 
-      const parsedAddress = parseShippingAddressSafe(shippingAddress);
-      const verified = await computeVerifiedOrder(
+      const parsedAddress = checkout?.snapshot.address ?? parseShippingAddressSafe(shippingAddress);
+      const verified = checkout ? {
+        ...checkout.snapshot.verified,
+        qtyByProductId: new Map(checkout.snapshot.verified.qtyByProductId),
+      } : await computeVerifiedOrder(
         prismaClient,
-        { items, couponCode, shippingAddress: parsedAddress, resellerMargin },
+        { items, couponCode, shippingAddress: parsedAddress, resellerMargin, userId },
         { calculateCouponDiscountFn, calculateShippingFeeFn }
       );
 
@@ -572,7 +643,7 @@ export function createPaymentHandlers({
         });
       }
 
-      if (rzpOrder.notes?.userId && rzpOrder.notes.userId !== userId) {
+      if ((checkout || rzpOrder.notes?.userId) && rzpOrder.notes?.userId !== userId) {
         return res.status(403).json({
           success: false,
           message: 'Forbidden: Razorpay order belongs to a different user.',
@@ -614,10 +685,10 @@ export function createPaymentHandlers({
         }
 
         const paymentState = String(rzpPayment.status || '').toLowerCase();
-        if (paymentState !== 'captured' && paymentState !== 'authorized') {
+        if (paymentState !== 'captured') {
           return res.status(400).json({
             success: false,
-            message: `Razorpay payment is not captured or authorized (status: ${rzpPayment.status || 'unknown'}).`,
+            message: `Razorpay payment is not captured (status: ${rzpPayment.status || 'unknown'}).`,
           });
         }
 
@@ -636,6 +707,17 @@ export function createPaymentHandlers({
         }
       }
 
+      if (!rzpPayment && checkout) {
+        throw new HttpPaymentError(502, 'Captured payment could not be verified');
+      }
+      if (checkout && rzpPayment) {
+        if (rzpPayment.id !== razorpayPaymentId || rzpPayment.order_id !== razorpayOrderId ||
+            rzpPayment.currency !== 'INR' || Number(rzpPayment.amount) !== checkout.amountPaise) {
+          throw new HttpPaymentError(400, 'Payment does not match the stored checkout');
+        }
+        capturedCheckout = { razorpayOrderId, razorpayPaymentId };
+      }
+
       // Bind order strictly under authenticated req.user.id
       await ensureAuthenticatedProfile(prismaClient, userId, {
         email: req.user?.email,
@@ -644,7 +726,7 @@ export function createPaymentHandlers({
         role: req.user?.role || 'CUSTOMER',
       });
 
-      const incomingEmail = buildVerifiedEmailAddress(req, parsedAddress, customerEmail);
+      const incomingEmail = checkout?.snapshot.customerEmail || buildVerifiedEmailAddress(req, parsedAddress, customerEmail);
       const cleanReferralCode =
         typeof referralCode === 'string' && referralCode.trim()
           ? referralCode.trim().toUpperCase()
@@ -727,11 +809,21 @@ export function createPaymentHandlers({
             }
           }
 
+          const referralCouponApplied = verified.couponCode && !verified.isDbCoupon && verified.discount > 0;
+          if (referralCouponApplied) {
+            const discount = await getReferralCouponDiscount(tx, verified.couponCode, verified.subtotal, userId);
+            if (discount !== verified.discount) {
+              throw new HttpPaymentError(409, 'This first-order referral discount is no longer available.');
+            }
+          }
+          const affiliate = cleanReferralCode && verified.validatedResellerMargin > 0 && tx.profile?.findFirst
+            ? await findAffiliateByReferralCode(tx, cleanReferralCode, userId)
+            : null;
           const newOrder = await tx.order.create({
             data: {
               userId,
               totalAmount: verified.verifiedTotal,
-              shippingAddress: finalShippingAddress,
+              shippingAddress: { ...finalShippingAddress, ...(affiliate && { affiliateId: affiliate.id }) },
               paymentMethod,
               paymentStatus: 'PAID',
               orderStatus: 'ORDERED',
@@ -740,6 +832,9 @@ export function createPaymentHandlers({
                   productId: item.productId,
                   quantity: item.quantity,
                   price: item.price,
+                  supplierCostSnapshot: item.supplierCostSnapshot ?? item.price,
+                  marginAmountSnapshot: item.marginAmountSnapshot ?? 0,
+                  catalogStockDeducted: true,
                   size: item.size,
                   itemStatus: 'ORDERED',
                 })),
@@ -754,6 +849,22 @@ export function createPaymentHandlers({
               user: true,
             },
           });
+
+          if (referralCouponApplied) {
+            await recordReferralCouponRedemption(tx, userId, newOrder.id, verified.couponCode);
+          }
+          if (checkout) {
+            const claimed = await tx.razorpayCheckout.updateMany({
+              where: { gatewayOrderId: razorpayOrderId, orderId: null },
+              data: { paymentId: razorpayPaymentId, orderId: newOrder.id, reviewReason: null },
+            });
+            if (claimed.count !== 1) throw new HttpPaymentError(409, 'Payment has already been applied');
+          }
+          if (affiliate) {
+            await creditAffiliateMarginIdempotent(tx, {
+              orderId: newOrder.id, affiliateId: affiliate.id, amount: verified.validatedResellerMargin,
+            });
+          }
 
           await tx.cartItem.deleteMany({
             where: { userId },
@@ -851,6 +962,28 @@ export function createPaymentHandlers({
         },
       });
     } catch (err) {
+      if (capturedCheckout) {
+        const { razorpayOrderId, razorpayPaymentId } = capturedCheckout;
+        try {
+          const current = await prismaClient.razorpayCheckout.findUnique({ where: { gatewayOrderId: razorpayOrderId } });
+          if (current?.orderId && current.paymentId === razorpayPaymentId) {
+            const order = await prismaClient.order.findUnique({
+              where: { id: current.orderId },
+              include: { items: { include: { product: true } } },
+            });
+            return res.status(200).json({ success: true, data: { ...order, razorpayOrderId, razorpayPaymentId } });
+          }
+          await prismaClient.razorpayCheckout.updateMany({
+            where: { gatewayOrderId: razorpayOrderId, orderId: null },
+            data: { paymentId: razorpayPaymentId, reviewReason: err instanceof HttpPaymentError ? err.message : 'Order finalization requires reconciliation' },
+          });
+          if (webhookCheckout) {
+            return res.status(503).json({ success: false, message: 'Captured payment requires order reconciliation' });
+          }
+        } catch (reconciliationError) {
+          console.error('Could not record captured payment for reconciliation:', reconciliationError.message);
+        }
+      }
       if (err instanceof HttpPaymentError) {
         return res.status(err.statusCode).json({
           success: false,
@@ -865,11 +998,44 @@ export function createPaymentHandlers({
     }
   };
 
-  return {
-    getRazorpayConfig,
-    createRazorpayOrder,
-    verifyRazorpayPayment,
+  const verifyRazorpayPayment = (req, res) => processRazorpayPayment(req, res);
+
+  const receiveRazorpayWebhook = async (req, res) => {
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
+    const signature = req.get('x-razorpay-signature') || '';
+    if (!secret) return res.status(503).json({ success: false, message: 'Webhook is not configured' });
+
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
+    if (!Buffer.isBuffer(rawBody) || !/^[0-9a-f]{64}$/i.test(signature)) {
+      return res.status(400).json({ success: false, message: 'Invalid webhook signature' });
+    }
+    const digest = crypto.createHmac('sha256', secret).update(rawBody).digest();
+    if (!crypto.timingSafeEqual(digest, Buffer.from(signature, 'hex'))) {
+      return res.status(400).json({ success: false, message: 'Invalid webhook signature' });
+    }
+
+    try {
+      const event = JSON.parse(rawBody.toString('utf8'));
+      if (event.event !== 'payment.captured') return res.status(200).json({ success: true });
+      const payment = event.payload?.payment?.entity;
+      if (!payment?.id || !payment.order_id || payment.status !== 'captured') {
+        return res.status(400).json({ success: false, message: 'Malformed captured payment event' });
+      }
+      const checkout = await prismaClient.razorpayCheckout.findUnique({ where: { gatewayOrderId: payment.order_id } });
+      if (!checkout) return res.status(200).json({ success: true, matched: false });
+      return processRazorpayPayment({
+        user: { id: checkout.userId },
+        headers: {},
+        body: { razorpay_order_id: payment.order_id, razorpay_payment_id: payment.id },
+      }, res, checkout);
+    } catch (error) {
+      if (error instanceof SyntaxError) return res.status(400).json({ success: false, message: 'Invalid webhook payload' });
+      console.error('Razorpay webhook could not be processed:', error.message);
+      return res.status(503).json({ success: false, message: 'Payment processing is temporarily unavailable' });
+    }
   };
+
+  return { getRazorpayConfig, createRazorpayOrder, verifyRazorpayPayment, receiveRazorpayWebhook };
 }
 
 const defaultHandlers = createPaymentHandlers();
@@ -877,3 +1043,5 @@ const defaultHandlers = createPaymentHandlers();
 export const getRazorpayConfig = defaultHandlers.getRazorpayConfig;
 export const createRazorpayOrder = defaultHandlers.createRazorpayOrder;
 export const verifyRazorpayPayment = defaultHandlers.verifyRazorpayPayment;
+
+export const receiveRazorpayWebhook = defaultHandlers.receiveRazorpayWebhook;

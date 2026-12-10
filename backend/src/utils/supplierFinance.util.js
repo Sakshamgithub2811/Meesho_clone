@@ -50,6 +50,25 @@ export function roundPaise(value) {
   return Math.round(num * 100) / 100;
 }
 
+export function resolveSupplierUnitCost(item) {
+  if (Number.isFinite(item.supplierCostSnapshot) && item.supplierCostSnapshot >= 0) {
+    return item.supplierCostSnapshot;
+  }
+
+  let address = item.order?.shippingAddress;
+  if (typeof address === 'string') {
+    try {
+      address = JSON.parse(address);
+    } catch {
+      return null;
+    }
+  }
+  // Historical order metadata identifies orders that need an approved cost backfill.
+  if (address?.wholesaleCost != null || address?.dropshipperMargin != null ||
+      Number(address?.resellerMargin || address?.marginAmount) > 0) return null;
+  return Number.isFinite(item.price) && item.price >= 0 ? item.price : null;
+}
+
 /**
  * Resolve the active platform commission rate percentage (default 0%).
  * Safely returns 0 when platformSettingsConfig delegate is unavailable in minimal test mocks.
@@ -98,6 +117,7 @@ export function computeSupplierFinancialsFromData({
   let escrowBalance = 0;
   let tdsWithheld = 0;
   let commissionDeducted = 0;
+  let unreconciledItemCount = 0;
 
   for (const item of orderItems) {
     const itemStatus = resolveEffectiveOrderItemStatus(item);
@@ -107,7 +127,12 @@ export function computeSupplierFinancialsFromData({
     const isEscrow = ESCROW_ITEM_STATUSES.has(itemStatus);
     if (!isSettled && !isEscrow) continue;
 
-    const itemTotal = roundPaise((Number(item.price) || 0) * (Number(item.quantity) || 1));
+    const supplierUnitCost = resolveSupplierUnitCost(item);
+    if (supplierUnitCost === null) {
+      unreconciledItemCount += 1;
+      continue;
+    }
+    const itemTotal = roundPaise(supplierUnitCost * (Number(item.quantity) || 1));
     grossRevenue = roundPaise(grossRevenue + itemTotal);
 
     const commission = roundPaise(itemTotal * (activeCommissionRate / 100));
@@ -163,6 +188,7 @@ export function computeSupplierFinancialsFromData({
     commissionRate: `${activeCommissionRate}%`,
     tdsRate: `${STATUTORY_TDS_RATE_PERCENT}%`,
     grossRevenue,
+    unreconciledItemCount,
     settledAmount,
     escrowBalance,
     tdsWithheld,

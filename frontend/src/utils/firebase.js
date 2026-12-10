@@ -12,7 +12,7 @@ export const firebaseConfig = {
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'meesho-clone-d1709',
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'meesho-clone-d1709.firebasestorage.app',
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '312973658415',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || 'G-1XVEJNMSN0',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
 export const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY || '';

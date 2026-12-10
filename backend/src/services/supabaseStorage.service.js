@@ -1,28 +1,20 @@
-import { createClient } from '@supabase/supabase-js';
-import dotenv from 'dotenv';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import defaultSupabaseClient from '../config/supabaseClient.js';
 
-dotenv.config();
-
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://supabase.hrgroupco.in';
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_Cog63mSnnN3QNlVxNPvftt_XFjmviEv';
+const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 
 export const DEFAULT_BUCKET = 'dropshipper-assets';
 export const IMAGE_BUCKET = 'images';
 
-// Supabase Storage Client
-let supabaseStorageClient = defaultSupabaseClient;
-if (!supabaseStorageClient && SUPABASE_URL && SUPABASE_ANON_KEY) {
-  try {
-    supabaseStorageClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: { persistSession: false },
-    });
-  } catch (err) {
-    console.warn("⚠️ Failed to initialize Supabase Storage Client:", err?.message || err);
-  }
-}
-export const supabase = supabaseStorageClient;
+const safeExtensions = {
+  'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/png': '.png', 'image/gif': '.gif',
+  'image/webp': '.webp', 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/ogg': '.ogv',
+  'video/quicktime': '.mov', 'application/pdf': '.pdf', 'text/csv': '.csv',
+  'application/octet-stream': '.bin',
+};
+
+export const supabase = defaultSupabaseClient;
 
 /**
  * Universal upload function supporting both Dropshipper Assets and Supplier Images
@@ -43,7 +35,7 @@ export async function uploadFileToSupabase({
   originalFilename = 'asset.png',
   originalname,
   mimeType,
-  mimetype = 'image/png',
+  mimetype,
   folder = 'general',
   bucket
 }) {
@@ -70,15 +62,15 @@ export async function uploadFileToSupabase({
 
   try {
     const safeFolder = folder.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
-    const ext = path.extname(activeName) || (activeMime.includes('png') ? '.png' : activeMime.includes('webp') ? '.webp' : activeMime.includes('pdf') ? '.pdf' : '.jpg');
-    const cleanBase = path.basename(activeName, ext).replace(/[^a-zA-Z0-9]/g, '_').slice(0, 30);
-    const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-    const remotePath = `${safeFolder}/${cleanBase}_${uniqueSuffix}${ext}`;
+    const ext = safeExtensions[activeMime];
+    if (!ext) throw new Error('Unsupported storage content type');
+    const cleanBase = path.parse(activeName).name.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 30);
+    const remotePath = `${safeFolder}/${cleanBase}_${randomUUID()}${ext}`;
 
     const { data, error } = await supabase.storage.from(targetBucket).upload(remotePath, activeBuffer, {
       contentType: activeMime,
       cacheControl: '31536000',
-      upsert: true
+      upsert: false
     });
 
     if (error) {

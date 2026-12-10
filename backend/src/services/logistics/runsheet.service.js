@@ -323,21 +323,31 @@ export async function failDeliveryFromRider({ shipmentId, riderProfileId, reason
  * End-of-Day Hub Cash Handover & Runsheet Settlement by Hub Manager
  */
 export async function settleRunsheetCash({ runsheetId, settledAmount, managerEmail = 'HUB_MANAGER', notes }) {
-  const runsheet = await prisma.deliveryRunsheet.findUnique({
-    where: { id: runsheetId },
-    include: { rider: true },
-  });
-
-  if (!runsheet) throw new Error('Runsheet not found.');
-  if (runsheet.status === 'CLOSED_SETTLED') {
-    throw new Error('This Delivery Runsheet is already settled and closed.');
-  }
-
-  const cashDeposited = settledAmount !== undefined ? Number(settledAmount) : Number(runsheet.collectedCodAmount || 0);
-
-  return await prisma.$transaction(async (tx) => {
-    const closedRunsheet = await tx.deliveryRunsheet.update({
+  return prisma.$transaction(async (tx) => {
+    const runsheet = await tx.deliveryRunsheet.findUnique({
       where: { id: runsheetId },
+      include: { rider: true },
+    });
+    if (!runsheet) throw new Error('Runsheet not found.');
+    if (runsheet.status === 'CLOSED_SETTLED') {
+      throw new Error('This Delivery Runsheet is already settled and closed.');
+    }
+    if (runsheet.status !== 'PENDING_SETTLEMENT' || runsheet.pendingCount !== 0) {
+      throw new Error('Finish the outstanding deliveries before settling this runsheet.');
+    }
+
+    const collectedPaise = Math.round(runsheet.collectedCodAmount * 100);
+    const submitted = settledAmount === undefined
+      ? collectedPaise / 100
+      : (typeof settledAmount === 'number' || typeof settledAmount === 'string' && settledAmount.trim()
+        ? Number(settledAmount) : NaN);
+    if (!Number.isFinite(submitted) || submitted < 0 || Math.round(submitted * 100) !== collectedPaise) {
+      throw new Error('The cash deposit must match the collected COD total.');
+    }
+    const cashDeposited = collectedPaise / 100;
+
+    const closedRunsheet = await tx.deliveryRunsheet.update({
+      where: { id: runsheetId, status: 'PENDING_SETTLEMENT', pendingCount: 0, collectedCodAmount: runsheet.collectedCodAmount },
       data: {
         settledCodAmount: cashDeposited,
         status: 'CLOSED_SETTLED',
@@ -352,6 +362,12 @@ export async function settleRunsheetCash({ runsheetId, settledAmount, managerEma
     });
 
     if (cashDeposited > 0) {
+      const cashInHandPaise = Math.round(runsheet.rider.cashInHand * 100);
+      if (cashInHandPaise < collectedPaise) throw new Error('Reconcile the rider cash balance before settling.');
+      await tx.logisticsRider.update({
+        where: { id: runsheet.riderId, cashInHand: runsheet.rider.cashInHand },
+        data: { cashInHand: (cashInHandPaise - collectedPaise) / 100 },
+      });
       await tx.riderCashTransaction.create({
         data: {
           riderId: runsheet.riderId,
@@ -362,14 +378,11 @@ export async function settleRunsheetCash({ runsheetId, settledAmount, managerEma
           verifiedBy: managerEmail,
         },
       });
-
-      const nextCash = Math.max(0, Number(runsheet.rider.cashInHand || 0) - cashDeposited);
-      await tx.logisticsRider.update({
-        where: { id: runsheet.riderId },
-        data: { cashInHand: Math.round(nextCash * 100) / 100 },
-      });
     }
 
     return closedRunsheet;
-  }, { maxWait: 10000, timeout: 20000 });
+  }, { maxWait: 10000, timeout: 20000 }).catch((error) => {
+    if (error.code === 'P2025') throw new Error('Runsheet or rider cash changed. Refresh before retrying settlement.');
+    throw error;
+  });
 }

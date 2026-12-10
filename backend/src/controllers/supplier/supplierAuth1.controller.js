@@ -6,6 +6,11 @@ import {
   resolveLoginProfileByVerifiedToken,
 } from '../../utils/tokenVerifier.util.js';
 
+function safeSupplierProfile(profile) {
+  const { passwordHash, ...safeProfile } = profile;
+  return safeProfile;
+}
+
 // 1. REGISTER SUPPLIER (Firebase UID Based with Pre-Authorized Staff Linking & Super Admin Approval Gate)
 export const registerSupplier = async (req, res) => {
   try {
@@ -28,7 +33,7 @@ export const registerSupplier = async (req, res) => {
     const firebaseUid = authCtx.uid;
     const cleanEmail = authCtx.tokenEmail;
 
-    if (!cleanEmail) {
+    if (!authCtx.isEmailTrusted || !cleanEmail) {
       return res.status(400).json({ error: "Verified email is required in authentication token" });
     }
 
@@ -42,10 +47,7 @@ export const registerSupplier = async (req, res) => {
     if (!profile) {
       const existingByContact = await prisma.profile.findFirst({
         where: {
-          OR: [
-            { email: { equals: cleanEmail, mode: 'insensitive' } },
-            ...(cleanPhone ? [{ phone: cleanPhone }] : [])
-          ]
+          email: { equals: cleanEmail, mode: 'insensitive' }
         }
       });
 
@@ -57,38 +59,14 @@ export const registerSupplier = async (req, res) => {
           });
         }
 
-        const passwordMatches =
-          Boolean(password && existingByContact.passwordHash) &&
-          (await bcrypt.compare(String(password), existingByContact.passwordHash));
-
-        if (!authCtx.isEmailTrusted && !passwordMatches) {
-          return res.status(401).json({
-            success: false,
-            error: 'Please verify your email or provide your assigned staff password to claim this staff profile.'
-          });
-        }
-
         profile = existingByContact;
       }
     }
 
     if (profile) {
-      // Only link pre-created staff_* profile to verified Firebase UID
-      if (profile.id !== firebaseUid && profile.id.startsWith('staff_') && authCtx.verified.authSource === 'firebase') {
-        await prisma.$executeRawUnsafe(`
-          UPDATE profiles
-          SET id = $1,
-              full_name = COALESCE(full_name, $2),
-              store_name = COALESCE(store_name, $3),
-              phone = COALESCE(phone, $4),
-              approval_status = COALESCE(approval_status, 'APPROVED'),
-              is_active = true,
-              updated_at = NOW()
-          WHERE id = $5
-        `, firebaseUid, fullName || profile.fullName, storeName || profile.storeName, cleanPhone || profile.phone, profile.id);
-        profile.id = firebaseUid;
+      if (profile.role !== 'SUPPLIER' || profile.email?.trim().toLowerCase() !== cleanEmail) {
+        return res.status(409).json({ success: false, error: 'An account is already registered for this identity.' });
       }
-
       const approvalRows = await prisma.$queryRawUnsafe(
         `SELECT COALESCE(approval_status, 'APPROVED') AS "approvalStatus", rejection_reason AS "rejectionReason" FROM profiles WHERE id = $1 LIMIT 1`,
         profile.id
@@ -99,8 +77,8 @@ export const registerSupplier = async (req, res) => {
         success: true,
         pendingApproval: approvalStatus === 'PENDING',
         approvalStatus,
-        message: 'Pre-registered account linked successfully!',
-        user: { ...profile, approvalStatus }
+        message: 'Pre-registered account found. Please sign in.',
+        user: { ...safeSupplierProfile(profile), approvalStatus }
       });
     }
 
@@ -140,7 +118,7 @@ export const registerSupplier = async (req, res) => {
       pendingApproval: true,
       approvalStatus: 'PENDING',
       message: 'Registration submitted! Your store is pending Supplier Super Admin approval.',
-      user: { ...profile, approvalStatus: 'PENDING' }
+      user: { ...safeSupplierProfile(profile), approvalStatus: 'PENDING' }
     });
 
   } catch (error) {
@@ -186,25 +164,6 @@ export const loginSupplier = async (req, res) => {
         });
       }
 
-      // Only update staff_* profile ID with a verified Firebase token whose UID/email matches
-      if (
-        authCtx.verified.authSource === 'firebase' &&
-        profile.id !== authCtx.uid &&
-        profile.id.startsWith('staff_') &&
-        (authCtx.isEmailTrusted ||
-          (hasPassword && profile.passwordHash && (await bcrypt.compare(password, profile.passwordHash))))
-      ) {
-        try {
-          await prisma.$executeRawUnsafe(
-            `UPDATE profiles SET id = $1, is_active = true, updated_at = NOW() WHERE id = $2`,
-            authCtx.uid,
-            profile.id
-          );
-          profile.id = authCtx.uid;
-        } catch (linkErr) {
-          console.warn('Failed to update profile PK to firebaseUid:', linkErr.message);
-        }
-      }
     } else {
       // No verified Bearer token: require non-empty password AND verified passwordHash (never trust raw firebaseUid)
       if (!hasPassword) {
@@ -346,7 +305,7 @@ export const loginSupplier = async (req, res) => {
       message: 'Login Success',
       token: signedToken,
       user: {
-        ...profile,
+        ...safeSupplierProfile(profile),
         approvalStatus: ownApprovalStatus,
         rejectionReason: ownRejectionReason,
       }
