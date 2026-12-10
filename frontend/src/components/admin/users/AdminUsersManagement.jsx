@@ -2,6 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
+import { resolveAdminAuthToken } from '../../../utils/authToken';
 import { useSelector } from 'react-redux';
 import { toast } from 'sonner';
 import { exportToCsv } from '../../../utils/csvExporter';
@@ -25,7 +26,7 @@ const ROLES = [
  * Main coordinator for user management, orchestrating
  * UserFilterBar, UserTable, and EditUserModal.
  */
-export default function AdminUsersManagement() {
+export default function AdminUsersManagement({ canManage }) {
   const currentUser = useSelector((state) => state.user?.currentUser);
   
   const [users, setUsers] = useState([]);
@@ -46,7 +47,7 @@ export default function AdminUsersManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveAdminAuthToken();
       if (!token) return;
 
       const params = {};
@@ -78,15 +79,10 @@ export default function AdminUsersManagement() {
   };
 
   useEffect(() => {
-    if (auth.currentUser || currentUser?.id) {
-      Promise.resolve().then(() => fetchUsers());
-    }
-    const unsubscribe = auth.onAuthStateChanged((user) => {
-      if (user) {
-        fetchUsers();
-      }
+    Promise.resolve().then(() => fetchUsers());
+    return auth?.onAuthStateChanged((user) => {
+      if (user) fetchUsers();
     });
-    return () => unsubscribe();
   }, [selectedRole]);
 
   useEffect(() => {
@@ -107,7 +103,7 @@ export default function AdminUsersManagement() {
     if (!editingUser) return;
     try {
       setIsSavingUser(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveAdminAuthToken();
       if (!token) return;
 
       const response = await axios.put(
@@ -147,7 +143,7 @@ export default function AdminUsersManagement() {
   const handleRoleChange = async (userId, newRole) => {
     try {
       setActionLoadingId(userId);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveAdminAuthToken();
       if (!token) return;
 
       const response = await axios.put(
@@ -183,7 +179,7 @@ export default function AdminUsersManagement() {
 
     try {
       setActionLoadingId(userId);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveAdminAuthToken();
       if (!token) return;
 
       const response = await axios.put(
@@ -222,7 +218,7 @@ export default function AdminUsersManagement() {
 
     try {
       setActionLoadingId(userId);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveAdminAuthToken();
       if (!token) return;
 
       const response = await axios.delete(
@@ -288,6 +284,7 @@ export default function AdminUsersManagement() {
         loading={loading}
         currentAdminId={currentUser?.id}
         actionLoadingId={actionLoadingId}
+        canManage={canManage}
         onRoleChange={handleRoleChange}
         onDeleteUser={handleDeleteUser}
         onEditUser={handleOpenEdit}

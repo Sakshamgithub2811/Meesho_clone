@@ -1,7 +1,8 @@
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 export default function AppBottomNav({ activeNav, active, onNavigate, role = 'reseller', homePath }) {
   const navigate = useNavigate();
+  const { pathname: currentPath } = useLocation();
   const effectiveActive = activeNav || active || 'home';
 
   const handleNavClick = (navId, path) => {
@@ -18,7 +19,6 @@ export default function AppBottomNav({ activeNav, active, onNavigate, role = 're
     }
   };
 
-  const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
   const isCustomerPath = currentPath === '/' || currentPath === '' || [
     '/user-home',
     '/flash',

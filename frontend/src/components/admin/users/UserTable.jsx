@@ -9,6 +9,7 @@ export default function UserTable({
   loading,
   currentAdminId,
   actionLoadingId,
+  canManage,
   onRoleChange,
   onDeleteUser,
   onEditUser,
@@ -100,7 +101,10 @@ export default function UserTable({
         );
       }
     },
-    {
+  ];
+
+  if (canManage) {
+    columns.push({
       header: 'Actions',
       headerClassName: 'py-4 px-6 text-right',
       cellClassName: 'py-4 px-6 text-right',
@@ -115,8 +119,8 @@ export default function UserTable({
           onToggleStatus={onToggleStatus}
         />
       )
-    }
-  ];
+    });
+  }
 
   return (
     <DataTable

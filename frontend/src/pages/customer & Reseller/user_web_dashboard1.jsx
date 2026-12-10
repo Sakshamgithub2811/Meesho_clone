@@ -256,32 +256,14 @@ export default function UserWebDashboard1({ onNavigate }) {
     }
     setIsSavingProfile(true);
     try {
-      const updatedUser = await updateCustomerProfile({
-        fullName: editName.trim(),
-        name: editName.trim(),
-        phone: editPhone.trim(),
-        email: editEmail.trim()
-      });
-
-            const updatedObj = updatedUser || {
-        ...customerUser,
-        fullName: editName.trim(),
-        name: editName.trim(),
-        phone: editPhone.trim(),
-        email: editEmail.trim()
-      };
-      try {
-        localStorage.setItem('mshoppy_customer_user', JSON.stringify(updatedObj));
-      } catch { /* ignore */ }
+      const updatedObj = await updateCustomerProfile({ fullName: editName.trim() });
       setCustomerUser(updatedObj);
 
       // Keep affiliate KYC app synced if present so name updates everywhere
       if (affiliateApp) {
         const updatedAff = {
           ...affiliateApp,
-          fullName: editName.trim(),
-          phone: editPhone.trim(),
-          email: editEmail.trim()
+          fullName: updatedObj.fullName,
         };
         setAffiliateApp(updatedAff);
       }
@@ -290,7 +272,7 @@ export default function UserWebDashboard1({ onNavigate }) {
       setIsEditingProfile(false);
       setTimeout(() => setProfileSuccessMsg(''), 3500);
     } catch (err) {
-      console.error('Failed to update profile:', err);
+      alert(err.message || 'Could not update your profile.');
     } finally {
       setIsSavingProfile(false);
     }
@@ -3340,6 +3322,7 @@ export default function UserWebDashboard1({ onNavigate }) {
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
                       placeholder="Enter full legal name"
+                      maxLength={120}
                       required
                       className={`w-full px-3.5 py-2.5 rounded-2xl text-slate-800 font-medium transition-all outline-none ${
                         isEditingProfile
@@ -3355,16 +3338,11 @@ export default function UserWebDashboard1({ onNavigate }) {
                     </label>
                     <input
                       type="tel"
-                      disabled={!isEditingProfile}
+                      readOnly
                       value={editPhone}
-                      onChange={(e) => setEditPhone(e.target.value)}
                       placeholder="10-digit mobile number"
                       maxLength={10}
-                      className={`w-full px-3.5 py-2.5 rounded-2xl text-slate-800 font-medium transition-all outline-none ${
-                        isEditingProfile
-                          ? 'bg-white border border-slate-300 focus:border-[#b7004d] focus:ring-2 focus:ring-pink-100 shadow-xs'
-                          : 'bg-slate-50 border border-slate-200/90 text-slate-700 cursor-default'
-                      }`}
+                      className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200/90 text-slate-700"
                     />
                   </div>
 
@@ -3374,16 +3352,12 @@ export default function UserWebDashboard1({ onNavigate }) {
                     </label>
                     <input
                       type="email"
-                      disabled={!isEditingProfile}
+                      readOnly
                       value={editEmail}
-                      onChange={(e) => setEditEmail(e.target.value)}
                       placeholder="name@example.com"
-                      className={`w-full px-3.5 py-2.5 rounded-2xl text-slate-800 font-medium transition-all outline-none ${
-                        isEditingProfile
-                          ? 'bg-white border border-slate-300 focus:border-[#b7004d] focus:ring-2 focus:ring-pink-100 shadow-xs'
-                          : 'bg-slate-50 border border-slate-200/90 text-slate-700 cursor-default'
-                      }`}
+                      className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200/90 text-slate-700"
                     />
+                    <p className="mt-1 text-xs text-slate-500">Your sign-in email and phone require identity verification to change.</p>
                   </div>
 
                   <div>

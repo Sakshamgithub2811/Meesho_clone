@@ -25,6 +25,16 @@ services:
       - "3000:80"
     depends_on:
       - backend
+      - frontend-ssr
+    networks:
+      - meesho-network
+
+  frontend-ssr:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: ssr
+    restart: always
     networks:
       - meesho-network
 

@@ -301,6 +301,8 @@ model OrderItem {
 
 model RazorpayCheckout {
   gatewayOrderId String @id @map("gateway_order_id")
+  attemptKey String? @unique @map("attempt_key")
+  requestHash String? @map("request_hash")
   userId String @map("user_id")
   amountPaise Int @map("amount_paise")
   snapshot Json
@@ -1338,6 +1340,7 @@ model LoginOtp {
   otp       String   @db.VarChar(10)
   fullName  String?  @map("full_name") @db.VarChar(255)
   expiresAt BigInt   @map("expires_at")
+  attempts  Int      @default(0)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@map("login_otps")

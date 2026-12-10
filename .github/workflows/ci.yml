@@ -137,6 +137,9 @@ jobs:
       - name: Build Vite production bundle
         run: npm run build
 
+      - name: Build Vite SSR bundle
+        run: npm run build:ssr
+
       - name: Frontend security audit (high/critical advisories)
         run: npm audit --audit-level=high
 
@@ -170,4 +173,12 @@ jobs:
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
+          push: false
+
+      - name: Build frontend SSR container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          target: ssr
           push: false

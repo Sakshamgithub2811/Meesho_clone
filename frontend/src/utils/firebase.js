@@ -1,6 +1,7 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { 
   getAuth, 
+  connectAuthEmulator,
   GoogleAuthProvider, 
   RecaptchaVerifier, 
   signInWithPhoneNumber 
@@ -22,8 +23,15 @@ let auth = null;
 let googleProvider = null;
 
 try {
-  app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-  auth = getAuth(app);
+  if (!import.meta.env.SSR) {
+    app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+    auth = getAuth(app);
+    const emulator = import.meta.env.VITE_AUTH_EMULATOR_URL;
+    if (emulator && window.location.hostname === '127.0.0.1' &&
+        /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(emulator) && firebaseConfig.projectId.startsWith('demo-')) {
+      connectAuthEmulator(auth, emulator, { disableWarnings: true });
+    }
+  }
   googleProvider = new GoogleAuthProvider();
   // Force Google to show account selection dialog on every login instead of auto-logging into cached account
   googleProvider.setCustomParameters({

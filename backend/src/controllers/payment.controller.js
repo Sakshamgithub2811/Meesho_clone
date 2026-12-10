@@ -1,6 +1,7 @@
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import prisma from '../config/prisma.js';
+import { normalizeEmail, normalizeShippingAddress } from '../utils/customerInput.util.js';
 import { creditAffiliateMarginIdempotent, findAffiliateByReferralCode } from '../utils/affiliateSettlement.util.js';
 import { calculateCouponDiscount } from './coupon.controller.js';
 import { getReferralCouponDiscount, recordReferralCouponRedemption } from '../utils/referralCoupon.util.js';
@@ -71,18 +72,11 @@ function parseShippingAddressSafe(shippingAddress) {
   if (shippingAddress === undefined || shippingAddress === null || shippingAddress === '') {
     return {};
   }
-  let parsed = shippingAddress;
-  if (typeof shippingAddress === 'string') {
-    try {
-      parsed = JSON.parse(shippingAddress);
-    } catch {
-      throw new HttpPaymentError(400, 'Invalid shippingAddress format');
-    }
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  const parsed = normalizeShippingAddress(shippingAddress);
+  if (!parsed) {
     throw new HttpPaymentError(400, 'Invalid shippingAddress payload');
   }
-  return { ...parsed };
+  return parsed;
 }
 
 function resolveRazorpayPaymentMethod(rzpPayment) {
@@ -285,7 +279,7 @@ async function findExistingOrderByRazorpayIds(client, razorpayOrderId, razorpayP
 }
 
 function buildVerifiedEmailAddress(req, parsedAddress, customerEmail) {
-  const authEmail = (req.user?.email || '').trim().toLowerCase();
+  const authEmail = normalizeEmail(req.user?.email);
   const hasRealAuthEmail = Boolean(
     authEmail &&
       authEmail.includes('@') &&
@@ -295,7 +289,7 @@ function buildVerifiedEmailAddress(req, parsedAddress, customerEmail) {
   );
   const incomingEmail = hasRealAuthEmail
     ? authEmail
-    : String(customerEmail || parsedAddress?.email || '').trim();
+    : normalizeEmail(customerEmail || parsedAddress?.email);
 
   if (
     parsedAddress &&
@@ -366,6 +360,7 @@ export function createPaymentHandlers({
         shippingAddress: bodyShippingAddress,
         resellerMargin: bodyResellerMargin,
         referralCode: bodyReferralCode,
+        checkoutAttemptId,
         orderPayload,
       } = req.body || {};
 
@@ -383,13 +378,48 @@ export function createPaymentHandlers({
         bodyShippingAddress !== undefined ? bodyShippingAddress : orderPayload?.shippingAddress;
       const resellerMargin =
         bodyResellerMargin !== undefined ? bodyResellerMargin : orderPayload?.resellerMargin;
+      const referralCode = String(bodyReferralCode ?? orderPayload?.referralCode ?? '').trim().toUpperCase();
+      if (checkoutAttemptId !== undefined &&
+          (typeof checkoutAttemptId !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(checkoutAttemptId))) {
+        throw new HttpPaymentError(400, 'Invalid checkout attempt ID');
+      }
+      const parsedAddress = parseShippingAddressSafe(rawShippingAddress);
+      const checkoutModel = prismaClient.razorpayCheckout;
+      const attemptKey = checkoutAttemptId
+        ? crypto.createHash('sha256').update(JSON.stringify([userId, checkoutAttemptId])).digest('hex')
+        : null;
+      const pendingOrderId = attemptKey ? `pending_${attemptKey}` : null;
+      const attemptReceipt = attemptKey ? `rcpt_${attemptKey.slice(0, 32)}` : null;
+      const requestHash = attemptKey
+        ? crypto.createHash('sha256').update(JSON.stringify([
+          items, couponCode, parsedAddress, resellerMargin, referralCode, amount, cleanCurrency, orderPayload?.customerEmail,
+        ])).digest('hex')
+        : null;
+      const sendCheckout = ({ orderId, amount, currency, receipt }) => res.status(200).json({
+        success: true,
+        data: { orderId, amount, currency, receipt, keyId: getRazorpayCredentials().keyId || null },
+      });
+      const sendExistingAttempt = (existing) => {
+        if (existing.requestHash !== requestHash) {
+          throw new HttpPaymentError(409, 'This checkout attempt belongs to different order details');
+        }
+        if (existing.gatewayOrderId === pendingOrderId) {
+          throw new HttpPaymentError(409, 'Checkout is still initializing or requires reconciliation. Retry this checkout attempt.');
+        }
+        return sendCheckout({
+          orderId: existing.gatewayOrderId, amount: existing.amountPaise, currency: cleanCurrency, receipt: attemptReceipt,
+        });
+      };
+      if (attemptKey) {
+        const existing = await checkoutModel.findUnique({ where: { attemptKey } });
+        if (existing) return sendExistingAttempt(existing);
+      }
 
       let amountInPaise = 0;
       let checkoutSnapshot;
-      const referralCode = String(bodyReferralCode ?? orderPayload?.referralCode ?? '').trim().toUpperCase();
 
       if (items !== undefined) {
-        const parsedAddr = parseShippingAddressSafe(rawShippingAddress);
+        const parsedAddr = parsedAddress;
         const verified = await computeVerifiedOrder(
           prismaClient,
           { items, couponCode, shippingAddress: parsedAddr, resellerMargin, userId },
@@ -450,40 +480,45 @@ export function createPaymentHandlers({
       const options = {
         amount: amountInPaise,
         currency: cleanCurrency,
-        receipt:
+        receipt: attemptReceipt || (
           typeof receipt === 'string' && receipt.trim()
             ? receipt.trim().slice(0, 40)
-            : `rcpt_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+            : `rcpt_${Date.now()}_${Math.floor(Math.random() * 1000)}`),
         notes: {
           ...sanitizedNotes,
           userId,
         },
       };
 
-      const order = await rzp.orders.create(options);
-      if (prismaClient.razorpayCheckout) {
+      if (checkoutModel) {
         await ensureAuthenticatedProfile(prismaClient, userId, {
           email: req.user?.email,
           fullName: req.user?.fullName || 'Customer',
           phone: req.user?.phone,
           role: req.user?.role || 'CUSTOMER',
         });
-        await prismaClient.razorpayCheckout.create({
-          data: { gatewayOrderId: order.id, userId, amountPaise: amountInPaise, snapshot: checkoutSnapshot },
-        });
       }
-      const { keyId } = getRazorpayCredentials();
+      const checkoutData = { userId, amountPaise: amountInPaise, snapshot: checkoutSnapshot };
+      if (attemptKey) {
+        try {
+          await checkoutModel.create({ data: { ...checkoutData, attemptKey, requestHash, gatewayOrderId: pendingOrderId } });
+        } catch (error) {
+          if (error.code !== 'P2002') throw error;
+          const existing = await checkoutModel.findUnique({ where: { attemptKey } });
+          if (!existing) throw error;
+          return sendExistingAttempt(existing);
+        }
+      }
 
-      return res.status(200).json({
-        success: true,
-        data: {
-          orderId: order.id,
-          amount: order.amount,
-          currency: order.currency,
-          receipt: order.receipt,
-          keyId: keyId || null,
-        },
-      });
+      // Keep a claimed attempt if the provider call has an ambiguous outcome.
+      // Retrying creation before reconciling the deterministic receipt can cause a second charge.
+      const order = await rzp.orders.create(options);
+      if (attemptKey) {
+        await checkoutModel.update({ where: { attemptKey }, data: { gatewayOrderId: order.id } });
+      } else if (checkoutModel) {
+        await checkoutModel.create({ data: { ...checkoutData, gatewayOrderId: order.id } });
+      }
+      return sendCheckout({ orderId: order.id, amount: order.amount, currency: order.currency, receipt: order.receipt });
     } catch (err) {
       if (err instanceof HttpPaymentError) {
         return res.status(err.statusCode).json({
@@ -726,7 +761,7 @@ export function createPaymentHandlers({
         role: req.user?.role || 'CUSTOMER',
       });
 
-      const incomingEmail = checkout?.snapshot.customerEmail || buildVerifiedEmailAddress(req, parsedAddress, customerEmail);
+      const incomingEmail = normalizeEmail(checkout?.snapshot.customerEmail) || buildVerifiedEmailAddress(req, parsedAddress, customerEmail);
       const cleanReferralCode =
         typeof referralCode === 'string' && referralCode.trim()
           ? referralCode.trim().toUpperCase()
@@ -846,7 +881,7 @@ export function createPaymentHandlers({
                   product: true,
                 },
               },
-              user: true,
+              user: { select: { id: true, fullName: true, email: true } },
             },
           });
 

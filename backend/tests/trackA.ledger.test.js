@@ -1340,6 +1340,13 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
     );
     assert.equal(statusReturnRes.statusCode, 409);
     assert.equal(state.wallets.get('aff_1').balance, 120);
+    const directCancelRes = createMockRes();
+    await orderController.updateOrderStatus(
+      { user: { id: 'admin_1', role: 'ADMIN' }, params: { id: paidStatusCancelRes.body.data.id }, headers: {}, body: { status: 'CANCELLED' } },
+      directCancelRes
+    );
+    assert.equal(directCancelRes.statusCode, 409);
+    assert.equal(state.wallets.get('aff_1').balance, 120);
     const statusRefund = createMockRes();
     await orderController.cancelOrder({
       user: { id: 'buyer_2', role: 'CUSTOMER' },

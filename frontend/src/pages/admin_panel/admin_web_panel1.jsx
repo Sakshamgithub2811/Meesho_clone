@@ -304,7 +304,7 @@ export default function AdminWebPanel() {
       )}
 
       {activeTab === 'users' && (
-        <AdminUsersManagement />
+        <AdminUsersManagement canManage={isSuperAdmin} />
       )}
 
       {activeTab === 'products' && (

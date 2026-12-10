@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite --force",
     "build": "vite build",
+    "build:ssr": "vite build --ssr src/entry-server.jsx --outDir server-dist",
+    "start:ssr": "node serve-ssr.mjs",
     "lint": "eslint .",
     "test": "node --test tests/*.test.js",
     "preview": "vite preview"

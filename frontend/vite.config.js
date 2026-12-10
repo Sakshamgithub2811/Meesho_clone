@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import path from "path"
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ isSsrBuild }) => ({
   plugins: [
     react(),
     tailwindcss(),
@@ -22,7 +22,7 @@ export default defineConfig({
     target: 'esnext',
     chunkSizeWarningLimit: 1200,
     cssCodeSplit: true,
-    rollupOptions: {
+    rollupOptions: isSsrBuild ? undefined : {
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
@@ -50,4 +50,4 @@ export default defineConfig({
       }
     }
   }
-})
+}))

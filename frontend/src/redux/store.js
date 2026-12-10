@@ -28,12 +28,16 @@ const persistConfig = {
 
 const persistedReducer = persistReducer(persistConfig, rootReducer);
 
-export const store = configureStore({
-  reducer: persistedReducer,
+const createStore = (reducer) => configureStore({
+  reducer,
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware({
       serializableCheck: false,
     }),
 });
 
-export const persistor = persistStore(store);
+export const createServerStore = () => createStore(rootReducer);
+export const store = import.meta.env.SSR ? null : createStore(persistedReducer);
+export const persistor = import.meta.env.SSR ? null : persistStore(store, {
+  manualPersist: document.getElementById('root')?.dataset.ssr === 'true',
+});

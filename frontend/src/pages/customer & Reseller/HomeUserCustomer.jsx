@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { QRCodeSVG } from 'qrcode.react';
@@ -61,12 +61,20 @@ const CURATED_OFFER_TILES = [
   },
 ];
 
+const subscribeToBrowserAvailability = () => () => {};
+const readBrowserAvailability = () => true;
+const readServerAvailability = () => false;
+
 export default function HomeUserCustomer() {
   const navigate = useNavigate();
+  const browserAvailable = useSyncExternalStore(
+    subscribeToBrowserAvailability, readBrowserAvailability, readServerAvailability,
+  );
   const searchContainerRef = React.useRef(null);
   const [activeSlide, setActiveSlide] = useState(0);
   const [isBannerPaused, setIsBannerPaused] = useState(false);
   const [banners, setBanners] = useState(() => {
+    if (!browserAvailable) return [];
     try {
       const cached = localStorage.getItem('mshoppy_cached_banners');
       if (cached) {
@@ -166,6 +174,7 @@ export default function HomeUserCustomer() {
     }
   };
   const [products, setProducts] = useState(() => {
+    if (!browserAvailable) return [];
     try {
       const cached = JSON.parse(sessionStorage.getItem('mshoppy_cached_home_prods') || localStorage.getItem('mshoppy_cached_catalog_prods') || '[]');
       if (Array.isArray(cached) && cached.length > 0) return cached;
@@ -175,6 +184,7 @@ export default function HomeUserCustomer() {
     return [];
   });
   const [dbCategories, setDbCategories] = useState(() => {
+    if (!browserAvailable) return [];
     try {
       const cached = JSON.parse(sessionStorage.getItem('mshoppy_cached_cats') || '[]');
       if (Array.isArray(cached) && cached.length > 0) return cached;
@@ -187,12 +197,12 @@ export default function HomeUserCustomer() {
   const { cartCount } = useCart();
   const [loading, setLoading] = useState(() => products.length === 0);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [unreadNotifs, setUnreadNotifs] = useState(() => getUnreadCount());
+  const [unreadNotifs, setUnreadNotifs] = useState(() => browserAvailable ? getUnreadCount() : 0);
 
   // Real Registered Customer User State
   const reduxUser = useSelector((state) => state.user?.currentUser);
   const [currentUser, setCurrentUser] = useState(() => {
-    return getStoredCustomer()?.user || reduxUser || null;
+    return (browserAvailable && getStoredCustomer()?.user) || reduxUser || null;
   });
 
   useEffect(() => {
@@ -207,6 +217,7 @@ export default function HomeUserCustomer() {
   }, []);
 
   const registeredUser = useMemo(() => {
+    if (!browserAvailable) return null;
     if (currentUser?.fullName || currentUser?.name) return currentUser;
     if (reduxUser?.fullName || reduxUser?.name) return reduxUser;
     const stored = getStoredCustomer()?.user;
@@ -218,7 +229,7 @@ export default function HomeUserCustomer() {
       // ignore invalid stored user JSON
     }
     return currentUser || reduxUser || stored || null;
-  }, [currentUser, reduxUser]);
+  }, [browserAvailable, currentUser, reduxUser]);
 
   const registeredName = useMemo(() => {
     if (!registeredUser) return null;
@@ -313,20 +324,20 @@ export default function HomeUserCustomer() {
   }, []);
 
   // Referral attribution state
-  const [activeReferralCode, setActiveReferralCode] = useState(() => {
-    try {
-      const dismissed = localStorage.getItem('mshoppy_referral_banner_dismissed');
-      if (dismissed === 'true') return null;
-      const code = localStorage.getItem('mshoppy_referral_code');
-      if (code && (code.startsWith('KYC-') || !code.startsWith('MSHOPPY'))) {
-        if (code.startsWith('KYC-')) localStorage.removeItem('mshoppy_referral_code');
-        return null;
-      }
-      return code || null;
-    } catch {
-      return null;
-    }
-  });
+  const [activeReferralCode, setActiveReferralCode] = useState(null);
+  useEffect(() => {
+    let current = true;
+    queueMicrotask(() => {
+      if (!current) return;
+      try {
+        const dismissed = localStorage.getItem('mshoppy_referral_banner_dismissed');
+        const code = localStorage.getItem('mshoppy_referral_code');
+        if (dismissed !== 'true' && code?.startsWith('MSHOPPY')) setActiveReferralCode(code);
+        setUnreadNotifs(getUnreadCount());
+      } catch { /* Storage is optional. */ }
+    });
+    return () => { current = false; };
+  }, []);
 
   // 1. Load Categories, Banners & Wishlist on initial mount
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
@@ -77,6 +77,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const [address, setAddress] = useState(null);
   const [loading, setLoading] = useState(true);
   const [placingOrder, setPlacingOrder] = useState(false);
+  const prepaidInFlight = useRef(null);
+  const prepaidAttempt = useRef(null);
+  const codInFlight = useRef(false);
   const [confirmedOrder, setConfirmedOrder] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [showToast, setShowToast] = useState(false);
@@ -579,6 +582,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
 
   // Official Razorpay Checkout Launcher (strictly server-verified; zero unverified fallbacks)
   const handleRazorpayPayment = async () => {
+    if (prepaidInFlight.current || codInFlight.current) return;
     setPaymentError('');
     if (!Number.isFinite(finalAmount) || finalAmount <= 0) {
       const msg = 'Online payment requires a positive payable amount. Please choose COD or review your cart.';
@@ -587,16 +591,19 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
       return;
     }
 
-    const { token, headers } = await getCheckoutAuthHeaders(true);
-    if (!token) {
-      const msg = 'Please sign in to complete online payment.';
-      setPaymentError(msg);
-      triggerToast(msg);
-      return;
-    }
-
+    const submission = Symbol('prepaid');
+    prepaidInFlight.current = submission;
     setPlacingOrder(true);
+    let modalOpened = false;
+    let verifying = false;
+    const releasePayment = () => {
+      if (prepaidInFlight.current !== submission) return;
+      prepaidInFlight.current = null;
+      setPlacingOrder(false);
+    };
     try {
+      const { token, headers } = await getCheckoutAuthHeaders(true);
+      if (!token) throw new Error('Please sign in to complete online payment.');
       const targetCustomerEmail = getStoredCustomerEmail(address?.email);
       const checkoutItems = cartItems.map(item => ({
         productId: item.productId,
@@ -604,21 +611,38 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         size: item.size || '',
         affiliateMargin: Math.max(0, Number(item.affiliateMargin || affiliateMargin) || 0)
       }));
+      const checkoutRequest = {
+        items: checkoutItems,
+        couponCode: appliedCoupon?.code || undefined,
+        resellerMargin: resellerMarginTotal > 0 ? resellerMarginTotal : undefined,
+        shippingAddress: address,
+        referralCode: localStorage.getItem('mshoppy_referral_code') || undefined,
+        orderPayload: { customerEmail: targetCustomerEmail },
+        amount: finalAmount,
+        currency: 'INR',
+      };
+      const requestBody = JSON.stringify(checkoutRequest);
+      if (prepaidAttempt.current?.body !== requestBody) {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(requestBody));
+        const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+        let id = globalThis.crypto.randomUUID();
+        try {
+          const savedAttempt = JSON.parse(sessionStorage.getItem('mshoppy_prepaid_attempt') || 'null');
+          if (savedAttempt?.fingerprint === fingerprint && typeof savedAttempt.id === 'string') id = savedAttempt.id;
+          sessionStorage.setItem('mshoppy_prepaid_attempt', JSON.stringify({ fingerprint, id }));
+        } catch {
+          // The in-memory attempt still protects retries on this page.
+        }
+        prepaidAttempt.current = { body: requestBody, id };
+      }
 
       // 1. Create authoritative Razorpay Order on backend
       const createOrderRes = await fetch(`${API_V1_BASE}/payment/razorpay/create-order`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          items: checkoutItems,
-          couponCode: appliedCoupon?.code || undefined,
-          resellerMargin: resellerMarginTotal > 0 ? resellerMarginTotal : undefined,
-          shippingAddress: address,
-          referralCode: localStorage.getItem('mshoppy_referral_code') || undefined,
-          orderPayload: { customerEmail: targetCustomerEmail },
-          amount: finalAmount,
-          currency: 'INR',
-          receipt: `rcpt_${Date.now()}`,
+          ...checkoutRequest,
+          checkoutAttemptId: prepaidAttempt.current.id,
           notes: {
             customerName: address?.name || 'Customer',
             customerPhone: address?.phone || '',
@@ -632,7 +656,6 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         const msg = rzpRes?.message || rzpRes?.error || 'Online payment gateway is currently unavailable. Please choose Cash on Delivery or try again.';
         setPaymentError(msg);
         triggerToast(msg);
-        setPlacingOrder(false);
         return;
       }
 
@@ -641,7 +664,6 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         const msg = 'Unable to load Razorpay checkout SDK. Please check your connection or use Cash on Delivery.';
         setPaymentError(msg);
         triggerToast(msg);
-        setPlacingOrder(false);
         return;
       }
 
@@ -665,6 +687,8 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
           color: '#FF3F6C'
         },
         handler: async function (response) {
+          if (prepaidInFlight.current !== submission || verifying) return;
+          verifying = true;
           setPlacingOrder(true);
           setPaymentError('');
           try {
@@ -710,6 +734,8 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
             }
 
             await finalizePlacedOrder(verifyRes.data);
+            prepaidAttempt.current = null;
+            try { sessionStorage.removeItem('mshoppy_prepaid_attempt'); } catch { /* storage unavailable */ }
             triggerToast('🎉 Payment Verified & Order Placed Successfully!');
           } catch (err) {
             console.error('Payment verification error:', err);
@@ -717,12 +743,13 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
             setPaymentError(msg);
             triggerToast(msg);
           } finally {
-            setPlacingOrder(false);
+            releasePayment();
           }
         },
         modal: {
           ondismiss: function () {
-            setPlacingOrder(false);
+            if (prepaidInFlight.current !== submission || verifying) return;
+            releasePayment();
             triggerToast('Payment cancelled');
           }
         }
@@ -730,18 +757,21 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
 
       const rzpInstance = new window.Razorpay(options);
       rzpInstance.on('payment.failed', function (failRes) {
+        if (prepaidInFlight.current !== submission || verifying) return;
         const msg = `Payment Failed: ${failRes?.error?.description || 'Transaction declined'}`;
         setPaymentError(msg);
         triggerToast(`❌ ${msg}`);
-        setPlacingOrder(false);
       });
+      modalOpened = true;
       rzpInstance.open();
     } catch (err) {
+      modalOpened = false;
       console.error('Razorpay flow error:', err);
       const msg = err?.message || 'Payment could not be initialized. Please try again.';
       setPaymentError(msg);
       triggerToast(msg);
-      setPlacingOrder(false);
+    } finally {
+      if (!modalOpened) releasePayment();
     }
   };
 
@@ -764,22 +794,23 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   };
 
   const handleInitiateCodOtp = async () => {
+    if (codInFlight.current || prepaidInFlight.current) return;
+    codInFlight.current = true;
     setPaymentError('');
-    const { token, headers } = await getCheckoutAuthHeaders(true);
-    if (!token) {
-      const msg = 'Please sign in to your account to place a COD order.';
-      setPaymentError(msg);
-      triggerToast(msg);
-      return;
-    }
-
-    const contact = getCustomerContact();
-    setCodOtpError('');
-    setCodOtpInput('');
-    setCodVerificationToken('');
     setCodOtpLoading(true);
-    setShowCodOtpModal(true);
     try {
+      const { token, headers } = await getCheckoutAuthHeaders(true);
+      if (!token) {
+        const msg = 'Please sign in to your account to place a COD order.';
+        setPaymentError(msg);
+        triggerToast(msg);
+        return;
+      }
+      const contact = getCustomerContact();
+      setCodOtpError('');
+      setCodOtpInput('');
+      setCodVerificationToken('');
+      setShowCodOtpModal(true);
       const httpRes = await fetch(`${API_V1_BASE}/orders/send-cod-otp`, {
         method: 'POST',
         headers,
@@ -799,18 +830,21 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     } catch {
       setCodOtpError('Failed to send verification code. Please try again.');
     } finally {
+      codInFlight.current = false;
       setCodOtpLoading(false);
     }
   };
 
   const handleVerifyAndPlaceCodOrder = async () => {
+    if (codInFlight.current || prepaidInFlight.current) return;
     const contact = getCustomerContact();
     const cleanOtp = codOtpInput.trim();
-    if (!cleanOtp || cleanOtp.length < 4) {
+    if (!/^\d{6}$/.test(cleanOtp)) {
       setCodOtpError('Please enter the 6-digit verification code');
       return;
     }
     setCodOtpError('');
+    codInFlight.current = true;
     setCodOtpLoading(true);
     try {
       const { token, headers } = await getCheckoutAuthHeaders(true);
@@ -841,6 +875,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     } catch {
       setCodOtpError('Verification failed. Please check code and try again.');
     } finally {
+      codInFlight.current = false;
       setCodOtpLoading(false);
     }
   };
@@ -1334,7 +1369,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                 {/* Confirm Order CTA with Contextual Label */}
                 <button
                   onClick={handleConfirmOrder}
-                  disabled={placingOrder || shippingQuoteLoading || !cartItems.length}
+                  disabled={placingOrder || codOtpLoading || shippingQuoteLoading || !cartItems.length}
                   className="w-full py-4 bg-gradient-to-r from-[#FF3F6C] to-[#DF2457] text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-pink-500/30 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer uppercase tracking-wider disabled:opacity-50"
                 >
                   {placingOrder ? (
@@ -1630,7 +1665,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
               <button
                 type="button"
                 onClick={handleVerifyAndPlaceCodOrder}
-                disabled={codOtpLoading || shippingQuoteLoading || codOtpInput.length < 4}
+                disabled={codOtpLoading || shippingQuoteLoading || !/^\d{6}$/.test(codOtpInput.trim())}
                 className="w-full py-3.5 bg-gradient-to-r from-[#b7004d] to-[#ff527b] hover:opacity-95 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-pink-500/25 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {codOtpLoading ? (

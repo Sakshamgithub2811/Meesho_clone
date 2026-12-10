@@ -10,6 +10,7 @@ import { getReferralCouponDiscount } from '../src/utils/referralCoupon.util.js';
 import { restoreCatalogStockInTx } from '../src/utils/catalogStock.util.js';
 import { isValidGstin, buildInvoiceTaxDetails } from '../src/utils/invoiceTax.util.js';
 import { createPaymentHandlers } from '../src/controllers/payment.controller.js';
+import { escapeHtml, normalizeEmail, normalizeShippingAddress } from '../src/utils/customerInput.util.js';
 
 function makeResponse() {
   return {
@@ -20,6 +21,17 @@ function makeResponse() {
     json(value) { this.body = value; return this; },
   };
 }
+
+test('checkout contact validation keeps postal fields and excludes server metadata', () => {
+  assert.deepEqual(normalizeShippingAddress({
+    name: ' Shopper ', pincode: '110001', addressLine: 'Test Street', wholesaleCost: 40, affiliateId: 'demo',
+  }), { name: 'Shopper', pincode: '110001', addressLine: 'Test Street' });
+  assert.equal(normalizeShippingAddress({ phone: ['5550001234'] }), null);
+  assert.equal(normalizeShippingAddress('{'), null);
+  assert.equal(normalizeEmail('  Shopper+QA@Example.Test  '), 'shopper+qa@example.test');
+  assert.equal(normalizeEmail('one@example.test, two@example.test'), '');
+  assert.equal(escapeHtml('Shopper & Family'), 'Shopper &amp; Family');
+});
 
 test('production config requires server secrets and owner matching uses normalized configuration only', (t) => {
   const previous = process.env.PLATFORM_OWNER_EMAIL;
@@ -180,7 +192,7 @@ test('invoice tax splits the configured rate by place of supply', () => {
   assert.throws(() => buildInvoiceTaxDetails(items, {}, { state: 'Gujarat' }), /valid supplier GSTIN/);
 });
 
-test('admin refund rejects an amount above the confirmed order payment before wallet mutation', async (t) => {
+test('admin full refund rejects mismatched amounts before wallet mutation', async (t) => {
   const [{ default: prisma }, { updateReturnStatus }] = await Promise.all([
     import('../src/config/prisma.js'),
     import('../src/controllers/admin/adminReturns.controller.js'),
@@ -197,13 +209,15 @@ test('admin refund rejects an amount above the confirmed order payment before wa
   };
   prisma.returnRequest = { findUnique: async () => record };
   prisma.$transaction = async (run) => run({ returnRequest: prisma.returnRequest });
-  const response = makeResponse();
-  await updateReturnStatus({
-    params: { id: record.id }, body: { status: 'refunded', refundAmount: 201 },
-    adminPermissions: ['returns', 'finance'],
-  }, response);
-  assert.equal(response.statusCode, 400);
-  assert.match(response.body.message, /within the amount paid/);
+  for (const refundAmount of [201, 199, [200], true]) {
+    const response = makeResponse();
+    await updateReturnStatus({
+      params: { id: record.id }, body: { status: 'refunded', refundAmount },
+      adminPermissions: ['returns', 'finance'],
+    }, response);
+    assert.equal(response.statusCode, 400);
+    assert.match(response.body.message, /match the amount paid/);
+  }
 });
 
 test('proof of delivery requires the stored OTP and rejects the legacy verification flag', async (t) => {

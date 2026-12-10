@@ -1110,7 +1110,7 @@ test('Critical #3/#4 & Minor: unguarded routes enforce verifyAuth/authorizeRole/
       ['sup_1', { id: 'sup_1', email: 's1@example.com', fullName: 'Sup 1', role: 'SUPPLIER', isActive: true, isDeleted: false }],
       ['sup_2', { id: 'sup_2', email: 's2@example.com', fullName: 'Sup 2', role: 'SUPPLIER', isActive: true, isDeleted: false }],
       ['admin_1', { id: 'admin_1', email: 'a1@example.com', fullName: 'Admin 1', role: 'ADMIN', isActive: true, isDeleted: false }],
-      ['driver_1', { id: 'driver_1', email: 'd1@example.com', fullName: 'Driver 1', role: 'DRIVER', isActive: true, isDeleted: false }],
+      ['driver_1', { id: 'driver_1', email: 'd1@example.com', fullName: 'Driver 1', phone: '0000000000', role: 'DRIVER', isActive: true, isDeleted: false }],
     ]);
     const products = new Map([
       ['p_sup1', { id: 'p_sup1', title: 'S1 Item', price: 100, supplierId: 'sup_1', isDeleted: false, isActive: true }],
@@ -1157,7 +1157,10 @@ test('Critical #3/#4 & Minor: unguarded routes enforce verifyAuth/authorizeRole/
       wishlistItem: { findMany: async () => [] },
       referral: { findMany: async () => [] },
       supportTicket: { findMany: async () => [] },
-      order: { findFirst: async () => null, findUnique: async () => null },
+      order: { findFirst: async () => null, findUnique: async ({ where }) => where.id === 'ord_tel_1' ? {
+        id: where.id, orderStatus: 'OUT_FOR_DELIVERY', deliveryTask: { driverId: 'driver_1' },
+        logisticsShipments: [], shippingAddress: { phone: '0000000000' },
+      } : null },
       review: { findUnique: async () => null },
       coupon: { findMany: async () => [] },
       $transaction: async (cb) => cb(prisma),
@@ -1233,6 +1236,9 @@ test('Critical #3/#4 & Minor: unguarded routes enforce verifyAuth/authorizeRole/
       assert.equal((await callApp(app, 'DELETE', '/products/p_sup1', { token: sup2Token })).status, 403);
 
       // Telephony ownership check (driver_1 initiates call, another driver cannot inspect or terminate)
+      assert.equal((await callApp(app, 'POST', '/telephony/initiate-call', {
+        token: sup2Token, body: { orderId: 'ord_tel_1' },
+      })).status, 403);
       const initCall = await callApp(app, 'POST', '/telephony/initiate-call', {
         token: driverToken,
         body: { orderId: 'ord_tel_1' },
