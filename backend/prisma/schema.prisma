@@ -366,12 +366,21 @@ model KYCApplication {
 // ── 13. Return Requests ────────────────────────────────────────
 
 model ReturnRequest {
-  id      String @id @default(uuid())
-  orderId String @unique @map("order_id")
-  order   Order  @relation(fields: [orderId], references: [id])
-  reason  String
-  status  String @default("requested") // requested | approved | picked_up | refunded | rejected
-  images  String[]
+  id               String              @id @default(uuid())
+  orderId          String              @unique @map("order_id")
+  order            Order               @relation(fields: [orderId], references: [id])
+  reason           String
+  status           String              @default("requested") // requested | approved | picked_up | received_at_hub | refunded | rejected | qc_rejected | disputed
+  images           String[]
+  adminNotes       String?             @map("admin_notes") @db.Text
+  pickupOtp        String?             @map("pickup_otp")
+  qcStatus         String?             @map("qc_status") // PENDING | PASSED | REJECTED | HUB_RESTOCKABLE | HUB_DAMAGED
+  qcChecklist      Json?               @map("qc_checklist")
+  qcNotes          String?             @map("qc_notes") @db.Text
+  qcPhotos         String[]            @default([]) @map("qc_photos")
+  refundEligible   Boolean             @default(false) @map("refund_eligible")
+  hubReceivedAt    DateTime?           @map("hub_received_at")
+  reverseShipments LogisticsShipment[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -646,6 +655,7 @@ model LogisticsWarehouseStock {
   updatedAt      DateTime           @updatedAt @map("updated_at")
 
   @@unique([warehouseId, productId, bin])
+  @@index([productId])
   @@map("logistics_warehouse_stock")
 }
 
@@ -732,8 +742,14 @@ model LogisticsShipment {
   partnerId             String?                  @map("partner_id")
   partner               LogisticsPartner?        @relation(fields: [partnerId], references: [id])
   awbNumber             String?                  @unique @map("awb_number")
+  shipmentType          String                   @default("FORWARD") @map("shipment_type") // FORWARD | REVERSE_PICKUP | RTO
+  isReverse             Boolean                  @default(false) @map("is_reverse")
+  returnRequestId       String?                  @map("return_request_id")
+  returnRequest         ReturnRequest?           @relation(fields: [returnRequestId], references: [id], onDelete: SetNull)
+  pickupRequestId       String?                  @map("pickup_request_id")
+  pickupRequest         PickupRequest?           @relation(fields: [pickupRequestId], references: [id], onDelete: SetNull)
   shippingMode          String                   @default("SURFACE") @map("shipping_mode") // SURFACE | AIR | HYPERLOCAL
-  status                String                   @default("ORDER_CONFIRMED") // ORDER_CONFIRMED | READY_FOR_DISPATCH | PICKED_UP | IN_TRANSIT | OUT_FOR_DELIVERY | DELIVERED | DELIVERY_ATTEMPTED | RTO_INITIATED | CANCELLED
+  status                String                   @default("ORDER_CONFIRMED") // ORDER_CONFIRMED | READY_FOR_DISPATCH | PICKUP_SCHEDULED | PICKED_UP | IN_TRANSIT | IN_TRANSIT_RETURN | OUT_FOR_DELIVERY | DELIVERED | DELIVERY_ATTEMPTED | QC_REJECTED | RETURNED_TO_WAREHOUSE | RTO_INITIATED | CANCELLED
   paymentMethod         String                   @default("COD") @map("payment_method")
   codAmount             Float                    @default(0.0) @map("cod_amount")
   totalPackages         Int                      @default(1) @map("total_packages")
@@ -750,6 +766,16 @@ model LogisticsShipment {
   runsheetId            String?                  @map("runsheet_id")
   runsheet              DeliveryRunsheet?        @relation(fields: [runsheetId], references: [id])
   shippingAddressSnapshot Json                   @map("shipping_address_snapshot")
+  reverseQcStatus       String?                  @map("reverse_qc_status") // PENDING | PASSED | REJECTED | HUB_VERIFIED_RESTOCKABLE | HUB_VERIFIED_DAMAGED
+  reverseQcChecklist    Json?                    @map("reverse_qc_checklist")
+  reverseQcNotes        String?                  @map("reverse_qc_notes") @db.Text
+  reverseQcPhotos       String[]                 @default([]) @map("reverse_qc_photos")
+  reverseQcCompletedAt  DateTime?                @map("reverse_qc_completed_at")
+  reverseQcCompletedBy  String?                  @map("reverse_qc_completed_by")
+  hubInboundDisposition String?                  @map("hub_inbound_disposition") // RESTOCKABLE | DAMAGED
+  hubInboundNotes       String?                  @map("hub_inbound_notes") @db.Text
+  hubInboundReceivedAt  DateTime?                @map("hub_inbound_received_at")
+  hubInboundVerifiedBy  String?                  @map("hub_inbound_verified_by")
   isDeleted             Boolean                  @default(false) @map("is_deleted")
 
   // Relations
@@ -769,6 +795,9 @@ model LogisticsShipment {
   @@index([orderId])
   @@index([status])
   @@index([awbNumber])
+  @@index([shipmentType])
+  @@index([returnRequestId])
+  @@index([pickupRequestId])
   @@map("logistics_shipments")
 }
 
@@ -788,6 +817,7 @@ model ShipmentPackage {
 
   createdAt      DateTime          @default(now()) @map("created_at")
 
+  @@index([shipmentId])
   @@map("shipment_packages")
 }
 
@@ -840,7 +870,9 @@ model PickupRequest {
   expectedPackageCount Int                @default(1) @map("expected_package_count")
   actualPickedCount    Int                @default(0) @map("actual_picked_count")
   status               String             @default("REQUESTED") // REQUESTED | CONFIRMED | COMPLETED | CANCELLED | FAILED
+  pickupType           String             @default("FORWARD_MANIFEST") @map("pickup_type") // FORWARD_MANIFEST | REVERSE_RETURN
   failureReason        String?            @map("failure_reason")
+  shipments            LogisticsShipment[]
 
   createdAt            DateTime           @default(now()) @map("created_at")
   updatedAt            DateTime           @updatedAt @map("updated_at")
@@ -866,6 +898,7 @@ model DispatchManifest {
   status                String             @default("GENERATED") // GENERATED | HANDED_OVER | DISPUTED
   handedOverAt          DateTime?          @map("handed_over_at")
   documents             LogisticsDocument[]
+  expenses              LogisticsExpense[]
 
   createdAt             DateTime           @default(now()) @map("created_at")
 
@@ -894,12 +927,17 @@ model ProofOfDelivery {
   id                String            @id @default(uuid())
   shipmentId        String            @unique @map("shipment_id")
   shipment          LogisticsShipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  proofType         String            @default("FORWARD_DELIVERY") @map("proof_type") // FORWARD_DELIVERY | REVERSE_PICKUP_QC
   receiverName      String            @map("receiver_name")
   receiverRelation  String            @default("SELF") @map("receiver_relation") // SELF | FAMILY_MEMBER | NEIGHBOUR | SECURITY
   receiverPhone     String?           @map("receiver_phone")
   otpVerified       Boolean           @default(true) @map("otp_verified")
   signatureImageUrl String?           @map("signature_image_url") // Supabase Storage URL
   deliveryPhotoUrl  String?           @map("delivery_photo_url")  // Supabase Storage URL
+  photoUrls         String[]          @default([]) @map("photo_urls")
+  qcPassed          Boolean?          @map("qc_passed")
+  qcChecklist       Json?             @map("qc_checklist")
+  qcNotes           String?           @map("qc_notes") @db.Text
   deliveryLatitude  Float?            @map("delivery_latitude")
   deliveryLongitude Float?            @map("delivery_longitude")
   deliveredAt       DateTime          @default(now()) @map("delivered_at")
@@ -917,10 +955,14 @@ model LogisticsFleetVehicle {
   fuelType             String             @default("ELECTRIC") @map("fuel_type") // ELECTRIC | PETROL | DIESEL | CNG
   assignedWarehouseId  String?            @map("assigned_warehouse_id")
   assignedWarehouse    LogisticsWarehouse? @relation(fields: [assignedWarehouseId], references: [id])
+  assignedRiderId      String?            @map("assigned_rider_id")
+  assignedRider        LogisticsRider?    @relation(fields: [assignedRiderId], references: [id], onDelete: SetNull)
   status               String             @default("AVAILABLE") // AVAILABLE | ON_TRIP | MAINTENANCE | INACTIVE
 
   createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @default(now()) @updatedAt @map("updated_at")
 
+  @@index([assignedRiderId])
   @@map("logistics_fleet_vehicles")
 }
 
@@ -931,15 +973,22 @@ model LogisticsExpense {
   shipment             LogisticsShipment  @relation(fields: [shipmentId], references: [id])
   partnerId            String             @map("partner_id")
   partner              LogisticsPartner   @relation(fields: [partnerId], references: [id])
+  manifestId           String?            @map("manifest_id")
+  manifest             DispatchManifest?  @relation(fields: [manifestId], references: [id], onDelete: SetNull)
   expenseType          String             @default("FORWARD_FREIGHT") @map("expense_type") // FORWARD_FREIGHT | REVERSE_FREIGHT | COD_FEE | RTO_SURCHARGE
   estimatedAmount      Float              @default(0.0) @map("estimated_amount")
   actualBilledAmount   Float?             @map("actual_billed_amount")
+  varianceAmount       Float?             @map("variance_amount")
   invoiceNumber        String?            @map("invoice_number")
   invoiceDate          DateTime?          @map("invoice_date")
   reconciliationStatus String             @default("MATCHED") @map("reconciliation_status") // MATCHED | DISCREPANCY | SETTLED
+  notes                String?            @db.Text
 
   createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @default(now()) @updatedAt @map("updated_at")
 
+  @@index([shipmentId])
+  @@index([manifestId])
   @@map("logistics_expenses")
 }
 
@@ -994,6 +1043,7 @@ model LogisticsRider {
   runsheets           DeliveryRunsheet[]
   cashTransactions    RiderCashTransaction[]
   earnings            RiderEarning[]
+  fleetVehicles       LogisticsFleetVehicle[]
 
   createdAt           DateTime            @default(now()) @map("created_at")
   updatedAt           DateTime            @updatedAt @map("updated_at")
@@ -1011,6 +1061,7 @@ model DeliveryRunsheet {
   warehouse           LogisticsWarehouse  @relation(fields: [warehouseId], references: [id])
   riderId             String              @map("rider_id")
   rider               LogisticsRider      @relation(fields: [riderId], references: [id])
+  runsheetType        String              @default("DELIVERY") @map("runsheet_type") // DELIVERY | REVERSE_PICKUP | MIXED
   totalShipments      Int                 @default(0) @map("total_shipments")
   deliveredCount      Int                 @default(0) @map("delivered_count")
   failedCount         Int                 @default(0) @map("failed_count")
@@ -1070,4 +1121,185 @@ model RiderEarning {
 
   @@index([riderId])
   @@map("rider_earnings")
+}
+
+// ============================================================================
+// 🔒 SERVERLESS PERSISTENCE, OTP & FORMALIZED RAW-SQL TABLES
+// ============================================================================
+
+// ── 24. COD Order Verification OTPs ────────────────────────────────
+model CodOtpVerification {
+  id                String   @id @default(uuid())
+  lookupKey         String   @unique @map("lookup_key")
+  email             String?
+  phone             String?
+  otp               String
+  expiresAt         DateTime @map("expires_at")
+  lastSentAt        DateTime @default(now()) @map("last_sent_at")
+  attempts          Int      @default(0)
+  verified          Boolean  @default(false)
+  verificationToken String?  @map("verification_token")
+
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([email])
+  @@index([phone])
+  @@index([expiresAt])
+  @@map("cod_otp_verifications")
+}
+
+// ── 25. Admin Staff Roles & RBAC Roster ────────────────────────────
+model StaffRoleConfig {
+  id          String    @id @default(uuid())
+  firebaseUid String?   @unique @map("firebase_uid")
+  email       String    @unique
+  fullName    String    @map("full_name")
+  role        String    @default("PENDING")
+  permissions Json      @default("[]")
+  status      String    @default("PENDING_VERIFICATION")
+  isVerified  Boolean   @default(false) @map("is_verified")
+  createdBy   String?   @map("created_by")
+  verifiedBy  String?   @map("verified_by")
+  verifiedAt  DateTime? @map("verified_at")
+  updatedBy   String?   @map("updated_by")
+
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([role])
+  @@index([status])
+  @@map("staff_role_configs")
+}
+
+// ── 26. Platform Business & Commission Settings ────────────────────
+model PlatformSettingsConfig {
+  id                    String   @id @default("default")
+  commissionRate        Float    @default(0) @map("commission_rate")
+  minPayoutThreshold    Float    @default(500) @map("min_payout_threshold")
+  freeShippingThreshold Float    @default(499) @map("free_shipping_threshold")
+  shippingFee           Float    @default(49) @map("shipping_fee")
+  codEnabled            Boolean  @default(true) @map("cod_enabled")
+  maintenanceMode       Boolean  @default(false) @map("maintenance_mode")
+  supportEmail          String   @default("support@mshoppy.in") @map("support_email")
+  supportPhone          String   @default("1800-890-1234") @map("support_phone")
+  updatedBy             String?  @default("Super Admin") @map("updated_by")
+
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("platform_settings_configs")
+}
+
+// ── 27. Flash Sale Storefront Campaign Configuration ───────────────
+model FlashSaleConfig {
+  id                 String   @id @default("flash_sale_active")
+  title              String   @default("Midnight Flash Sale")
+  subtitle           String   @default("Up to 75% Off Everything")
+  bannerBadge        String   @default("Live Lightning Drops") @map("banner_badge")
+  dealBadge          String   @default("⚡ Limited Stock • Extra 15% Off") @map("deal_badge")
+  resellerBonusNote  String   @default("Earn up to ₹150 extra reseller commission per order during this flash sale!") @map("reseller_bonus_note")
+  endTime            DateTime @map("end_time")
+  status             String   @default("ACTIVE")
+  minDiscount        Int      @default(40) @map("min_discount")
+  featuredProductIds String[] @default([]) @map("featured_product_ids")
+
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  @@map("flash_sale_configs")
+}
+
+// ── 28. Platform Admin Activity Audit Logs ─────────────────────────
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  adminEmail String   @default("admin@meesho.com") @map("admin_email")
+  adminName  String   @default("Admin") @map("admin_name")
+  action     String   @default("GENERAL_ACTION")
+  targetType String   @default("GENERAL") @map("target_type")
+  targetId   String?  @map("target_id")
+  details    String   @default("") @db.Text
+  ipAddress  String   @default("127.0.0.1") @map("ip_address")
+  timestamp  DateTime @default(now())
+
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([targetType])
+  @@index([adminEmail])
+  @@index([timestamp(sort: Desc)])
+  @@map("admin_audit_logs")
+}
+
+// ── 29. Storefront Newsletter Subscribers ──────────────────────────
+model NewsletterSubscriber {
+  id             String    @id @default(uuid())
+  email          String    @unique
+  source         String    @default("WEB_FOOTER")
+  promoCode      String    @default("WELCOME10") @map("promo_code")
+  isActive       Boolean   @default(true) @map("is_active")
+  subscribedAt   DateTime  @default(now()) @map("subscribed_at")
+  unsubscribedAt DateTime? @map("unsubscribed_at")
+
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([isActive])
+  @@map("newsletter_subscribers")
+}
+
+// ── 30. Supplier Protection Fund (SPF) Claims ──────────────────────
+model StoreSpfClaim {
+  id                String   @id @default(uuid())
+  storeId           String   @map("store_id")
+  orderId           String   @map("order_id")
+  returnRequestId   String?  @map("return_request_id")
+  productTitle      String   @default("Returned Item") @map("product_title")
+  productImage      String?  @map("product_image")
+  claimType         String   @default("WRONG_ITEM") @map("claim_type")
+  claimAmount       Float    @default(0) @map("claim_amount")
+  description       String   @default("") @db.Text
+  unboxingProofUrls Json     @default("[]") @map("unboxing_proof_urls")
+  status            String   @default("UNDER_REVIEW")
+  compensationUtr   String?  @map("compensation_utr")
+  reviewerNotes     String?  @map("reviewer_notes") @db.Text
+
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([storeId])
+  @@index([orderId])
+  @@index([returnRequestId])
+  @@index([status])
+  @@map("store_spf_claims")
+}
+
+// ── 31. Store Staff Activity Audit Logs ────────────────────────────
+model StoreAuditLog {
+  id           String   @id @default(uuid())
+  storeId      String   @map("store_id")
+  staffId      String?  @map("staff_id")
+  staffName    String   @default("Staff Member") @map("staff_name")
+  staffRole    String   @default("STAFF") @map("staff_role")
+  action       String   @default("ACTION")
+  resourceType String   @default("GENERAL") @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  description  String   @default("") @db.Text
+  metadata     Json     @default("{}")
+
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([storeId])
+  @@index([createdAt(sort: Desc)])
+  @@map("store_audit_logs")
+}
+
+// ── 32. Durable Customer Login OTPs ────────────────────────────────
+model LoginOtp {
+  email     String   @id @db.VarChar(255)
+  otp       String   @db.VarChar(10)
+  fullName  String?  @map("full_name") @db.VarChar(255)
+  expiresAt BigInt   @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("login_otps")
 }
