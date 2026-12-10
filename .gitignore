@@ -53,3 +53,7 @@ frontend/frontend/
 # Uploads
 backend/uploads/*
 !backend/uploads/.gitkeep
+
+# Isolated git worktrees
+.worktrees/
+worktrees/
