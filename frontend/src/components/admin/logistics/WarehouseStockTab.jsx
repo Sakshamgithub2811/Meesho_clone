@@ -61,8 +61,6 @@ export default function WarehouseStockTab({ warehouses = [], onRefresh }) {
     rack: 'Rack-01',
     bin: 'Bin-01',
     availableStock: '10',
-    reservedStock: '0',
-    damagedStock: '0',
   });
 
   // Adjust Stock modal
@@ -135,8 +133,6 @@ export default function WarehouseStockTab({ warehouses = [], onRefresh }) {
       rack: 'Rack-01',
       bin: 'Bin-01',
       availableStock: '10',
-      reservedStock: '0',
-      damagedStock: '0',
     });
     setProductQuery('');
     setProductSuggestions([]);
@@ -560,37 +556,19 @@ export default function WarehouseStockTab({ warehouses = [], onRefresh }) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="text-[11px] font-bold text-gray-600">Available</label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={allocForm.availableStock}
-                    onChange={(e) => setAllocForm((p) => ({ ...p, availableStock: e.target.value }))}
-                    className="min-h-[44px] mt-1 text-xs rounded-xl"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-gray-600">Reserved</label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={allocForm.reservedStock}
-                    onChange={(e) => setAllocForm((p) => ({ ...p, reservedStock: e.target.value }))}
-                    className="min-h-[44px] mt-1 text-xs rounded-xl"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-gray-600">Damaged</label>
-                  <Input
-                    type="number"
-                    min="0"
-                    value={allocForm.damagedStock}
-                    onChange={(e) => setAllocForm((p) => ({ ...p, damagedStock: e.target.value }))}
-                    className="min-h-[44px] mt-1 text-xs rounded-xl"
-                  />
-                </div>
+              <div>
+                <label className="text-[11px] font-bold text-gray-600">Available Stock *</label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={allocForm.availableStock}
+                  onChange={(e) => setAllocForm((p) => ({ ...p, availableStock: e.target.value }))}
+                  className="min-h-[44px] mt-1 text-xs rounded-xl"
+                />
+                <p className="text-[11px] text-gray-500 mt-1">
+                  New bins start with 0 reserved &amp; damaged units; existing bins preserve reserved/damaged counts.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">

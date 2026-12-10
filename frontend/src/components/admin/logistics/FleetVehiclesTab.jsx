@@ -340,8 +340,9 @@ export default function FleetVehiclesTab({ warehouses = [], riders = [], onRefre
                           <Button
                             type="button"
                             variant="outline"
-                            disabled={busyId === `toggle:${v.id}`}
+                            disabled={v.status === 'ON_TRIP' || busyId === `toggle:${v.id}`}
                             onClick={() => handleToggleActive(v)}
+                            title={v.status === 'ON_TRIP' ? 'Complete or reassign trip before deactivating' : undefined}
                             className={`min-h-[44px] px-3 rounded-xl text-xs gap-1 ${
                               isActive ? 'text-amber-700 border-amber-200 hover:bg-amber-50' : 'text-emerald-700 border-emerald-200 hover:bg-emerald-50'
                             }`}
@@ -426,8 +427,8 @@ export default function FleetVehiclesTab({ warehouses = [], riders = [], onRefre
                   <Input
                     required
                     type="number"
-                    step="0.5"
-                    min="1"
+                    step="any"
+                    min="0.01"
                     value={form.capacityWeightKg}
                     onChange={(e) => setForm((p) => ({ ...p, capacityWeightKg: e.target.value }))}
                     className="min-h-[44px] mt-1 text-xs rounded-xl"
@@ -437,8 +438,8 @@ export default function FleetVehiclesTab({ warehouses = [], riders = [], onRefre
                   <label className="text-[11px] font-bold text-gray-600">Volume (m³)</label>
                   <Input
                     type="number"
-                    step="0.1"
-                    min="0.1"
+                    step="any"
+                    min="0.01"
                     value={form.capacityVolumeCbm}
                     onChange={(e) => setForm((p) => ({ ...p, capacityVolumeCbm: e.target.value }))}
                     className="min-h-[44px] mt-1 text-xs rounded-xl"

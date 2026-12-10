@@ -230,6 +230,7 @@ export const createOrder = async (req, res) => {
     const productMap = new Map(dbProducts.map(p => [p.id, p]));
 
     let authoritativeTotal = 0;
+    let catalogSubtotal = 0;
     const validatedItems = [];
 
     for (const item of items) {
@@ -261,6 +262,7 @@ export const createOrder = async (req, res) => {
       const baseProductPrice = parseFloat(product.price);
       // Unit price is base product price plus any valid positive affiliate margin passed from client
       const unitPrice = (sentPrice && sentPrice >= baseProductPrice) ? sentPrice : baseProductPrice;
+      catalogSubtotal += baseProductPrice * qty;
       authoritativeTotal += unitPrice * qty;
 
       validatedItems.push({
@@ -273,14 +275,15 @@ export const createOrder = async (req, res) => {
 
     let finalOrderTotal = authoritativeTotal;
     if (couponCode) {
-      const discount = await calculateCouponDiscount(couponCode, authoritativeTotal);
+      const rawDiscount = Number(await calculateCouponDiscount(couponCode, catalogSubtotal)) || 0;
+      const discount = Math.min(catalogSubtotal, Math.max(0, rawDiscount));
       finalOrderTotal = Math.max(0, authoritativeTotal - discount);
     }
 
     const totalItemQty = validatedItems.reduce((sum, it) => sum + (it.quantity || 1), 0);
     const shippingQuote = await calculateServerShippingQuote(prisma, {
       destinationPincode: parsedShippingAddress?.pincode || parsedShippingAddress?.pin,
-      subtotal: authoritativeTotal,
+      subtotal: catalogSubtotal,
       weightKg: Math.max(0.5, totalItemQty * 0.5),
       paymentMethod: validPaymentMethod,
     });

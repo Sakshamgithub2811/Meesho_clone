@@ -153,6 +153,7 @@ export const getShipmentPackagesController = async (req, res) => {
       success: true,
       count: result.packages.length,
       shipment: result.shipment,
+      items: result.items,
       data: result.packages,
     });
   } catch (error) {

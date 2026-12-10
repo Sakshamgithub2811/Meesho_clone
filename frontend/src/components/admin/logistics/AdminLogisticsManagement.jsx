@@ -48,7 +48,7 @@ const SUB_TABS = [
   { id: 'documents', label: 'Documents Vault', icon: FileText },
 ];
 
-export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
+export default function AdminLogisticsManagement({ initialTab = 'overview', onTabChange }) {
   const currentUser = useSelector((state) => state.user?.currentUser);
 
   const [subTab, setSubTab] = useState(initialTab);
@@ -208,7 +208,10 @@ export default function AdminLogisticsManagement({ initialTab = 'overview' }) {
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setSubTab(t.id)}
+                onClick={() => {
+                  setSubTab(t.id);
+                  onTabChange?.(t.id);
+                }}
                 className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   isActive
                     ? 'bg-[#b7004d] text-white shadow-xs'

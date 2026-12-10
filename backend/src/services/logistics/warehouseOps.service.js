@@ -3,6 +3,30 @@ import prisma from '../../config/prisma.js';
 import { generateBarcodeBuffer } from './barcode.service.js';
 
 const VALID_BOX_TYPES = new Set(['SMALL_BOX', 'MEDIUM_BOX', 'LARGE_CARTON', 'POLY_MAILER']);
+const SPLIT_BLOCKED_STATUSES = new Set([
+  'IN_TRANSIT',
+  'REACHED_DESTINATION_HUB',
+  'OUT_FOR_DELIVERY',
+  'DELIVERY_ATTEMPTED',
+  'DELIVERY_FAILED',
+  'DELIVERED',
+  'CANCELLED',
+  'RTO_INITIATED',
+  'RTO_IN_TRANSIT',
+  'IN_TRANSIT_RETURN',
+  'RETURNED_TO_WAREHOUSE',
+  'QC_REJECTED',
+]);
+const VALID_ADJUST_ACTIONS = new Set([
+  'RESTOCK',
+  'ADD_AVAILABLE',
+  'DEDUCT_AVAILABLE',
+  'DISPATCH',
+  'MARK_DAMAGED',
+  'WRITE_OFF_DAMAGED',
+  'RESERVE',
+  'RELEASE',
+]);
 
 export class WarehouseOpsError extends Error {
   constructor(statusCode, message) {
@@ -61,7 +85,10 @@ function parsePositiveNumber(value, fieldName, fallback = undefined) {
   return num;
 }
 
-async function resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin }) {
+async function resolveStockRowInTx(
+  tx,
+  { stockId, warehouseId, productId, bin, minAvailable, minReserved, minDamaged }
+) {
   if (stockId) {
     const byId = await tx.logisticsWarehouseStock.findUnique({ where: { id: stockId } });
     if (!byId) throw new WarehouseOpsError(404, 'Warehouse stock record not found.');
@@ -72,13 +99,15 @@ async function resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin })
     throw new WarehouseOpsError(400, 'stockId or (warehouseId and productId) are required.');
   }
 
-  if (bin && typeof tx.logisticsWarehouseStock.findUnique === 'function') {
+  const cleanBin = bin ? String(bin).trim() : '';
+
+  if (cleanBin && typeof tx.logisticsWarehouseStock.findUnique === 'function') {
     const byComposite = await tx.logisticsWarehouseStock.findUnique({
       where: {
         warehouseId_productId_bin: {
           warehouseId,
           productId,
-          bin: String(bin).trim(),
+          bin: cleanBin,
         },
       },
     });
@@ -89,10 +118,28 @@ async function resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin })
     where: {
       warehouseId,
       productId,
-      ...(bin ? { bin: String(bin).trim() } : {}),
+      ...(cleanBin ? { bin: cleanBin } : {}),
+      ...(!cleanBin && minAvailable !== undefined ? { availableStock: { gte: minAvailable } } : {}),
+      ...(!cleanBin && minReserved !== undefined ? { reservedStock: { gte: minReserved } } : {}),
+      ...(!cleanBin && minDamaged !== undefined ? { damagedStock: { gte: minDamaged } } : {}),
     },
+    orderBy: [{ bin: 'asc' }, { id: 'asc' }],
   });
-  if (!byFirst) throw new WarehouseOpsError(404, 'Warehouse stock bin record not found.');
+
+  if (!byFirst) {
+    if (!cleanBin && (minAvailable !== undefined || minReserved !== undefined || minDamaged !== undefined)) {
+      const anyBin = await tx.logisticsWarehouseStock.findFirst({
+        where: { warehouseId, productId },
+      });
+      if (anyBin) {
+        throw new WarehouseOpsError(
+          400,
+          `Insufficient ${minReserved !== undefined ? 'reserved' : minDamaged !== undefined ? 'damaged' : 'available'} stock across warehouse bins.`
+        );
+      }
+    }
+    throw new WarehouseOpsError(404, 'Warehouse stock bin record not found.');
+  }
   return byFirst;
 }
 
@@ -207,13 +254,12 @@ export async function upsertWarehouseBin(
   const resv = parseNonNegativeInt(reservedStock, 'reservedStock', 0);
   const dmg = parseNonNegativeInt(damagedStock, 'damagedStock', 0);
 
+  // Never overwrite existing reservedStock or damagedStock on bin upsert conflict
   const updateData = {
     zone: cleanZone,
     aisle: cleanAisle,
     rack: cleanRack,
     ...(availableStock !== undefined ? { availableStock: avail } : {}),
-    ...(reservedStock !== undefined ? { reservedStock: resv } : {}),
-    ...(damagedStock !== undefined ? { damagedStock: dmg } : {}),
   };
 
   return db.logisticsWarehouseStock.upsert({
@@ -253,7 +299,13 @@ export async function reserveWarehouseStock(
   const qty = parsePositiveInt(quantity, 'quantity');
 
   return withSerializableTx(db, async (tx) => {
-    const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin });
+    const row = await resolveStockRowInTx(tx, {
+      stockId,
+      warehouseId,
+      productId,
+      bin,
+      minAvailable: qty,
+    });
     const upd = await tx.logisticsWarehouseStock.updateMany({
       where: { id: row.id, availableStock: { gte: qty } },
       data: {
@@ -287,7 +339,13 @@ export async function releaseWarehouseStock(
   const qty = parsePositiveInt(quantity, 'quantity');
 
   return withSerializableTx(db, async (tx) => {
-    const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin });
+    const row = await resolveStockRowInTx(tx, {
+      stockId,
+      warehouseId,
+      productId,
+      bin,
+      minReserved: qty,
+    });
     const upd = await tx.logisticsWarehouseStock.updateMany({
       where: { id: row.id, reservedStock: { gte: qty } },
       data: {
@@ -311,6 +369,19 @@ export async function releaseWarehouseStock(
   });
 }
 
+function parseSignedIntDelta(value, fieldName) {
+  if (value === undefined || value === null || value === '') return 0;
+  if (typeof value === 'boolean') {
+    throw new WarehouseOpsError(400, `${fieldName} must be an integer.`);
+  }
+  if (typeof value === 'string' && value.trim() === '') return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || !Number.isInteger(num)) {
+    throw new WarehouseOpsError(400, `${fieldName} must be an integer.`);
+  }
+  return num;
+}
+
 /**
  * Atomically adjusts bin stock counters (RESTOCK, DEDUCT_AVAILABLE, MARK_DAMAGED, WRITE_OFF_DAMAGED, RESERVE, RELEASE).
  */
@@ -320,6 +391,13 @@ export async function adjustWarehouseStock(
 ) {
   const normalizedAction = action ? String(action).trim().toUpperCase() : '';
 
+  if (normalizedAction && !VALID_ADJUST_ACTIONS.has(normalizedAction)) {
+    throw new WarehouseOpsError(
+      400,
+      'Invalid adjustment action. Use RESTOCK, RESERVE, RELEASE, DEDUCT_AVAILABLE, MARK_DAMAGED, or WRITE_OFF_DAMAGED.'
+    );
+  }
+
   if (normalizedAction === 'RESERVE') {
     return reserveWarehouseStock({ stockId, warehouseId, productId, bin, quantity }, db);
   }
@@ -328,10 +406,9 @@ export async function adjustWarehouseStock(
   }
 
   return withSerializableTx(db, async (tx) => {
-    const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin });
-
     if (normalizedAction === 'RESTOCK' || normalizedAction === 'ADD_AVAILABLE') {
       const qty = parsePositiveInt(quantity, 'quantity');
+      const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin });
       return tx.logisticsWarehouseStock.update({
         where: { id: row.id },
         data: { availableStock: { increment: qty } },
@@ -344,6 +421,7 @@ export async function adjustWarehouseStock(
 
     if (normalizedAction === 'DEDUCT_AVAILABLE' || normalizedAction === 'DISPATCH') {
       const qty = parsePositiveInt(quantity, 'quantity');
+      const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin, minAvailable: qty });
       const upd = await tx.logisticsWarehouseStock.updateMany({
         where: { id: row.id, availableStock: { gte: qty } },
         data: { availableStock: { decrement: qty } },
@@ -362,6 +440,7 @@ export async function adjustWarehouseStock(
 
     if (normalizedAction === 'MARK_DAMAGED') {
       const qty = parsePositiveInt(quantity, 'quantity');
+      const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin, minAvailable: qty });
       const upd = await tx.logisticsWarehouseStock.updateMany({
         where: { id: row.id, availableStock: { gte: qty } },
         data: {
@@ -383,6 +462,7 @@ export async function adjustWarehouseStock(
 
     if (normalizedAction === 'WRITE_OFF_DAMAGED') {
       const qty = parsePositiveInt(quantity, 'quantity');
+      const row = await resolveStockRowInTx(tx, { stockId, warehouseId, productId, bin, minDamaged: qty });
       const upd = await tx.logisticsWarehouseStock.updateMany({
         where: { id: row.id, damagedStock: { gte: qty } },
         data: { damagedStock: { decrement: qty } },
@@ -400,19 +480,43 @@ export async function adjustWarehouseStock(
     }
 
     if (deltaAvailable !== undefined || deltaDamaged !== undefined) {
-      const dAvail = Number(deltaAvailable || 0);
-      const dDmg = Number(deltaDamaged || 0);
-      if (!Number.isInteger(dAvail) || !Number.isInteger(dDmg)) {
-        throw new WarehouseOpsError(400, 'Stock delta values must be integers.');
+      const dAvail = parseSignedIntDelta(deltaAvailable, 'deltaAvailable');
+      const dDmg = parseSignedIntDelta(deltaDamaged, 'deltaDamaged');
+      const row = await resolveStockRowInTx(tx, {
+        stockId,
+        warehouseId,
+        productId,
+        bin,
+        ...(dAvail < 0 ? { minAvailable: -dAvail } : {}),
+        ...(dDmg < 0 ? { minDamaged: -dDmg } : {}),
+      });
+
+      const updateWhere = {
+        id: row.id,
+        ...(dAvail < 0 ? { availableStock: { gte: -dAvail } } : {}),
+        ...(dDmg < 0 ? { damagedStock: { gte: -dDmg } } : {}),
+      };
+      const updateData = {
+        ...(dAvail !== 0
+          ? { availableStock: dAvail > 0 ? { increment: dAvail } : { decrement: -dAvail } }
+          : {}),
+        ...(dDmg !== 0
+          ? { damagedStock: dDmg > 0 ? { increment: dDmg } : { decrement: -dDmg } }
+          : {}),
+      };
+
+      if (Object.keys(updateData).length > 0) {
+        const upd = await tx.logisticsWarehouseStock.updateMany({
+          where: updateWhere,
+          data: updateData,
+        });
+        if (!upd || upd.count === 0) {
+          throw new WarehouseOpsError(400, 'Stock adjustment cannot reduce bin stock below zero.');
+        }
       }
-      const nextAvail = Number(row.availableStock || 0) + dAvail;
-      const nextDmg = Number(row.damagedStock || 0) + dDmg;
-      if (nextAvail < 0 || nextDmg < 0) {
-        throw new WarehouseOpsError(400, 'Stock adjustment cannot reduce bin stock below zero.');
-      }
-      return tx.logisticsWarehouseStock.update({
+
+      return tx.logisticsWarehouseStock.findUnique({
         where: { id: row.id },
-        data: { availableStock: nextAvail, damagedStock: nextDmg },
         include: {
           warehouse: { select: { id: true, warehouseCode: true, name: true } },
           product: { select: { id: true, title: true, sku: true } },
@@ -436,7 +540,19 @@ export async function getShipmentPackages(shipmentId, db = prisma) {
   }
   const shipment = await db.logisticsShipment.findUnique({
     where: { id: shipmentId },
-    select: { id: true, shipmentNumber: true, awbNumber: true, totalPackages: true, isDeleted: true },
+    select: {
+      id: true,
+      shipmentNumber: true,
+      awbNumber: true,
+      status: true,
+      totalPackages: true,
+      isDeleted: true,
+      items: {
+        include: {
+          product: { select: { id: true, title: true, sku: true } },
+        },
+      },
+    },
   });
   if (!shipment || shipment.isDeleted) {
     throw new WarehouseOpsError(404, 'Shipment not found.');
@@ -452,12 +568,12 @@ export async function getShipmentPackages(shipmentId, db = prisma) {
     },
   });
 
-  return { shipment, packages };
+  return { shipment, packages, items: shipment.items || [] };
 }
 
 /**
  * Splits a LogisticsShipment into multiple ShipmentPackage cartons inside a Serializable transaction,
- * generating unique Code128 barcodes and recalculating dead, volumetric, and billable weights.
+ * generating unique Code128 barcodes (pre-transaction) and preserving/assigning ShipmentItems cleanly.
  */
 export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, db = prisma) {
   if (!shipmentId) {
@@ -477,11 +593,6 @@ export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, d
     const heightCm = parsePositiveNumber(pkg?.heightCm, `packages[${idx}].heightCm`, 10);
     const rawBox = String(pkg?.boxType || 'MEDIUM_BOX').trim().toUpperCase();
     const boxType = VALID_BOX_TYPES.has(rawBox) ? rawBox : 'MEDIUM_BOX';
-    const contents = typeof pkg?.contents === 'string'
-      ? pkg.contents.trim()
-      : typeof pkg?.description === 'string'
-        ? pkg.description.trim()
-        : '';
 
     return {
       boxType,
@@ -489,27 +600,68 @@ export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, d
       lengthCm: Math.round(lengthCm * 100) / 100,
       widthCm: Math.round(widthCm * 100) / 100,
       heightCm: Math.round(heightCm * 100) / 100,
-      contents,
-      shipmentItemIds: Array.isArray(pkg?.shipmentItemIds) ? pkg.shipmentItemIds : [],
+      shipmentItemIds: Array.isArray(pkg?.shipmentItemIds) ? pkg.shipmentItemIds.filter(Boolean) : [],
     };
   });
+
+  // Pre-validate shipment state & generate barcode buffers BEFORE opening Serializable $transaction
+  const preCheck = await db.logisticsShipment.findUnique({
+    where: { id: shipmentId },
+    select: { id: true, shipmentNumber: true, awbNumber: true, status: true, isDeleted: true },
+  });
+  if (!preCheck || preCheck.isDeleted) {
+    throw new WarehouseOpsError(404, 'Shipment not found.');
+  }
+  if (SPLIT_BLOCKED_STATUSES.has(preCheck.status)) {
+    throw new WarehouseOpsError(
+      400,
+      `Cannot split packages for a shipment in "${preCheck.status}" status.`
+    );
+  }
+
+  const baseBarcode = preCheck.awbNumber || preCheck.shipmentNumber;
+  const preparedBarcodes = await Promise.all(
+    normalized.map(async (_p, idx) => {
+      const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const packageNumber = `PKG-${preCheck.shipmentNumber}-${idx + 1}`;
+      const barcode = `${baseBarcode}-P${String(idx + 1).padStart(2, '0')}-${suffix}`;
+      const barcodeBuffer = await generateBarcodeBuffer(barcode, { height: 8, scale: 2 });
+      return { packageNumber, barcode, barcodeGenerated: Boolean(barcodeBuffer) };
+    })
+  );
+
+  const hasExplicitItemAssignments = normalized.some((p) => p.shipmentItemIds.length > 0);
 
   return withSerializableTx(db, async (tx) => {
     const shipment = await tx.logisticsShipment.findUnique({
       where: { id: shipmentId },
-      include: { warehouse: true },
+      include: {
+        warehouse: true,
+        packages: { orderBy: { createdAt: 'asc' } },
+        items: true,
+      },
     });
 
     if (!shipment || shipment.isDeleted) {
       throw new WarehouseOpsError(404, 'Shipment not found.');
     }
 
-    if (['DELIVERED', 'CANCELLED', 'RETURNED_TO_WAREHOUSE'].includes(shipment.status)) {
+    if (SPLIT_BLOCKED_STATUSES.has(shipment.status)) {
       throw new WarehouseOpsError(
         400,
         `Cannot split packages for a shipment in "${shipment.status}" status.`
       );
     }
+
+    const priorPkgIndexById = new Map();
+    if (Array.isArray(shipment.packages)) {
+      shipment.packages.forEach((oldPkg, idx) => {
+        priorPkgIndexById.set(oldPkg.id, idx);
+      });
+    }
+    const priorItems = Array.isArray(shipment.items)
+      ? shipment.items.map((item) => ({ id: item.id, packageId: item.packageId }))
+      : [];
 
     if (typeof tx.shipmentItem?.updateMany === 'function') {
       await tx.shipmentItem.updateMany({
@@ -523,27 +675,21 @@ export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, d
     const createdPackages = [];
     let totalDeadWeight = 0;
     let totalVolumetricWeight = 0;
-    const baseBarcode = shipment.awbNumber || shipment.shipmentNumber;
 
     for (let idx = 0; idx < normalized.length; idx++) {
       const p = normalized[idx];
-      const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-      const packageNumber = `PKG-${shipment.shipmentNumber}-${idx + 1}`;
-      const barcode = `${baseBarcode}-P${String(idx + 1).padStart(2, '0')}-${suffix}`;
-
-      // Validate barcode generation via barcode.service.js (best-effort buffer generation)
-      const barcodeBuffer = await generateBarcodeBuffer(barcode, { height: 8, scale: 2 });
+      const prep = preparedBarcodes[idx];
 
       const created = await tx.shipmentPackage.create({
         data: {
           shipmentId,
-          packageNumber,
+          packageNumber: prep.packageNumber,
           boxType: p.boxType,
           lengthCm: p.lengthCm,
           widthCm: p.widthCm,
           heightCm: p.heightCm,
           weightKg: p.weightKg,
-          barcode,
+          barcode: prep.barcode,
         },
       });
 
@@ -559,9 +705,25 @@ export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, d
 
       createdPackages.push({
         ...created,
-        contents: p.contents || null,
-        barcodeGenerated: Boolean(barcodeBuffer),
+        barcodeGenerated: prep.barcodeGenerated,
       });
+    }
+
+    if (!hasExplicitItemAssignments && priorItems.length > 0 && typeof tx.shipmentItem?.updateMany === 'function') {
+      const itemIdsByTargetIdx = new Map();
+      for (const item of priorItems) {
+        if (!item.packageId) continue;
+        const oldIdx = priorPkgIndexById.has(item.packageId) ? priorPkgIndexById.get(item.packageId) : 0;
+        const targetIdx = Math.min(oldIdx, createdPackages.length - 1);
+        if (!itemIdsByTargetIdx.has(targetIdx)) itemIdsByTargetIdx.set(targetIdx, []);
+        itemIdsByTargetIdx.get(targetIdx).push(item.id);
+      }
+      for (const [targetIdx, ids] of itemIdsByTargetIdx.entries()) {
+        await tx.shipmentItem.updateMany({
+          where: { shipmentId, id: { in: ids } },
+          data: { packageId: createdPackages[targetIdx].id },
+        });
+      }
     }
 
     const roundedDead = Math.round(totalDeadWeight * 1000) / 1000;
@@ -577,14 +739,21 @@ export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, d
         billableWeightKg: billableWeight,
       },
       include: {
-        packages: true,
+        packages: {
+          include: {
+            items: { include: { product: { select: { id: true, title: true, sku: true } } } },
+          },
+        },
+        items: {
+          include: { product: { select: { id: true, title: true, sku: true } } },
+        },
         warehouse: true,
         partner: true,
       },
     });
 
-    const contentsSummary = normalized
-      .map((p, idx) => `Box ${idx + 1} (${p.weightKg}kg${p.contents ? `: ${p.contents}` : ''})`)
+    const pkgSummary = normalized
+      .map((p, idx) => `Box ${idx + 1} (${p.boxType}, ${p.weightKg}kg, ${p.lengthCm}x${p.widthCm}x${p.heightCm}cm)`)
       .join(', ');
 
     await tx.shipmentTrackingEvent.create({
@@ -593,14 +762,14 @@ export async function splitShipmentIntoPackages({ shipmentId, packages } = {}, d
         status: shipment.status,
         eventName: 'SHIPMENT_SPLIT_PACKAGES',
         location: shipment.warehouse?.city || 'Origin Hub',
-        description: `Shipment split into ${createdPackages.length} packages (Billable: ${billableWeight}kg): ${contentsSummary}`,
+        description: `Shipment split into ${createdPackages.length} packages (Billable: ${billableWeight}kg): ${pkgSummary}`,
         source: 'ADMIN_MANUAL',
       },
     });
 
     return {
       shipment: updatedShipment,
-      packages: createdPackages,
+      packages: updatedShipment.packages || createdPackages,
     };
   });
 }

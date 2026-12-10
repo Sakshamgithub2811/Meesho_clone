@@ -4,7 +4,16 @@ const VALID_VEHICLE_TYPES = new Set(['TWO_WHEELER', 'THREE_WHEELER', 'MINI_TRUCK
 const VALID_FUEL_TYPES = new Set(['ELECTRIC', 'PETROL', 'DIESEL', 'CNG']);
 const VALID_VEHICLE_STATUSES = new Set(['AVAILABLE', 'ON_TRIP', 'MAINTENANCE', 'INACTIVE']);
 const VALID_EXPENSE_TYPES = new Set(['FORWARD_FREIGHT', 'REVERSE_FREIGHT', 'COD_FEE', 'RTO_SURCHARGE']);
-const VALID_RECON_STATUSES = new Set(['MATCHED', 'DISCREPANCY', 'SETTLED']);
+const VALID_RECON_STATUSES = new Set(['PENDING', 'MATCHED', 'DISCREPANCY', 'SETTLED']);
+
+function parseOptionalDate(val, fieldName = 'invoiceDate') {
+  if (val === undefined || val === null || val === '') return null;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) {
+    throw Object.assign(new Error(`Invalid ${fieldName}.`), { statusCode: 400 });
+  }
+  return d;
+}
 
 function parsePositiveFloat(val, fieldName, fallback = undefined) {
   if (val === undefined || val === null || val === '') {
@@ -46,7 +55,7 @@ export function sanitizeCsvCell(value) {
     return Number.isFinite(value) ? `"${value}"` : '""';
   }
   let str = String(value);
-  if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(str)) {
+  if (/^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(str)) {
     str = `'${str}`;
   }
   return `"${str.replace(/"/g, '""')}"`;
@@ -58,11 +67,11 @@ function formatExpenseRecord(row) {
   const actual = row.actualBilledAmount !== null && row.actualBilledAmount !== undefined
     ? Number(row.actualBilledAmount)
     : null;
-  const variance = row.varianceAmount !== null && row.varianceAmount !== undefined
-    ? Number(row.varianceAmount)
-    : actual !== null
-      ? Math.round((actual - estimated) * 100) / 100
-      : 0;
+  const variance = actual === null
+    ? null
+    : row.varianceAmount !== null && row.varianceAmount !== undefined
+      ? Number(row.varianceAmount)
+      : Math.round((actual - estimated) * 100) / 100;
 
   return {
     ...row,
@@ -131,11 +140,21 @@ export const createFleetVehicle = async (req, res) => {
     );
     const capacityVolumeCbm = parsePositiveFloat(body.capacityVolumeCbm, 'capacityVolumeCbm', 0.5);
 
-    const rawType = String(body.vehicleType || 'TWO_WHEELER').trim().toUpperCase();
-    const vehicleType = VALID_VEHICLE_TYPES.has(rawType) ? rawType : 'TWO_WHEELER';
+    const rawType = body.vehicleType !== undefined && body.vehicleType !== ''
+      ? String(body.vehicleType).trim().toUpperCase()
+      : 'TWO_WHEELER';
+    if (!VALID_VEHICLE_TYPES.has(rawType)) {
+      return res.status(400).json({ success: false, message: 'Invalid vehicleType.' });
+    }
+    const vehicleType = rawType;
 
-    const rawFuel = String(body.fuelType || 'ELECTRIC').trim().toUpperCase();
-    const fuelType = VALID_FUEL_TYPES.has(rawFuel) ? rawFuel : 'ELECTRIC';
+    const rawFuel = body.fuelType !== undefined && body.fuelType !== ''
+      ? String(body.fuelType).trim().toUpperCase()
+      : 'ELECTRIC';
+    if (!VALID_FUEL_TYPES.has(rawFuel)) {
+      return res.status(400).json({ success: false, message: 'Invalid fuelType.' });
+    }
+    const fuelType = rawFuel;
 
     const rawStatus = String(body.status || 'AVAILABLE').trim().toUpperCase();
     const status = VALID_VEHICLE_STATUSES.has(rawStatus) ? rawStatus : 'AVAILABLE';
@@ -306,6 +325,12 @@ export const updateFleetVehicle = async (req, res) => {
 
     return res.status(200).json({ success: true, message: 'Vehicle updated.', data: updated });
   } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(409).json({
+        success: false,
+        message: 'A vehicle with this registration number already exists.',
+      });
+    }
     return res.status(error.statusCode || 400).json({ success: false, message: error.message });
   }
 };
@@ -322,6 +347,12 @@ export const toggleFleetVehicleStatus = async (req, res) => {
     const nextStatus = requested || (existing.status === 'INACTIVE' ? 'AVAILABLE' : 'INACTIVE');
     if (!VALID_VEHICLE_STATUSES.has(nextStatus)) {
       return res.status(400).json({ success: false, message: 'Invalid vehicle status.' });
+    }
+    if (existing.status === 'ON_TRIP' && nextStatus !== 'AVAILABLE') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot deactivate or change a vehicle currently ON_TRIP. Mark it AVAILABLE after trip completion first.',
+      });
     }
 
     const updated = await prisma.logisticsFleetVehicle.update({
@@ -418,8 +449,9 @@ async function queryFreightExpenses(query = {}) {
   const summary = data.reduce(
     (acc, r) => {
       acc.totalEstimated = Math.round((acc.totalEstimated + Number(r.estimatedCost || 0)) * 100) / 100;
-      const actualVal = r.actualCost !== null && r.actualCost !== undefined ? Number(r.actualCost) : Number(r.estimatedCost || 0);
-      acc.totalActual = Math.round((acc.totalActual + actualVal) * 100) / 100;
+      if (r.actualCost !== null && r.actualCost !== undefined) {
+        acc.totalActual = Math.round((acc.totalActual + Number(r.actualCost)) * 100) / 100;
+      }
       acc.totalVariance = Math.round((acc.totalVariance + Number(r.variance || 0)) * 100) / 100;
       if (r.reconciliationStatus === 'DISCREPANCY') acc.discrepancyCount += 1;
       if (r.reconciliationStatus === 'SETTLED') acc.settledCount += 1;
@@ -488,60 +520,85 @@ export const upsertFreightExpense = async (req, res) => {
       'actualBilledAmount',
       null
     );
+    const invoiceDate = parseOptionalDate(body.invoiceDate, 'invoiceDate');
 
     const varianceAmount =
       actualBilledAmount !== null
         ? Math.round((actualBilledAmount - estimatedAmount) * 100) / 100
         : null;
 
-    let reconciliationStatus = 'MATCHED';
+    let reconciliationStatus = 'PENDING';
     if (body.reconciled === true || String(body.reconciliationStatus || '').toUpperCase() === 'SETTLED') {
       reconciliationStatus = 'SETTLED';
     } else if (actualBilledAmount !== null) {
       reconciliationStatus = Math.abs(varianceAmount) > 0.01 ? 'DISCREPANCY' : 'MATCHED';
     }
 
-    const created = await prisma.logisticsExpense.create({
-      data: {
-        shipmentId,
-        partnerId,
-        manifestId,
-        expenseType,
-        estimatedAmount,
-        actualBilledAmount,
-        varianceAmount,
-        invoiceNumber: body.invoiceNumber ? String(body.invoiceNumber).trim() : null,
-        invoiceDate: body.invoiceDate ? new Date(body.invoiceDate) : null,
-        reconciliationStatus,
-        notes: body.notes ? String(body.notes).trim() : null,
-      },
-      include: {
-        shipment: {
-          select: {
-            id: true,
-            shipmentNumber: true,
-            awbNumber: true,
-            orderId: true,
-            estimatedShippingCost: true,
-            actualShippingCost: true,
-          },
+    const expenseInclude = {
+      shipment: {
+        select: {
+          id: true,
+          shipmentNumber: true,
+          awbNumber: true,
+          orderId: true,
+          estimatedShippingCost: true,
+          actualShippingCost: true,
         },
-        partner: { select: { id: true, name: true, partnerCode: true } },
-        manifest: { select: { id: true, manifestNumber: true } },
       },
-    });
+      partner: { select: { id: true, name: true, partnerCode: true } },
+      manifest: { select: { id: true, manifestNumber: true } },
+    };
 
-    if (actualBilledAmount !== null) {
+    const existingExpense =
+      typeof prisma.logisticsExpense?.findFirst === 'function'
+        ? await prisma.logisticsExpense.findFirst({
+            where: { shipmentId, expenseType },
+          })
+        : null;
+
+    const expenseData = {
+      shipmentId,
+      partnerId,
+      manifestId: body.manifestId !== undefined ? manifestId : (existingExpense?.manifestId ?? null),
+      expenseType,
+      estimatedAmount,
+      actualBilledAmount,
+      varianceAmount,
+      invoiceNumber:
+        body.invoiceNumber !== undefined
+          ? (body.invoiceNumber ? String(body.invoiceNumber).trim() : null)
+          : (existingExpense?.invoiceNumber ?? null),
+      invoiceDate:
+        body.invoiceDate !== undefined ? invoiceDate : (existingExpense?.invoiceDate ?? null),
+      reconciliationStatus,
+      notes:
+        body.notes !== undefined
+          ? (body.notes ? String(body.notes).trim() : null)
+          : (existingExpense?.notes ?? null),
+    };
+
+    const saved = existingExpense
+      ? await prisma.logisticsExpense.update({
+          where: { id: existingExpense.id },
+          data: expenseData,
+          include: expenseInclude,
+        })
+      : await prisma.logisticsExpense.create({
+          data: expenseData,
+          include: expenseInclude,
+        });
+
+    if (expenseType === 'FORWARD_FREIGHT') {
       await prisma.logisticsShipment.update({
         where: { id: shipmentId },
         data: { actualShippingCost: actualBilledAmount },
       });
     }
 
-    return res.status(201).json({
+    return res.status(existingExpense ? 200 : 201).json({
       success: true,
-      message: 'Freight expense logged successfully.',
-      data: formatExpenseRecord(created),
+      message: existingExpense ? 'Freight expense updated.' : 'Freight expense logged successfully.',
+      data: formatExpenseRecord(saved),
     });
   } catch (error) {
     return res.status(error.statusCode || 400).json({ success: false, message: error.message });
@@ -566,31 +623,41 @@ export const reconcileFreightExpense = async (req, res) => {
     const hasActualUpdate =
       body.actualBilledAmount !== undefined || body.actualCost !== undefined || body.amount !== undefined;
     const nextActual = hasActualUpdate
-      ? parseNonNegativeFloat(body.actualBilledAmount ?? body.actualCost ?? body.amount, 'actualBilledAmount')
+      ? parseNonNegativeFloat(body.actualBilledAmount ?? body.actualCost ?? body.amount, 'actualBilledAmount', null)
       : existing.actualBilledAmount;
 
     const nextVariance =
       nextActual !== null && nextActual !== undefined
         ? Math.round((Number(nextActual) - nextEstimated) * 100) / 100
-        : existing.varianceAmount;
+        : null;
 
     let nextStatus = existing.reconciliationStatus;
     if (body.reconciled === true) {
       nextStatus = 'SETTLED';
     } else if (body.reconciled === false) {
       nextStatus =
-        nextActual !== null && nextActual !== undefined && Math.abs(Number(nextVariance || 0)) > 0.01
-          ? 'DISCREPANCY'
-          : 'MATCHED';
+        nextActual === null || nextActual === undefined
+          ? 'PENDING'
+          : Math.abs(Number(nextVariance || 0)) > 0.01
+            ? 'DISCREPANCY'
+            : 'MATCHED';
     } else if (body.reconciliationStatus !== undefined) {
       const requestedStatus = String(body.reconciliationStatus).trim().toUpperCase();
       if (!VALID_RECON_STATUSES.has(requestedStatus)) {
         return res.status(400).json({ success: false, message: 'Invalid reconciliationStatus.' });
       }
       nextStatus = requestedStatus;
-    } else if (hasActualUpdate && nextActual !== null) {
-      nextStatus = Math.abs(Number(nextVariance || 0)) > 0.01 ? 'DISCREPANCY' : 'MATCHED';
+    } else if (hasActualUpdate) {
+      nextStatus =
+        nextActual === null || nextActual === undefined
+          ? 'PENDING'
+          : Math.abs(Number(nextVariance || 0)) > 0.01
+            ? 'DISCREPANCY'
+            : 'MATCHED';
     }
+
+    const parsedInvoiceDate =
+      body.invoiceDate !== undefined ? parseOptionalDate(body.invoiceDate, 'invoiceDate') : undefined;
 
     const updated = await prisma.logisticsExpense.update({
       where: { id },
@@ -602,9 +669,7 @@ export const reconcileFreightExpense = async (req, res) => {
         ...(body.invoiceNumber !== undefined
           ? { invoiceNumber: body.invoiceNumber ? String(body.invoiceNumber).trim() : null }
           : {}),
-        ...(body.invoiceDate !== undefined
-          ? { invoiceDate: body.invoiceDate ? new Date(body.invoiceDate) : null }
-          : {}),
+        ...(body.invoiceDate !== undefined ? { invoiceDate: parsedInvoiceDate } : {}),
         ...(body.notes !== undefined ? { notes: body.notes ? String(body.notes).trim() : null } : {}),
       },
       include: {
@@ -623,10 +688,10 @@ export const reconcileFreightExpense = async (req, res) => {
       },
     });
 
-    if (nextActual !== null && nextActual !== undefined) {
+    if (existing.expenseType === 'FORWARD_FREIGHT' && (hasActualUpdate || nextActual !== undefined)) {
       await prisma.logisticsShipment.update({
         where: { id: existing.shipmentId },
-        data: { actualShippingCost: Number(nextActual) },
+        data: { actualShippingCost: nextActual !== null && nextActual !== undefined ? Number(nextActual) : null },
       });
     }
 

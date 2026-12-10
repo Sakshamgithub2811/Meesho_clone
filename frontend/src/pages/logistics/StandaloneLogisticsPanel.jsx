@@ -47,7 +47,7 @@ export default function StandaloneLogisticsPanel() {
       pageSubtitle="Hub Runsheets (DRS), Courier Rider KYC, OTP Deliveries & COD Cash Reconciliation"
       onLogout={handleLogout}
     >
-      <AdminLogisticsManagement initialTab={activeTab} />
+      <AdminLogisticsManagement initialTab={activeTab} onTabChange={setActiveTab} />
     </DashboardLayout>
   );
 }

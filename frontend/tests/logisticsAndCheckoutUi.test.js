@@ -74,10 +74,19 @@ test('checkout shipping quote helpers compute payload, totals, labels & fallback
 
   const clampedTotals = computeCheckoutTotals({
     basePrice: 100,
+    catalogSubtotal: 100,
     couponDiscount: 150,
     shippingFee: 40,
   });
-  assert.equal(clampedTotals.finalAmount, 0);
+  assert.equal(clampedTotals.finalAmount, 40, '100% coupon must still charge shippingFee');
+
+  const resellerTotals = computeCheckoutTotals({
+    basePrice: 150,
+    catalogSubtotal: 100,
+    couponDiscount: 100,
+    shippingFee: 65,
+  });
+  assert.equal(resellerTotals.finalAmount, 115, 'Coupon caps at catalogSubtotal while preserving resellerMargin and shippingFee');
 
   assert.equal(formatShippingLabel(0), 'FREE');
   assert.equal(formatShippingLabel(65), '₹65');
@@ -125,8 +134,6 @@ test('warehouse bin & stock adjustment payload builders validate inputs and catc
     rack: 'Rack-02',
     bin: 'Bin-09',
     availableStock: '25',
-    reservedStock: '2',
-    damagedStock: '0',
   });
   assert.deepEqual(binPayload, {
     warehouseId: 'wh-1',
@@ -136,8 +143,6 @@ test('warehouse bin & stock adjustment payload builders validate inputs and catc
     rack: 'Rack-02',
     bin: 'Bin-09',
     availableStock: 25,
-    reservedStock: 2,
-    damagedStock: 0,
   });
 
   const actionPayload = buildAdjustStockPayload({ mode: 'ACTION', action: 'RESTOCK', quantity: '5' });
@@ -242,6 +247,23 @@ test('UI components wire server shipping quote, AdminLogisticsManagement tabs & 
   assert.ok(
     checkoutSrc.includes('getCheckoutAuthHeaders'),
     'checkout_payment.jsx must use getCheckoutAuthHeaders'
+  );
+  assert.ok(
+    checkoutSrc.includes('shippingQuoteLoading') && checkoutSrc.includes('Updating shipping...'),
+    'checkout_payment.jsx must disable submit while shippingQuoteLoading is true'
+  );
+  assert.ok(
+    checkoutSrc.includes('validateCoupon(codeToTest, productSubtotal)'),
+    'checkout_payment.jsx must validate coupon strictly against productSubtotal (catalogSubtotal)'
+  );
+
+  const splitModalSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/components/admin/logistics/SplitPackagesModal.jsx'),
+    'utf8'
+  );
+  assert.ok(
+    splitModalSrc.includes('shipmentItemIds'),
+    'SplitPackagesModal.jsx must wire shipmentItemIds assignment'
   );
 
   const adminLogisticsSrc = fs.readFileSync(

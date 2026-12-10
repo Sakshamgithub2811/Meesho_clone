@@ -9,6 +9,7 @@ import {
   Barcode,
   Loader2,
   AlertCircle,
+  PackageCheck,
 } from 'lucide-react';
 import { logisticsApi } from '../../../services/logisticsApiService';
 import {
@@ -18,28 +19,43 @@ import {
 import { toast } from 'sonner';
 
 const BOX_TYPES = ['SMALL_BOX', 'MEDIUM_BOX', 'LARGE_CARTON', 'POLY_MAILER'];
-const TERMINAL_STATUSES = new Set(['DELIVERED', 'CANCELLED', 'RETURNED_TO_WAREHOUSE']);
+const SPLIT_BLOCKED_STATUSES = new Set([
+  'IN_TRANSIT',
+  'REACHED_DESTINATION_HUB',
+  'OUT_FOR_DELIVERY',
+  'DELIVERY_ATTEMPTED',
+  'DELIVERY_FAILED',
+  'DELIVERED',
+  'CANCELLED',
+  'RTO_INITIATED',
+  'RTO_IN_TRANSIT',
+  'IN_TRANSIT_RETURN',
+  'RETURNED_TO_WAREHOUSE',
+  'QC_REJECTED',
+]);
 
-function makeEmptyBox(idx = 1) {
+function makeEmptyBox(shipmentItemIds = []) {
   return {
     boxType: 'MEDIUM_BOX',
     weightKg: '0.5',
     lengthCm: '20',
     widthCm: '15',
     heightCm: '10',
-    contents: `Carton ${idx} items`,
+    shipmentItemIds,
   };
 }
 
 export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
   const [existingPackages, setExistingPackages] = useState([]);
+  const [shipmentItems, setShipmentItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [rows, setRows] = useState([makeEmptyBox(1), makeEmptyBox(2)]);
+  const [rows, setRows] = useState([makeEmptyBox(), makeEmptyBox()]);
   const [submitting, setSubmitting] = useState(false);
 
   const shipmentId = shipment?.id;
-  const isTerminal = TERMINAL_STATUSES.has(shipment?.status);
+  const rawShipmentItems = shipment?.items;
+  const isBlocked = SPLIT_BLOCKED_STATUSES.has(shipment?.status);
 
   const loadPackages = useCallback(async () => {
     if (!shipmentId) return;
@@ -49,22 +65,41 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
       const res = await logisticsApi.getShipmentPackages(shipmentId);
       if (res?.success) {
         const list = res.data || [];
+        const fallbackShipmentItems = Array.isArray(rawShipmentItems) ? rawShipmentItems : [];
+        const itemsList = Array.isArray(res.items)
+          ? res.items
+          : Array.isArray(res.shipment?.items)
+            ? res.shipment.items
+            : fallbackShipmentItems;
         setExistingPackages(list);
+        setShipmentItems(itemsList);
+
         if (list.length > 0) {
-          setRows(
-            list.map((pkg, idx) => ({
+          const assignedIds = new Set();
+          const initialRows = list.map((pkg) => {
+            const ids = Array.isArray(pkg.items) ? pkg.items.map((it) => it.id).filter(Boolean) : [];
+            ids.forEach((id) => assignedIds.add(id));
+            return {
               boxType: pkg.boxType || 'MEDIUM_BOX',
               weightKg: String(pkg.weightKg ?? 0.5),
               lengthCm: String(pkg.lengthCm ?? 20),
               widthCm: String(pkg.widthCm ?? 15),
               heightCm: String(pkg.heightCm ?? 10),
-              contents:
-                pkg.contents ||
-                (Array.isArray(pkg.items) && pkg.items.length > 0
-                  ? pkg.items.map((it) => it.product?.title || it.productId).join(', ')
-                  : `Box ${idx + 1}`),
-            }))
-          );
+              shipmentItemIds: ids,
+            };
+          });
+          // Ensure any unmapped shipment items default cleanly onto the first box
+          const unmappedIds = itemsList.map((it) => it.id).filter((id) => id && !assignedIds.has(id));
+          if (unmappedIds.length > 0) {
+            initialRows[0] = {
+              ...initialRows[0],
+              shipmentItemIds: [...initialRows[0].shipmentItemIds, ...unmappedIds],
+            };
+          }
+          setRows(initialRows);
+        } else {
+          const allItemIds = itemsList.map((it) => it.id).filter(Boolean);
+          setRows([makeEmptyBox(allItemIds), makeEmptyBox([])]);
         }
       } else {
         setError(res?.message || 'Failed to load shipment packages.');
@@ -74,7 +109,7 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
     } finally {
       setLoading(false);
     }
-  }, [shipmentId]);
+  }, [shipmentId, rawShipmentItems]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -87,13 +122,36 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, [key]: val } : r)));
   };
 
+  const toggleItemForBox = (boxIdx, itemId) => {
+    setRows((prev) => {
+      const currentlyInTarget = prev[boxIdx]?.shipmentItemIds?.includes(itemId);
+      return prev.map((row, idx) => {
+        const withoutItem = (row.shipmentItemIds || []).filter((id) => id !== itemId);
+        if (idx === boxIdx && !currentlyInTarget) {
+          return { ...row, shipmentItemIds: [...withoutItem, itemId] };
+        }
+        return { ...row, shipmentItemIds: withoutItem };
+      });
+    });
+  };
+
   const addRow = () => {
-    setRows((prev) => [...prev, makeEmptyBox(prev.length + 1)]);
+    setRows((prev) => [...prev, makeEmptyBox([])]);
   };
 
   const removeRow = (idx) => {
     if (rows.length <= 1) return;
-    setRows((prev) => prev.filter((_, i) => i !== idx));
+    setRows((prev) => {
+      const removedIds = prev[idx]?.shipmentItemIds || [];
+      const next = prev.filter((_, i) => i !== idx);
+      if (removedIds.length > 0 && next.length > 0) {
+        next[0] = {
+          ...next[0],
+          shipmentItemIds: Array.from(new Set([...(next[0].shipmentItemIds || []), ...removedIds])),
+        };
+      }
+      return next;
+    });
   };
 
   const handleSubmit = async (e) => {
@@ -165,7 +223,7 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
               {existingPackages.map((pkg) => (
                 <div
                   key={pkg.id}
-                  className="p-3 rounded-2xl bg-gray-50 border border-gray-200 text-xs space-y-1"
+                  className="p-3 rounded-2xl bg-gray-50 border border-gray-200 text-xs space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-extrabold text-gray-900">{pkg.packageNumber}</span>
@@ -180,6 +238,14 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
                   <div className="text-[11px] text-gray-500">
                     {pkg.weightKg} kg • {pkg.lengthCm}×{pkg.widthCm}×{pkg.heightCm} cm
                   </div>
+                  {Array.isArray(pkg.items) && pkg.items.length > 0 && (
+                    <div className="pt-1 border-t border-gray-200/80 text-[11px] text-gray-700">
+                      <span className="font-semibold text-gray-500">Items: </span>
+                      {pkg.items
+                        .map((it) => `${it.product?.title || it.productId} ×${it.quantity || 1}`)
+                        .join(', ')}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -187,9 +253,9 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
         </div>
 
         {/* Multi-Package Split Editor */}
-        {isTerminal ? (
+        {isBlocked ? (
           <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold">
-            Shipment is in <strong>{shipment.status}</strong> state and can no longer be re-split into new packages.
+            Shipment is in <strong>{shipment.status}</strong> state and can no longer be split into new packages.
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -295,15 +361,39 @@ export default function SplitPackagesModal({ shipment, onClose, onUpdated }) {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="text-[11px] font-bold text-gray-600">Box Contents / Items Description</label>
-                    <Input
-                      value={row.contents}
-                      onChange={(e) => updateRow(idx, 'contents', e.target.value)}
-                      placeholder="e.g. 2x Cotton Kurtis, 1x Dupatta"
-                      className="min-h-[44px] mt-1 text-xs bg-white rounded-xl"
-                    />
-                  </div>
+                  {shipmentItems.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <label className="text-[11px] font-bold text-gray-600 flex items-center gap-1">
+                        <PackageCheck className="w-3.5 h-3.5 text-[#b7004d]" />
+                        Assign Shipment Items to Package #{idx + 1}
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {shipmentItems.map((item) => {
+                          const checked = (row.shipmentItemIds || []).includes(item.id);
+                          return (
+                            <label
+                              key={item.id}
+                              className={`inline-flex items-center gap-2 px-3 min-h-[44px] rounded-xl border text-xs cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-pink-50 border-[#b7004d] text-[#b7004d] font-bold'
+                                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleItemForBox(idx, item.id)}
+                                className="accent-[#b7004d] w-4 h-4"
+                              />
+                              <span className="truncate max-w-[200px]">
+                                {item.product?.title || item.productId} (×{item.quantity || 1})
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

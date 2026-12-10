@@ -205,19 +205,26 @@ async function computeVerifiedOrder(
   const isDbCoupon = Boolean(dbCoupon) || Boolean(cleanCouponCode && !prismaClient.coupon?.findUnique);
 
   let shippingFee = 0;
+  let shippingQuoteSource = 'NONE';
   if (typeof calculateShippingFeeFn === 'function') {
-    const rawShipping = Number(
-      await calculateShippingFeeFn({
-        subtotal,
-        discount,
-        items: validatedItems,
-        shippingAddress,
-        prismaClient,
-      })
-    );
+    const rawShippingResult = await calculateShippingFeeFn({
+      subtotal,
+      discount,
+      items: validatedItems,
+      shippingAddress,
+      prismaClient,
+    });
+    const rawShipping =
+      rawShippingResult && typeof rawShippingResult === 'object'
+        ? Number(rawShippingResult.shippingFee)
+        : Number(rawShippingResult);
     if (Number.isFinite(rawShipping) && rawShipping >= 0) {
       shippingFee = rawShipping;
     }
+    shippingQuoteSource =
+      rawShippingResult && typeof rawShippingResult === 'object' && rawShippingResult.source
+        ? String(rawShippingResult.source)
+        : 'SERVER_COMPUTED';
   }
 
   const verifiedTotal = Math.max(
@@ -234,6 +241,7 @@ async function computeVerifiedOrder(
     subtotal,
     discount,
     shippingFee,
+    shippingQuoteSource,
     validatedResellerMargin,
     verifiedTotal,
     verifiedAmountPaise,
@@ -301,7 +309,7 @@ export function createPaymentHandlers({
       weightKg: Math.max(0.5, totalQty * 0.5),
       paymentMethod: 'PREPAID',
     });
-    return quote.shippingFee;
+    return { shippingFee: quote.shippingFee, source: quote.source };
   },
   sendOrderConfirmationEmailFn = sendOrderConfirmationEmail,
   broadcastNewOrderToSuppliersFn = broadcastNewOrderToSuppliers,
@@ -654,6 +662,8 @@ export function createPaymentHandlers({
 
       const finalShippingAddress = {
         ...parsedAddress,
+        shippingFee: verified.shippingFee,
+        shippingQuoteSource: verified.shippingQuoteSource,
         razorpayOrderId,
         razorpayPaymentId,
         paymentGateway: 'RAZORPAY',

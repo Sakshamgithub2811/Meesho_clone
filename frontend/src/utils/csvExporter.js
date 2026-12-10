@@ -51,8 +51,12 @@ export function exportToCsv({ data = [], filename = 'report', columns = [] }) {
             cellValue = '';
           }
 
-          // Escape internal quotes by doubling them (RFC-4180 standard)
-          const sanitizedString = String(cellValue).replace(/"/g, '""');
+          // Neutralize formula injection & escape internal quotes (RFC-4180)
+          let safeValue = String(cellValue);
+          if (/^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(safeValue)) {
+            safeValue = `'${safeValue}`;
+          }
+          const sanitizedString = safeValue.replace(/"/g, '""');
           return `"${sanitizedString}"`;
         })
         .join(',');

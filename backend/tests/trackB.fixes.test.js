@@ -196,7 +196,8 @@ test('pushBulkDropshipperOrders computes baseWholesale * qty without ReferenceEr
     assert.equal(res.body.totalOrders, 1);
     assert.equal(res.body.orders[0].qty, 3);
     assert.equal(res.body.orders[0].wholesaleCost, 450);
-    assert.equal(res.body.orders[0].margin, 489);
+    assert.equal(res.body.orders[0].shippingFee, 49);
+    assert.equal(res.body.orders[0].margin, 500);
     assert.equal(createdOrders[0].shippingAddress.wholesaleCost, 450);
   } finally {
     restore();

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { Duplex } from 'node:stream';
+import crypto from 'node:crypto';
+import { mock } from 'node:test';
 import express from 'express';
 
 import prisma from '../src/config/prisma.js';
@@ -12,10 +14,12 @@ import logisticsRoutes from '../src/routes/logistics/logistics.routes.js';
 import orderRoutes from '../src/routes/order.routes.js';
 import paymentRoutes from '../src/routes/payment.routes.js';
 import dropshipperRoutes from '../src/routes/dropshipper/dropshipper.routes.js';
+import { paymentGateway } from '../src/controllers/payment.controller.js';
 import { notFoundHandler, errorHandler } from '../src/middlewares/errorHandler.js';
 import { signServerToken } from '../src/utils/tokenVerifier.util.js';
 import { clearConfigCache } from '../src/utils/configStore.util.js';
 import { calculateServerShippingQuote } from '../src/services/logistics/rateEngine.service.js';
+import { sanitizeCsvCell } from '../src/controllers/logistics/fleetExpense.controller.js';
 
 const TEST_JWT_SECRET = 'track-c3-ops-and-rates-test-secret-32c';
 
@@ -257,6 +261,7 @@ async function withMockOpsEnv(fn) {
     codOtps: new Map([
       ['cust_1:cust1@example.com', { id: 'otp_1', lookupKey: 'cust_1:cust1@example.com', email: 'cust1@example.com', otp: '445566', expiresAt: new Date(Date.now() + 300000), verified: true, verificationToken: 'tok_cod_valid_1' }],
     ]),
+    coupons: new Map(),
     cartItems: [],
     kycApps: [
       { id: 'kyc_drop_1', userId: 'drop_1', type: 'DROPSHIPPER', status: 'APPROVED' },
@@ -360,10 +365,15 @@ async function withMockOpsEnv(fn) {
       Array.from(state.stocks.values())
         .map(hydrateStock)
         .filter((s) => matchesWhere(s, where)),
-    findFirst: async ({ where } = {}) =>
-      Array.from(state.stocks.values())
+    findFirst: async ({ where, orderBy } = {}) => {
+      let list = Array.from(state.stocks.values())
         .map(hydrateStock)
-        .find((s) => matchesWhere(s, where)) || null,
+        .filter((s) => matchesWhere(s, where));
+      if (Array.isArray(orderBy)) {
+        list.sort((a, b) => String(a.bin || '').localeCompare(String(b.bin || '')) || String(a.id).localeCompare(String(b.id)));
+      }
+      return list[0] || null;
+    },
     findUnique: async ({ where }) => {
       if (where.id) return hydrateStock(state.stocks.get(where.id) || null);
       if (where.warehouseId_productId_bin) {
@@ -579,6 +589,10 @@ async function withMockOpsEnv(fn) {
       Array.from(state.expenses.values())
         .map(hydrateExpense)
         .filter((e) => matchesWhere(e, where)),
+    findFirst: async ({ where } = {}) =>
+      Array.from(state.expenses.values())
+        .map(hydrateExpense)
+        .find((e) => matchesWhere(e, where)) || null,
     findUnique: async ({ where }) => hydrateExpense(state.expenses.get(where.id) || null),
     create: async ({ data }) => {
       const row = {
@@ -629,8 +643,17 @@ async function withMockOpsEnv(fn) {
   };
 
   prisma.coupon = {
-    findUnique: async () => null,
-    updateMany: async () => ({ count: 0 }),
+    findUnique: async ({ where } = {}) => (where?.code ? state.coupons.get(where.code) || null : null),
+    updateMany: async ({ where, data } = {}) => {
+      let count = 0;
+      for (const c of state.coupons.values()) {
+        if (matchesWhere(c, where)) {
+          if (data?.usedCount?.increment) c.usedCount = Number(c.usedCount || 0) + data.usedCount.increment;
+          count++;
+        }
+      }
+      return { count };
+    },
   };
 
   prisma.order = {
@@ -1011,5 +1034,367 @@ test('Track C3 Rate Engine Checkout & Dropshipper Push: server-side quote enforc
     assert.equal(bulkRes.body.orders[0].shippingFee, 74.34);
     assert.equal(bulkRes.body.orders[0].margin, Math.round((999 - 400 - 74.34) * 100) / 100);
     assert.ok(state.orders.size >= 3);
+  });
+});
+
+test('Fix Round 1 - Payment Rate Parity, Catalog Subtotal Coupon Base & Razorpay shippingFee Persistence', async () => {
+  await withMockOpsEnv(async ({ request, tokenFor, state }) => {
+    const prevKeyId = process.env.RAZORPAY_KEY_ID;
+    const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_c3_key';
+    process.env.RAZORPAY_KEY_SECRET = 'rzp_test_c3_secret';
+
+    // Coupon: 50% OFF (minOrder 100, maxDiscount 300) + 100% coupon
+    state.coupons.set('HALF50', {
+      id: 'coup_half50',
+      code: 'HALF50',
+      type: 'PERCENT',
+      value: 50,
+      minOrder: 100,
+      maxDiscount: 300,
+      isActive: true,
+      usageLimit: 10,
+      usedCount: 0,
+      expiresAt: new Date(Date.now() + 86400_000),
+    });
+    state.coupons.set('FREE100', {
+      id: 'coup_free100',
+      code: 'FREE100',
+      type: 'FLAT',
+      value: 199,
+      minOrder: 100,
+      maxDiscount: 500,
+      isActive: true,
+      usageLimit: 10,
+      usedCount: 0,
+      expiresAt: new Date(Date.now() + 86400_000),
+    });
+
+    const custToken = tokenFor('cust_1', 'CUSTOMER');
+    // prod_cheap price = 199 (< 499 freeShippingThreshold), resellerMargin = 350 -> total with margin = 549 (> 499!)
+    // Rate engine & coupon MUST evaluate on catalogSubtotal = 199, NOT 549!
+    // ZONE_C prepaid shipping for 0.5kg = 74.34; HALF50 on 199 = Math.round(199 * 0.5) = 100
+    // Expected Prepaid total: 199 - 100 + 74.34 + 350 = 523.34
+    const expectedShipping = 74.34;
+    const expectedTotal = Math.round((199 - 100 + expectedShipping + 350) * 100) / 100;
+
+    let createdRzpOrderArgs = null;
+    const gwMock = mock.method(paymentGateway, 'getRazorpayClient', () => ({
+      orders: {
+        create: async (opts) => {
+          createdRzpOrderArgs = opts;
+          return { id: 'order_rzp_parity_1', amount: opts.amount, currency: 'INR' };
+        },
+        fetch: async () => ({
+          id: 'order_rzp_parity_1',
+          status: 'paid',
+          currency: 'INR',
+          amount_paid: Math.round(expectedTotal * 100),
+          notes: { userId: 'cust_1' },
+        }),
+      },
+      payments: {
+        fetch: async () => ({
+          id: 'pay_rzp_parity_1',
+          order_id: 'order_rzp_parity_1',
+          status: 'captured',
+          currency: 'INR',
+          amount: Math.round(expectedTotal * 100),
+          method: 'upi',
+        }),
+      },
+    }));
+
+    try {
+      const shippingAddress = {
+        name: 'Buyer One',
+        phone: '9111111111',
+        addressLine: 'Street 1',
+        city: 'Mumbai',
+        state: 'MH',
+        pincode: '400001',
+      };
+
+      // 1. Razorpay create-order enforces catalogSubtotal-based shipping & coupon
+      const createRzp = await request('POST', '/api/v1/payment/razorpay/create-order', {
+        token: custToken,
+        body: {
+          items: [{ productId: 'prod_cheap', quantity: 1 }],
+          couponCode: 'HALF50',
+          resellerMargin: 350,
+          shippingAddress,
+          amount: expectedTotal,
+        },
+      });
+      assert.equal(createRzp.status, 200, `Expected 200, got ${JSON.stringify(createRzp.body)}`);
+      assert.equal(createdRzpOrderArgs.amount, Math.round(expectedTotal * 100));
+
+      // 2. Razorpay verify persists shippingFee & shippingQuoteSource on Order.shippingAddress
+      const sig = crypto
+        .createHmac('sha256', 'rzp_test_c3_secret')
+        .update('order_rzp_parity_1|pay_rzp_parity_1')
+        .digest('hex');
+
+      const verifyRes = await request('POST', '/api/v1/payment/razorpay/verify', {
+        token: custToken,
+        body: {
+          razorpay_order_id: 'order_rzp_parity_1',
+          razorpay_payment_id: 'pay_rzp_parity_1',
+          razorpay_signature: sig,
+          orderPayload: {
+            items: [{ productId: 'prod_cheap', quantity: 1 }],
+            couponCode: 'HALF50',
+            resellerMargin: 350,
+            shippingAddress,
+          },
+        },
+      });
+      assert.equal(verifyRes.status, 200, `Expected 200, got ${JSON.stringify(verifyRes.body)}`);
+      assert.equal(verifyRes.body.data.totalAmount, expectedTotal);
+      assert.equal(verifyRes.body.data.shippingAddress.shippingFee, expectedShipping);
+      assert.equal(verifyRes.body.data.shippingAddress.shippingQuoteSource, 'RATE_CARD');
+
+      // 3. COD createOrder uses catalogSubtotal (199) for BOTH shipping threshold & coupon, NOT 549
+      // Disable rateCards temporarily to compare identical non-COD-surcharge fee or compute ZONE_C COD fee:
+      // With ZONE_C COD: base 60 + 5% fuel (3) + codFixed 30 = 93 + 18% GST (16.74) = 109.74
+      const codRes = await request('POST', '/api/v1/orders', {
+        token: custToken,
+        body: {
+          items: [{ productId: 'prod_cheap', quantity: 1, price: 199 + 350 }],
+          couponCode: 'HALF50',
+          shippingAddress,
+          paymentMethod: 'COD',
+          codVerificationToken: 'tok_cod_valid_1',
+        },
+      });
+      assert.equal(codRes.status, 201);
+      // MUST NOT get free shipping just because 199 + 350 = 549 >= 499!
+      assert.equal(codRes.body.data.shippingAddress.shippingFee, 109.74);
+      // HALF50 on catalogSubtotal 199 = 100 (NOT 50% of 549 = 275!)
+      assert.equal(codRes.body.data.totalAmount, Math.round((549 - 100 + 109.74) * 100) / 100);
+    } finally {
+      gwMock.mock.restore();
+      if (prevKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+      else process.env.RAZORPAY_KEY_ID = prevKeyId;
+      if (prevKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+      else process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    }
+  });
+});
+
+test('Fix Round 1 - Dropshipper Offline Fallback Never Trusts Client shippingFee', async () => {
+  await withMockOpsEnv(async ({ request, tokenFor, prismaClient }) => {
+    const dropToken = tokenFor('drop_1', 'DROPSHIPPER');
+    // Force rateCard & platformSettings DB failure so rateEngine uses fallback path
+    prismaClient.logisticsRateCard.findMany = async () => {
+      throw new Error('DB offline');
+    };
+    prismaClient.platformSettingsConfig.findUnique = async () => {
+      throw new Error('Settings DB offline');
+    };
+
+    const pushRes = await request('POST', '/api/v1/dropshipper/orders/push', {
+      token: dropToken,
+      body: {
+        customerName: 'Offline Test',
+        customerPhone: '9876543210',
+        address: 'Marine Drive',
+        city: 'Mumbai',
+        state: 'MH',
+        pincode: '400001',
+        productId: 'prod_kurti',
+        quantity: 2,
+        wholesaleCost: 300,
+        customerPrice: 999,
+        shippingFee: 0, // Untrusted client 0 MUST NOT be used as fallback!
+        paymentMode: 'PREPAID',
+      },
+    });
+    assert.equal(pushRes.status, 201);
+    assert.equal(pushRes.body.order.shippingFee, 49, 'Offline fallback must use DEFAULT_PLATFORM_SETTINGS.shippingFee (49), not client 0');
+    assert.equal(pushRes.body.order.qty, 2);
+
+    const bulkRes = await request('POST', '/api/v1/dropshipper/orders/bulk-push', {
+      token: dropToken,
+      body: {
+        orders: [
+          {
+            customerName: 'Bulk Offline',
+            customerPhone: '9876543211',
+            address: 'Road 1',
+            city: 'Mumbai',
+            state: 'MH',
+            pincode: '400001',
+            quantity: 1,
+            wholesaleCost: 300,
+            customerPrice: 999,
+            shippingFee: 999, // Untrusted client 999 MUST NOT be used!
+            paymentMode: 'COD',
+          },
+        ],
+      },
+    });
+    assert.equal(bulkRes.status, 201);
+    assert.equal(bulkRes.body.orders[0].shippingFee, 49);
+  });
+});
+
+test('Fix Round 1 - Warehouse Stock Multi-Bin, Boolean/Action Guards & Non-Zero Upsert Preservation', async () => {
+  await withMockOpsEnv(async ({ request, tokenFor, state }) => {
+    const whMgrToken = tokenFor('wh_mgr_1', 'WAREHOUSE_MANAGER');
+
+    // 1. Boolean delta or invalid action alongside delta MUST fail with 400
+    assert.equal(
+      (await request('PATCH', '/api/v1/logistics/warehouses/stock/stk_1/adjust', {
+        token: whMgrToken,
+        body: { deltaAvailable: true },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await request('PATCH', '/api/v1/logistics/warehouses/stock/stk_1/adjust', {
+        token: whMgrToken,
+        body: { action: 'BOGUS_ACTION', deltaAvailable: 2 },
+      })).status,
+      400
+    );
+
+    // 2. upsertWarehouseBin on existing stk_1 (Bin-01: reserved=5, damaged=1) MUST NOT wipe reservedStock/damagedStock to 0!
+    const upsertExisting = await request('POST', '/api/v1/logistics/warehouses/stock', {
+      token: whMgrToken,
+      body: {
+        warehouseId: 'wh_del',
+        productId: 'prod_cheap',
+        zone: 'Zone-A',
+        aisle: 'Aisle-02',
+        rack: 'Rack-03',
+        bin: 'Bin-01',
+        availableStock: 25,
+        reservedStock: 0,
+        damagedStock: 0,
+      },
+    });
+    assert.equal(upsertExisting.status, 201);
+    assert.equal(state.stocks.get('stk_1').reservedStock, 5, 'Existing reservedStock must be preserved');
+    assert.equal(state.stocks.get('stk_1').damagedStock, 1, 'Existing damagedStock must be preserved');
+
+    // 3. Multi-bin reserve without `bin`: drain Bin-01 availableStock to 0, add Bin-02 with 10 -> reserve 6 picks Bin-02!
+    state.stocks.get('stk_1').availableStock = 0;
+    state.stocks.set('stk_2', {
+      id: 'stk_2',
+      warehouseId: 'wh_del',
+      productId: 'prod_cheap',
+      zone: 'Zone-A',
+      aisle: 'Aisle-01',
+      rack: 'Rack-01',
+      bin: 'Bin-02',
+      availableStock: 10,
+      reservedStock: 0,
+      damagedStock: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const multiReserve = await request('POST', '/api/v1/logistics/warehouses/stock/reserve', {
+      token: whMgrToken,
+      body: { warehouseId: 'wh_del', productId: 'prod_cheap', quantity: 6 },
+    });
+    assert.equal(multiReserve.status, 200, `Multi-bin reserve must pick Bin-02, got ${JSON.stringify(multiReserve.body)}`);
+    assert.equal(state.stocks.get('stk_2').availableStock, 4);
+    assert.equal(state.stocks.get('stk_2').reservedStock, 6);
+  });
+});
+
+test('Fix Round 1 - Split Packages Transit Guard & Item Preservation + Fleet ON_TRIP Toggle + Expense Reset', async () => {
+  await withMockOpsEnv(async ({ request, tokenFor, state }) => {
+    const mgrToken = tokenFor('mgr_1', 'LOGISTICS_MANAGER');
+
+    // 1. Add ShipmentItem linked to pkg_1 -> split into 2 boxes WITHOUT shipmentItemIds preserves mapping!
+    state.shipmentItems.set('si_1', {
+      id: 'si_1',
+      shipmentId: 'shp_1',
+      packageId: 'pkg_1',
+      productId: 'prod_cheap',
+      quantity: 1,
+      product: state.products.get('prod_cheap'),
+    });
+    const splitRes = await request('POST', '/api/v1/logistics/shipments/shp_1/split-packages', {
+      token: mgrToken,
+      body: { packages: [{ weightKg: 0.5 }, { weightKg: 0.5 }] },
+    });
+    assert.equal(splitRes.status, 200);
+    assert.ok(state.shipmentItems.get('si_1').packageId, 'Existing ShipmentItem.packageId must remain mapped');
+
+    // 2. Block splitting shipments already IN_TRANSIT or OUT_FOR_DELIVERY
+    state.shipments.get('shp_1').status = 'IN_TRANSIT';
+    assert.equal(
+      (await request('POST', '/api/v1/logistics/shipments/shp_1/split-packages', {
+        token: mgrToken,
+        body: { packages: [{ weightKg: 1 }] },
+      })).status,
+      400
+    );
+
+    // 3. Block toggleFleetVehicleStatus -> INACTIVE when vehicle is ON_TRIP
+    state.vehicles.get('veh_1').status = 'ON_TRIP';
+    assert.equal(
+      (await request('PATCH', '/api/v1/logistics/fleet/veh_1/status', {
+        token: mgrToken,
+        body: { status: 'INACTIVE' },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await request('PATCH', '/api/v1/logistics/fleet/veh_1/status', {
+        token: mgrToken,
+        body: {},
+      })).status,
+      400
+    );
+
+    // 4. Freight Expense: upsert deduplicates { shipmentId, expenseType }, COD_FEE doesn't overwrite actualShippingCost,
+    //    summary.totalActual ignores unbilled expenses, and clearing actualBilledAmount resets variance & shipment.actualShippingCost!
+    const expFwd = await request('POST', '/api/v1/logistics/expenses', {
+      token: mgrToken,
+      body: { shipmentId: 'shp_1', expenseType: 'FORWARD_FREIGHT', actualBilledAmount: 100, notes: '\n=CMD' },
+    });
+    assert.equal(expFwd.status, 201);
+    assert.equal(state.shipments.get('shp_1').actualShippingCost, 100);
+
+    // Log COD_FEE -> must NOT overwrite shipment.actualShippingCost
+    const expCod = await request('POST', '/api/v1/logistics/expenses', {
+      token: mgrToken,
+      body: { shipmentId: 'shp_1', expenseType: 'COD_FEE', actualBilledAmount: 25 },
+    });
+    assert.equal(expCod.status, 201);
+    assert.equal(state.shipments.get('shp_1').actualShippingCost, 100, 'COD_FEE must not overwrite actualShippingCost');
+
+    // Upsert same { shipmentId, FORWARD_FREIGHT } updates existing row instead of duplicating
+    const expFwdUpdate = await request('POST', '/api/v1/logistics/expenses', {
+      token: mgrToken,
+      body: { shipmentId: 'shp_1', expenseType: 'FORWARD_FREIGHT', actualBilledAmount: 110 },
+    });
+    assert.equal(expFwdUpdate.status, 200);
+    assert.equal(expFwdUpdate.body.data.id, expFwd.body.data.id);
+
+    // Clear actualBilledAmount -> resets varianceAmount: null, status: PENDING, shipment.actualShippingCost: null
+    const cleared = await request('PATCH', `/api/v1/logistics/expenses/${expFwd.body.data.id}/reconcile`, {
+      token: mgrToken,
+      body: { actualBilledAmount: null },
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.data.actualBilledAmount, null);
+    assert.equal(cleared.body.data.varianceAmount, null);
+    assert.equal(cleared.body.data.reconciliationStatus, 'PENDING');
+    assert.equal(state.shipments.get('shp_1').actualShippingCost, null);
+
+    // Summary totalActual must ONLY sum billed expenses (25 from COD_FEE, NOT 85 estimated from cleared FORWARD_FREIGHT!)
+    const listExp = await request('GET', '/api/v1/logistics/expenses', { token: mgrToken });
+    assert.equal(listExp.status, 200);
+    assert.equal(listExp.body.summary.totalActual, 25);
+
+    // CSV formula guard neutralizes newline + =
+    assert.equal(sanitizeCsvCell('\n=CMD'), '"\'\n=CMD"');
+    const csvRes = await request('GET', '/api/v1/logistics/expenses/export', { token: mgrToken });
+    assert.equal(csvRes.status, 200);
   });
 });

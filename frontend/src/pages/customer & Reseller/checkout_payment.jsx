@@ -284,38 +284,46 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const basePrice = productSubtotal + resellerMarginTotal;
 
   const couponDiscount = useMemo(() => {
-    if (!appliedCoupon || basePrice <= 0) return 0;
+    if (!appliedCoupon || productSubtotal <= 0) return 0;
+
+    // Coupon eligibility & percentage evaluate strictly against catalogSubtotal (productSubtotal)
+    const minOrder = Number(appliedCoupon.minOrder || 0);
+    if (minOrder > 0 && productSubtotal < minOrder) {
+      return 0;
+    }
 
     // 1. Concrete discountAmount from API if available
     const explicitAmt = Number(appliedCoupon.discountAmount);
     if (!isNaN(explicitAmt) && explicitAmt > 0) {
-      return explicitAmt;
+      return Math.min(productSubtotal, explicitAmt);
     }
 
     // 2. Percentage based discount (e.g. 40% OFF Referral Welcome up to ₹100)
     const percent = Number(appliedCoupon.discountPercent || (appliedCoupon.type === 'PERCENT' ? appliedCoupon.value : 0));
     if (percent > 0) {
-      const calculated = Math.round((basePrice * percent) / 100);
+      const calculated = Math.round((productSubtotal * percent) / 100);
       const maxD = Number(appliedCoupon.maxDiscount || 0);
-      return maxD > 0 ? Math.min(calculated, maxD) : calculated;
+      const capped = maxD > 0 ? Math.min(calculated, maxD) : calculated;
+      return Math.min(productSubtotal, capped);
     }
 
     // 3. Flat discount
     if ((appliedCoupon.type === 'FLAT' || appliedCoupon.type === 'FIXED') && appliedCoupon.value) {
-      return Math.min(basePrice, Number(appliedCoupon.value));
+      return Math.min(productSubtotal, Number(appliedCoupon.value));
     }
 
     return 0;
-  }, [appliedCoupon, basePrice]);
+  }, [appliedCoupon, productSubtotal]);
 
   const finalAmount = useMemo(() => {
     const activeShippingFee = cartItems.length > 0 ? Number(shippingQuote?.shippingFee || 0) : 0;
     return computeCheckoutTotals({
       basePrice,
+      catalogSubtotal: productSubtotal,
       couponDiscount,
       shippingFee: activeShippingFee,
     }).finalAmount;
-  }, [cartItems.length, shippingQuote?.shippingFee, basePrice, couponDiscount]);
+  }, [cartItems.length, shippingQuote?.shippingFee, basePrice, productSubtotal, couponDiscount]);
 
   const deliveryPincode = String(address?.pincode || address?.pin || '').trim();
   const totalCartUnits = useMemo(
@@ -397,7 +405,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     setCouponLoading(true);
     setCouponError('');
     try {
-      const res = await validateCoupon(codeToTest, basePrice);
+      const res = await validateCoupon(codeToTest, productSubtotal);
       if (res?.success && res.data) {
         setAppliedCoupon(res.data);
         localStorage.setItem('mshoppy_applied_coupon', JSON.stringify(res.data));
@@ -1323,13 +1331,18 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                 {/* Confirm Order CTA with Contextual Label */}
                 <button
                   onClick={handleConfirmOrder}
-                  disabled={placingOrder || !cartItems.length}
+                  disabled={placingOrder || shippingQuoteLoading || !cartItems.length}
                   className="w-full py-4 bg-gradient-to-r from-[#FF3F6C] to-[#DF2457] text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-pink-500/30 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer uppercase tracking-wider disabled:opacity-50"
                 >
                   {placingOrder ? (
                     <>
                       <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
                       <span>Processing Order...</span>
+                    </>
+                  ) : shippingQuoteLoading ? (
+                    <>
+                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      <span>Updating shipping...</span>
                     </>
                   ) : (
                     <>
@@ -1475,7 +1488,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                 )}
 
                 {availableCoupons.map((c) => {
-                  const isEligible = basePrice >= c.minOrder;
+                  const isEligible = productSubtotal >= c.minOrder;
                   const isAlreadyApplied = appliedCoupon?.code === c.code;
 
                   return (
@@ -1497,7 +1510,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                           <p className="font-extrabold text-xs text-slate-900 pt-0.5">{c.title}</p>
                           <p className="text-[11px] text-slate-500 leading-snug">{c.description}</p>
                           <p className="text-[10px] text-slate-400 font-semibold pt-0.5">
-                            Min Order: ₹{c.minOrder} • {isEligible ? 'Eligible on current cart' : `Add ₹${c.minOrder - basePrice} more`}
+                            Min Order: ₹{c.minOrder} • {isEligible ? 'Eligible on current cart' : `Add ₹${c.minOrder - productSubtotal} more`}
                           </p>
                         </div>
 
@@ -1614,7 +1627,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
               <button
                 type="button"
                 onClick={handleVerifyAndPlaceCodOrder}
-                disabled={codOtpLoading || codOtpInput.length < 4}
+                disabled={codOtpLoading || shippingQuoteLoading || codOtpInput.length < 4}
                 className="w-full py-3.5 bg-gradient-to-r from-[#b7004d] to-[#ff527b] hover:opacity-95 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg shadow-pink-500/25 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {codOtpLoading ? (

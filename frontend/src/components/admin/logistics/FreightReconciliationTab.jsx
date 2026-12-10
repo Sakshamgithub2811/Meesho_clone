@@ -22,9 +22,10 @@ import {
 import { toast } from 'sonner';
 
 const EXPENSE_TYPES = ['FORWARD_FREIGHT', 'REVERSE_FREIGHT', 'COD_FEE', 'RTO_SURCHARGE'];
-const RECON_STATUSES = ['ALL', 'DISCREPANCY', 'MATCHED', 'SETTLED'];
+const RECON_STATUSES = ['ALL', 'PENDING', 'DISCREPANCY', 'MATCHED', 'SETTLED'];
 
 const RECON_BADGE = {
+  PENDING: 'bg-amber-100 text-amber-800',
   SETTLED: 'bg-emerald-100 text-emerald-700',
   MATCHED: 'bg-blue-100 text-blue-700',
   DISCREPANCY: 'bg-rose-100 text-rose-700',
@@ -668,10 +669,10 @@ export default function FreightReconciliationTab({
               <div>
                 <label className="text-[11px] font-bold text-gray-600">Actual Billed Amount (₹)</label>
                 <Input
-                  required
                   type="number"
                   step="0.01"
                   min="0"
+                  placeholder="Leave blank to clear invoice"
                   value={editActual}
                   onChange={(e) => setEditActual(e.target.value)}
                   className="min-h-[44px] mt-1 text-xs rounded-xl"

@@ -297,7 +297,6 @@ export async function calculateServerShippingQuote(
     weightKg = 0.5,
     paymentMethod = 'PREPAID',
     applyFreeShipping = true,
-    fallbackShippingFee,
   } = {}
 ) {
   const client = prismaClient || prisma;
@@ -333,7 +332,6 @@ export async function calculateServerShippingQuote(
     };
   }
 
-  let rateCardsQueried = false;
   if (cleanDest.length === 6 && typeof client?.logisticsRateCard?.findMany === 'function') {
     try {
       const isCod = String(paymentMethod).toUpperCase() === 'COD';
@@ -348,7 +346,6 @@ export async function calculateServerShippingQuote(
         },
         include: { partner: true },
       });
-      rateCardsQueried = true;
 
       if (Array.isArray(rateCards) && rateCards.length > 0) {
         const billableWeightKg = Math.max(0.1, Number(weightKg) || 0.5);
@@ -381,29 +378,20 @@ export async function calculateServerShippingQuote(
         };
       }
     } catch {
-      rateCardsQueried = false;
+      // fall through cleanly to authoritative platform settings / default shipping fee
     }
   }
 
-  const useOfflineFallback =
-    fallbackShippingFee !== undefined &&
-    fallbackShippingFee !== null &&
-    !settingsAvailable &&
-    !rateCardsQueried;
-
-  const resolvedFee = useOfflineFallback
-    ? Math.max(0, Math.round(Number(fallbackShippingFee || 0) * 100) / 100)
-    : Math.max(0, Math.round(Number(settings.shippingFee ?? DEFAULT_PLATFORM_SETTINGS.shippingFee) * 100) / 100);
+  const resolvedFee = Math.max(
+    0,
+    Math.round(Number(settings.shippingFee ?? DEFAULT_PLATFORM_SETTINGS.shippingFee) * 100) / 100
+  );
 
   return {
     shippingFee: resolvedFee,
     isFreeShipping: resolvedFee === 0,
     freeShippingThreshold: freeThreshold,
-    source: useOfflineFallback
-      ? 'OFFLINE_FALLBACK'
-      : settingsAvailable
-        ? 'PLATFORM_SETTINGS'
-        : 'DEFAULT_FALLBACK',
+    source: settingsAvailable ? 'PLATFORM_SETTINGS' : 'DEFAULT_FALLBACK',
     zone,
     zoneLabel: ZONE_LABELS[zone] || zone,
     expectedSlaDays: defaultSlaDays,

@@ -55,21 +55,25 @@ export function normalizeQuoteResponse(res) {
 
 export function computeCheckoutTotals({
   basePrice = 0,
+  catalogSubtotal,
   couponDiscount = 0,
   shippingFee = 0,
 } = {}) {
   const cleanBase = Math.max(0, Number(basePrice) || 0);
-  const cleanDiscount = Math.max(0, Number(couponDiscount) || 0);
+  const discountCap =
+    catalogSubtotal !== undefined && catalogSubtotal !== null
+      ? Math.max(0, Number(catalogSubtotal) || 0)
+      : cleanBase;
+  const appliedDiscount = Math.min(discountCap, Math.max(0, Number(couponDiscount) || 0));
   const cleanShipping = Math.max(0, Number(shippingFee) || 0);
-  const itemsAfterDiscount = Math.max(0, cleanBase - cleanDiscount);
-  const finalAmount =
-    itemsAfterDiscount === 0 && cleanDiscount >= cleanBase && cleanBase > 0
-      ? 0
-      : Math.max(0, Math.round((itemsAfterDiscount + cleanShipping) * 100) / 100);
+  const finalAmount = Math.max(
+    0,
+    Math.round((Math.max(0, cleanBase - appliedDiscount) + cleanShipping) * 100) / 100
+  );
 
   return {
     basePrice: Math.round(cleanBase * 100) / 100,
-    couponDiscount: Math.round(cleanDiscount * 100) / 100,
+    couponDiscount: Math.round(appliedDiscount * 100) / 100,
     shippingFee: Math.round(cleanShipping * 100) / 100,
     finalAmount,
   };
@@ -91,8 +95,8 @@ export function buildWarehouseBinPayload({
   rack = 'Rack-01',
   bin = 'Bin-01',
   availableStock = 0,
-  reservedStock = 0,
-  damagedStock = 0,
+  reservedStock,
+  damagedStock,
 } = {}) {
   const cleanWh = String(warehouseId || '').trim();
   if (!cleanWh) {
@@ -122,8 +126,12 @@ export function buildWarehouseBinPayload({
     rack: String(rack || 'Rack-01').trim() || 'Rack-01',
     bin: String(bin || 'Bin-01').trim() || 'Bin-01',
     availableStock: parseCount(availableStock, 'Available stock'),
-    reservedStock: parseCount(reservedStock, 'Reserved stock'),
-    damagedStock: parseCount(damagedStock, 'Damaged stock'),
+    ...(reservedStock !== undefined && reservedStock !== null && reservedStock !== ''
+      ? { reservedStock: parseCount(reservedStock, 'Reserved stock') }
+      : {}),
+    ...(damagedStock !== undefined && damagedStock !== null && damagedStock !== ''
+      ? { damagedStock: parseCount(damagedStock, 'Damaged stock') }
+      : {}),
   };
 }
 
@@ -245,8 +253,10 @@ export function validateSplitPackages(packages = []) {
       lengthCm: Math.round(lengthCm * 100) / 100,
       widthCm: Math.round(widthCm * 100) / 100,
       heightCm: Math.round(heightCm * 100) / 100,
-      contents: String(pkg?.contents || '').trim(),
-      shipmentItemIds: Array.isArray(pkg?.shipmentItemIds) ? pkg.shipmentItemIds : [],
+      ...(typeof pkg?.contents === 'string' && pkg.contents.trim()
+        ? { contents: pkg.contents.trim() }
+        : {}),
+      shipmentItemIds: Array.isArray(pkg?.shipmentItemIds) ? pkg.shipmentItemIds.filter(Boolean) : [],
     };
   });
 }

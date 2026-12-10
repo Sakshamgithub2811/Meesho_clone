@@ -175,7 +175,6 @@ export const pushDropshipperOrder = async (req, res) => {
       weightKg: Math.max(0.5, qty * 0.5),
       paymentMethod: paymentMode,
       applyFreeShipping: false,
-      fallbackShippingFee: shippingFee,
     });
     const resolvedShippingFee = shippingQuote.shippingFee;
     const calculatedMargin = Math.max(
@@ -221,7 +220,7 @@ export const pushDropshipperOrder = async (req, res) => {
           items: {
             create: {
               productId: resolvedProduct.id,
-              quantity: Number(quantity),
+              quantity: qty,
               price: Number(customerPrice)
             }
           }
@@ -250,7 +249,7 @@ export const pushDropshipperOrder = async (req, res) => {
             storeName: storeBrand,
             orderId: formattedOrderId,
             productTitle: shippingAddressPayload.productName,
-            quantity: Number(quantity),
+            quantity: qty,
             customerPrice: Number(customerPrice),
             resellMargin: calculatedMargin,
             escrowAmount: calculatedMargin,
@@ -265,7 +264,7 @@ export const pushDropshipperOrder = async (req, res) => {
             storeBrandName: storeBrand,
             orderId: formattedOrderId,
             productTitle: shippingAddressPayload.productName,
-            quantity: Number(quantity),
+            quantity: qty,
             totalAmount: Number(customerPrice),
             shippingAddress: `${address}, ${city}, ${state} - ${pincode}`,
             supportPhone: customerPhone
@@ -298,7 +297,7 @@ export const pushDropshipperOrder = async (req, res) => {
         productName: shippingAddressPayload.productName,
         productImg: resolvedProduct?.images?.[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=150&auto=format&fit=crop&q=80',
         sku: shippingAddressPayload.productSku,
-        qty: Number(quantity),
+        qty,
         wholesaleCost: shippingAddressPayload.wholesaleCost,
         customerPrice: Number(customerPrice),
         shippingFee: resolvedShippingFee,
@@ -372,7 +371,6 @@ export const pushBulkDropshipperOrders = async (req, res) => {
         weightKg: Math.max(0.5, qty * 0.5),
         paymentMethod: itemPaymentMode,
         applyFreeShipping: false,
-        fallbackShippingFee: item.shippingFee !== undefined ? item.shippingFee : 60,
       });
       const shipping = shippingQuote.shippingFee;
       const margin = Math.max(0, Math.round((selling - totalWholesale - shipping) * 100) / 100);
@@ -519,8 +517,8 @@ export const getDropshipperOrders = async (req, res) => {
         qty: addr.quantity || o.items?.[0]?.quantity || 1,
         wholesaleCost: addr.wholesaleCost || (o.totalAmount * 0.6),
         customerPrice: o.totalAmount,
-        shippingFee: addr.shippingFee || 60,
-        margin: addr.dropshipperMargin || Math.max(0, o.totalAmount * 0.3),
+        shippingFee: addr.shippingFee ?? 60,
+        margin: addr.dropshipperMargin ?? Math.max(0, o.totalAmount * 0.3),
         paymentMode: addr.paymentMode || o.paymentMethod || 'COD',
         status: o.orderStatus === 'ORDERED' ? 'DISPATCHED' : o.orderStatus,
         courier: addr.courier || 'Delhivery Express',
@@ -601,8 +599,8 @@ export const updateDropshipperOrder = async (req, res) => {
       : {};
 
     const updatedPrice = customerPrice !== undefined ? Number(customerPrice) : existingOrder.totalAmount;
-    const wholesaleCost = currentAddr.wholesaleCost || (existingOrder.totalAmount * 0.6);
-    const shippingFee = currentAddr.shippingFee || 60;
+    const wholesaleCost = currentAddr.wholesaleCost ?? (existingOrder.totalAmount * 0.6);
+    const shippingFee = currentAddr.shippingFee ?? 60;
     const newMargin = Math.max(0, updatedPrice - wholesaleCost - shippingFee);
 
     const updatedAddressPayload = {
@@ -733,8 +731,8 @@ export const updateDropshipperOrder = async (req, res) => {
         qty: updatedAddressPayload.quantity || updatedOrder.items?.[0]?.quantity || 1,
         wholesaleCost: updatedAddressPayload.wholesaleCost || (updatedOrder.totalAmount * 0.6),
         customerPrice: updatedOrder.totalAmount,
-        shippingFee: updatedAddressPayload.shippingFee || 60,
-        margin: updatedAddressPayload.dropshipperMargin || Math.max(0, updatedOrder.totalAmount * 0.3),
+        shippingFee: updatedAddressPayload.shippingFee ?? 60,
+        margin: updatedAddressPayload.dropshipperMargin ?? Math.max(0, updatedOrder.totalAmount * 0.3),
         paymentMode: updatedAddressPayload.paymentMode || updatedOrder.paymentMethod || 'COD',
         status: updatedOrder.orderStatus === 'ORDERED' ? 'DISPATCHED' : updatedOrder.orderStatus,
         courier: updatedAddressPayload.courier || 'Delhivery Express',
@@ -998,7 +996,7 @@ export const simulateCourierStatus = async (req, res) => {
     const currentAddr = (order.shippingAddress && typeof order.shippingAddress === 'object') ? { ...order.shippingAddress } : {};
     const sellingPrice = Number(order.totalAmount || currentAddr.customerPrice || 0);
     const supplierBase = Number(currentAddr.wholesaleCost || 0);
-    const shippingFee = Number(currentAddr.shippingFee || 60);
+    const shippingFee = Number(currentAddr.shippingFee ?? 60);
     const tdsDeduction = Math.round(sellingPrice * 0.01);
     const netMargin = Math.max(0, sellingPrice - supplierBase - shippingFee - tdsDeduction);
 
