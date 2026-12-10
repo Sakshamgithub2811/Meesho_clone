@@ -17,7 +17,7 @@
     "@tailwindcss/vite": "^4.3.3",
     "axios": "^1.20.0",
     "class-variance-authority": "^0.7.1",
-    "cn": "^0.4.0",
+    "cn": "^0.5.2",
     "firebase": "^13.5.0",
     "lucide-react": "^1.52.0",
     "next-themes": "^0.4.6",
