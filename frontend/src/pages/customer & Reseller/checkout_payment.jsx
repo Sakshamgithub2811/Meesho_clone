@@ -7,7 +7,8 @@ import {
   getActiveCoupons,
   validateCoupon,
   clearCart,
-  getProductById
+  getProductById,
+  getCustomerId
 } from '../../services/ecommerceService';
 import { resolveClientAuthToken } from '../../services/customerAuthService';
 import { recordAffiliateOrder } from '../../services/affiliateAuthService';
@@ -21,7 +22,7 @@ async function getCheckoutAuthHeaders(includeContentType = true) {
     token,
     headers: {
       ...(includeContentType ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : { 'x-user-id': getCustomerId() }),
     },
   };
 }
@@ -62,12 +63,10 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
 
   const [selectedPayment, setSelectedPayment] = useState('cod');
   const [platformSettings, setPlatformSettings] = useState({
-    codEnabled: true,
-    freeShippingThreshold: 499,
-    shippingFee: 49
+    codEnabled: true
   });
   const [isReselling, setIsReselling] = useState(false);
-  const [marginAmount, setMarginAmount] = useState(150);
+  const [marginAmount, setMarginAmount] = useState(0);
   const [cartItems, setCartItems] = useState([]);
   const [address, setAddress] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -259,12 +258,17 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const urlMargin = getAffiliateMarginFromParams(searchParams);
   const affiliateMargin = urlMargin > 0 ? urlMargin : (isReselling ? Number(localStorage.getItem('mshoppy_affiliate_margin') || 0) : 0);
 
-  const basePrice = cartItems.reduce((sum, it) => {
-    const baseP = it.product?.price || 0;
-    const itemMargin = it.affiliateMargin || (affiliateMargin > 0 ? affiliateMargin : 0);
-    const effP = baseP + itemMargin;
-    return sum + (effP * it.quantity);
-  }, 0);
+  const productSubtotal = cartItems.reduce((sum, it) => sum + ((it.product?.price || 0) * it.quantity), 0);
+  const resellerMarginTotal = useMemo(() => {
+    const itemBasedMargin = cartItems.reduce((sum, it) => {
+      const itemMargin = it.affiliateMargin || (affiliateMargin > 0 ? affiliateMargin : 0);
+      return sum + (Math.max(0, Number(itemMargin) || 0) * it.quantity);
+    }, 0);
+    const manualResellMargin = isReselling && affiliateMargin === 0 ? Math.max(0, Number(marginAmount) || 0) : 0;
+    return Math.round((itemBasedMargin + manualResellMargin) * 100) / 100;
+  }, [cartItems, affiliateMargin, isReselling, marginAmount]);
+
+  const basePrice = productSubtotal + resellerMarginTotal;
 
   const couponDiscount = useMemo(() => {
     if (!appliedCoupon || basePrice <= 0) return 0;
@@ -419,6 +423,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         totalAmount: finalAmount,
         couponCode: appliedCoupon?.code || undefined,
         referralCode: referralCode || undefined,
+        marginAmount: resellerMarginTotal > 0 ? resellerMarginTotal : undefined,
         customerEmail: userEmail
       };
 
@@ -499,6 +504,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         body: JSON.stringify({
           items: checkoutItems,
           couponCode: appliedCoupon?.code || undefined,
+          resellerMargin: resellerMarginTotal > 0 ? resellerMarginTotal : undefined,
           shippingAddress: address,
           amount: finalAmount,
           currency: 'INR',
@@ -578,6 +584,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                   items: checkoutItems,
                   shippingAddress: address,
                   couponCode: appliedCoupon?.code || undefined,
+                  resellerMargin: resellerMarginTotal > 0 ? resellerMarginTotal : undefined,
                   referralCode: localStorage.getItem('mshoppy_referral_code') || undefined,
                   customerEmail: targetCustomerEmail
                 }
@@ -1004,8 +1011,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                     </label>
                     <input
                       type="number"
+                      min={0}
                       value={marginAmount}
-                      onChange={(e) => setMarginAmount(Number(e.target.value))}
+                      onChange={(e) => setMarginAmount(Math.max(0, Number(e.target.value) || 0))}
                       className="w-full bg-white border border-indigo-200 rounded-xl p-2.5 font-bold text-sm focus:outline-none"
                     />
                   </div>

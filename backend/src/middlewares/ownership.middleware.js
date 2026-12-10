@@ -498,6 +498,63 @@ export function assertConsumerPortalRole(res, profile, portalName = 'this portal
   return true;
 }
 
+/**
+ * Resolve caller ID for optional-auth endpoints (e.g. cart, addresses):
+ * - When `req.user` is populated by `attachOptionalAuth`, strictly returns `req.user.id` (never overridden by headers/query).
+ * - When unauthenticated guest, falls back to client guest/session header or `'guest_customer'`.
+ * @param {object} req
+ * @returns {string}
+ */
+export function resolveOptionalActorId(req) {
+  const authId = getAuthenticatedUserId(req);
+  if (authId) return authId;
+  return (
+    req?.headers?.['x-user-id'] ||
+    req?.headers?.['x-customer-id'] ||
+    req?.headers?.['x-affiliate-id'] ||
+    req?.headers?.['x-reseller-id'] ||
+    req?.query?.userId ||
+    'guest_customer'
+  );
+}
+
+/**
+ * Ensure a `Profile` row exists for either an authenticated caller (strictly via `ensureAuthenticatedProfile`)
+ * or an unauthenticated guest session.
+ * @param {object} prismaClient
+ * @param {object} req
+ * @param {string} userId
+ * @returns {Promise<object|null>}
+ */
+export async function ensureActorProfile(prismaClient, req, userId) {
+  if (!userId) return null;
+  if (getAuthenticatedUserId(req)) {
+    return ensureAuthenticatedProfile(prismaClient, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName || 'Customer',
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    });
+  }
+  try {
+    return await prismaClient.profile.upsert({
+      where: { id: userId },
+      update: {},
+      create: {
+        id: userId,
+        fullName: 'Customer',
+        email: `${userId}@customer.meesho`,
+        role: 'CUSTOMER',
+      },
+    });
+  } catch (err) {
+    if (err.code === 'P2002') {
+      return await prismaClient.profile.findUnique({ where: { id: userId } });
+    }
+    throw err;
+  }
+}
+
 export default {
   normalizeRole,
   coercePrismaUserRole,
@@ -516,4 +573,6 @@ export default {
   assertOrderAccess,
   assertResourceOwnership,
   ensureAuthenticatedProfile,
+  resolveOptionalActorId,
+  ensureActorProfile,
 };

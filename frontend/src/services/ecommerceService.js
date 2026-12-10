@@ -1,5 +1,6 @@
 // frontend/src/services/ecommerceService.js
 import { API_V1_BASE } from '../config/apiConfig';
+import { getStoredAuthTokenSync, resolveClientAuthToken } from '../utils/authToken';
 
 const API_BASE_URL = API_V1_BASE;
 
@@ -25,7 +26,9 @@ export function getCustomerId() {
         if (parsed?.uid) return parsed.uid;
       }
     }
-  } catch (e) {}
+  } catch {
+    // ignore malformed localStorage user entry
+  }
 
   let guestId = localStorage.getItem('mshoppy_guest_id');
   if (!guestId) {
@@ -35,8 +38,7 @@ export function getCustomerId() {
   return guestId;
 }
 
-export function getAuthHeaders() {
-  const token = localStorage.getItem('mshoppy_customer_token');
+function buildAuthHeadersWithToken(token) {
   const userId = getCustomerId();
   const headers = {
     'Content-Type': 'application/json',
@@ -53,8 +55,19 @@ export function getAuthHeaders() {
         headers['x-user-email'] = u.email;
       }
     }
-  } catch (e) {}
+  } catch {
+    // ignore malformed localStorage user entry
+  }
   return headers;
+}
+
+export function getAuthHeaders() {
+  return buildAuthHeadersWithToken(getStoredAuthTokenSync());
+}
+
+export async function resolveAuthHeaders() {
+  const token = await resolveClientAuthToken();
+  return buildAuthHeadersWithToken(token);
 }
 
 // ── Ultra-Fast Client-side SWR Caching Layer (< 5ms response) ────────
@@ -76,7 +89,9 @@ function getCachedData(key) {
           return parsed.data;
         }
       }
-    } catch (_) {}
+    } catch {
+      // ignore sessionStorage error
+    }
   }
   return null;
 }
@@ -88,7 +103,9 @@ function setCachedData(key, data) {
   if (typeof window !== 'undefined') {
     try {
       sessionStorage.setItem(`mshoppy_fast_${key}`, JSON.stringify(entry));
-    } catch (_) {}
+    } catch {
+      // ignore sessionStorage quota error
+    }
   }
 }
 
@@ -289,9 +306,10 @@ export async function getBanners() {
 
 export async function createProduct(productData) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/products`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify(productData),
     });
 
@@ -299,7 +317,7 @@ export async function createProduct(productData) {
     let data;
     try {
       data = JSON.parse(text);
-    } catch (parseErr) {
+    } catch {
       return {
         success: false,
         message: `Server returned status ${res.status}: ${text.slice(0, 120)}`
@@ -314,9 +332,10 @@ export async function createProduct(productData) {
 
 export async function deleteProduct(productId) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/products/${productId}`, {
       method: 'DELETE',
-      headers: getAuthHeaders(),
+      headers,
     });
     return await res.json();
   } catch (error) {
@@ -355,7 +374,9 @@ export function getLocalCart() {
         };
       }
     }
-  } catch (e) {}
+  } catch {
+    // ignore corrupted local cart
+  }
   return { items: [], totalItems: 0, subtotal: 0, originalSubtotal: 0, totalDiscount: 0, deliveryFee: 0 };
 }
 
@@ -366,17 +387,20 @@ export function saveLocalCart(items, notify = true) {
     if (notify && typeof window !== 'undefined') {
       window.dispatchEvent(new Event('mshoppy-cart-changed'));
     }
-  } catch (e) {}
+  } catch {
+    // ignore storage quota error
+  }
 }
 
 // ── Cart API (100% PostgreSQL Database Driven for Authenticated Users) ───
 export async function getCart() {
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/cart`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -394,12 +418,13 @@ export async function getCart() {
 
 export async function addToCart(productId, quantity = 1, size = 'Free Size', productData = null) {
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/cart`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ productId, quantity, size }),
     });
 
@@ -427,7 +452,9 @@ export async function addToCart(productId, quantity = 1, size = 'Free Size', pro
     try {
       const cached = JSON.parse(localStorage.getItem('mshoppy_cached_catalog_prods') || '[]');
       fullProduct = cached.find((p) => p.id === productId) || null;
-    } catch (e) {}
+    } catch {
+      // ignore catalog cache error
+    }
   }
 
   if (existingIdx > -1) {
@@ -458,12 +485,13 @@ export async function addToCart(productId, quantity = 1, size = 'Free Size', pro
 
 export async function updateCartItem(itemId, quantity, size) {
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/cart/${itemId}`, {
       method: 'PATCH',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ quantity, size }),
     });
 
@@ -489,12 +517,13 @@ export async function updateCartItem(itemId, quantity, size) {
 
 export async function removeFromCart(itemId) {
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/cart/${itemId}`, {
       method: 'DELETE',
-      headers: getAuthHeaders(),
+      headers,
     });
 
     if (!res.ok) {
@@ -517,12 +546,13 @@ export async function removeFromCart(itemId) {
 
 export async function clearCart() {
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/cart`, {
       method: 'DELETE',
-      headers: getAuthHeaders(),
+      headers,
     });
     saveLocalCart([]);
     if (!res.ok) {
@@ -544,7 +574,9 @@ export function getLocalWishlist() {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
-  } catch (e) {}
+  } catch {
+    // ignore wishlist parse error
+  }
   return [];
 }
 
@@ -555,17 +587,20 @@ export function saveLocalWishlist(items, notify = true) {
     if (notify && typeof window !== 'undefined') {
       window.dispatchEvent(new Event('mshoppy-wishlist-changed'));
     }
-  } catch (e) {}
+  } catch {
+    // ignore storage quota error
+  }
 }
 
 // ── Wishlist API (100% PostgreSQL Database Driven for Authenticated Users) ─────────
 export async function getWishlist() {
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/wishlist`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -582,15 +617,15 @@ export async function getWishlist() {
 }
 
 export async function toggleWishlist(productId, productData = null) {
-  // 1. Optimistic update in local cache
   const customerId = getCustomerId();
-  const isAuthenticated = customerId && !customerId.startsWith('guest_');
+  const headers = await resolveAuthHeaders();
+  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
 
   // 1. Authenticated User: Strictly Database Driven
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/wishlist/toggle`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ productId }),
     });
     if (!res.ok) {
@@ -607,7 +642,7 @@ export async function toggleWishlist(productId, productData = null) {
     (item) => item.productId === productId || item.id === productId || item.product?.id === productId
   );
 
-  let action = 'added';
+  let action;
   if (existingIdx > -1) {
     local.splice(existingIdx, 1);
     action = 'removed';
@@ -617,7 +652,9 @@ export async function toggleWishlist(productId, productData = null) {
       try {
         const cached = JSON.parse(localStorage.getItem('mshoppy_cached_catalog_prods') || '[]');
         fullProd = cached.find((p) => p.id === productId) || null;
-      } catch (e) {}
+      } catch {
+        // ignore catalog cache error
+      }
     }
     local.unshift({
       id: 'guest_wish_' + productId,
@@ -641,10 +678,11 @@ export async function toggleWishlist(productId, productData = null) {
 // ── Orders API ────────────────────────────────────────────────
 export async function getOrders() {
   const userId = getCustomerId();
+  const headers = await resolveAuthHeaders();
   const cacheKey = `orders_${userId}`;
   const cached = getCachedData(cacheKey);
   if (cached) {
-    fetch(`${API_BASE_URL}/orders`, { headers: getAuthHeaders() })
+    fetch(`${API_BASE_URL}/orders`, { headers })
       .then(r => r.json())
       .then(d => { if (d?.data) setCachedData(cacheKey, d.data); })
       .catch(() => {});
@@ -652,7 +690,7 @@ export async function getOrders() {
   }
   try {
     const res = await fetch(`${API_BASE_URL}/orders`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     const data = await res.json();
     const list = data?.data || [];
@@ -666,8 +704,9 @@ export async function getOrders() {
 
 export async function getOrderById(id) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/orders/${id}`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     const data = await res.json();
     return data?.data || null;
@@ -679,6 +718,7 @@ export async function getOrderById(id) {
 
 export async function createOrder({ items, shippingAddress, paymentMethod, totalAmount, couponCode, referralCode, customerEmail }) {
   try {
+    const headers = await resolveAuthHeaders();
     const savedRef = referralCode || (typeof window !== 'undefined' ? localStorage.getItem('mshoppy_referral_code') : undefined) || undefined;
     let emailToSend = customerEmail;
     if (!emailToSend && typeof window !== 'undefined') {
@@ -693,11 +733,13 @@ export async function createOrder({ items, shippingAddress, paymentMethod, total
             }
           }
         }
-      } catch (e) {}
+      } catch {
+        // ignore malformed localStorage user entry
+      }
     }
     const res = await fetch(`${API_BASE_URL}/orders`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({
         items,
         shippingAddress,
@@ -718,9 +760,10 @@ export async function createOrder({ items, shippingAddress, paymentMethod, total
 
 export async function sendCodOtp({ email, phone, name }) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/orders/send-cod-otp`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ email, phone, name }),
     });
     return await res.json();
@@ -732,9 +775,10 @@ export async function sendCodOtp({ email, phone, name }) {
 
 export async function verifyCodOtp({ email, phone, otp }) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/orders/verify-cod-otp`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ email, phone, otp }),
     });
     return await res.json();
@@ -746,10 +790,11 @@ export async function verifyCodOtp({ email, phone, otp }) {
 
 export async function cancelOrder(orderId, reason = '') {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/orders/${orderId}/cancel`, {
       method: 'PATCH',
       headers: {
-        ...getAuthHeaders(),
+        ...headers,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ reason }),
@@ -765,6 +810,7 @@ export async function cancelOrder(orderId, reason = '') {
 
 export async function submitReturnRequest(payload) {
   try {
+    const headers = await resolveAuthHeaders();
     // Ensure images are formatted cleanly as string URLs/names
     const formattedPayload = {
       ...payload,
@@ -775,7 +821,7 @@ export async function submitReturnRequest(payload) {
 
     const res = await fetch(`${API_BASE_URL}/returns`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify(formattedPayload),
     });
     const data = await res.json();
@@ -792,10 +838,11 @@ export async function submitReturnRequest(payload) {
 // ── Addresses API (100% PostgreSQL Database Driven) ─────────────
 export async function getAddresses() {
   const userId = getCustomerId();
+  const headers = await resolveAuthHeaders();
   const cacheKey = `addresses_${userId}`;
   const cached = getCachedData(cacheKey);
   if (cached) {
-    fetch(`${API_BASE_URL}/addresses`, { headers: getAuthHeaders() })
+    fetch(`${API_BASE_URL}/addresses`, { headers })
       .then(r => r.json())
       .then(d => { if (d?.data) setCachedData(cacheKey, d.data); })
       .catch(() => {});
@@ -803,7 +850,7 @@ export async function getAddresses() {
   }
   try {
     const res = await fetch(`${API_BASE_URL}/addresses`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     if (res.ok) {
       const data = await res.json();
@@ -820,9 +867,10 @@ export async function getAddresses() {
 
 export async function saveAddress(addressData) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/addresses`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify(addressData),
     });
     apiMemoryCache.delete(`addresses_${getCustomerId()}`);
@@ -839,9 +887,10 @@ export async function saveAddress(addressData) {
 
 export async function deleteAddress(id) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/addresses/${id}`, {
       method: 'DELETE',
-      headers: getAuthHeaders(),
+      headers,
     });
     apiMemoryCache.delete(`addresses_${getCustomerId()}`);
     const data = await res.json();
@@ -869,8 +918,9 @@ export async function getProductReviews(productId) {
 
 export async function checkCanReview(productId) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/reviews/can-review/${productId}`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     const data = await res.json();
     return data?.data || { canReview: false, hasDeliveredOrder: false, hasReviewed: false };
@@ -882,9 +932,10 @@ export async function checkCanReview(productId) {
 
 export async function submitReview({ productId, rating, title, comment, images }) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/reviews`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ productId, rating, title, comment, images }),
     });
     return await res.json();
@@ -896,9 +947,10 @@ export async function submitReview({ productId, rating, title, comment, images }
 
 export async function updateOrderStatus(orderId, status) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/orders/${orderId}/status`, {
       method: 'PATCH',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ status }),
     });
     return await res.json();
@@ -958,9 +1010,10 @@ export async function generateNewCoupon(payload = {}) {
 // ── Review Helpful API ────────────────────────────────────────
 export async function toggleReviewHelpful(reviewId) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/reviews/${reviewId}/helpful`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
     });
     return await res.json();
   } catch (error) {
@@ -984,8 +1037,9 @@ export async function getFlashSaleConfig() {
 // ── Razorpay Payment Gateway API ──────────────────────────────
 export async function getRazorpayConfig() {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/payment/razorpay/config`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     return await res.json();
   } catch (error) {
@@ -994,12 +1048,13 @@ export async function getRazorpayConfig() {
   }
 }
 
-export async function createRazorpayOrder({ amount, currency = 'INR', receipt, notes }) {
+export async function createRazorpayOrder({ amount, currency = 'INR', receipt, notes, items, couponCode, shippingAddress, resellerMargin }) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/payment/razorpay/create-order`, {
       method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({ amount, currency, receipt, notes }),
+      headers,
+      body: JSON.stringify({ amount, currency, receipt, notes, items, couponCode, shippingAddress, resellerMargin }),
     });
     return await res.json();
   } catch (error) {
@@ -1010,9 +1065,10 @@ export async function createRazorpayOrder({ amount, currency = 'INR', receipt, n
 
 export async function verifyRazorpayPayment(payload) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/payment/razorpay/verify`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify(payload),
     });
     return await res.json();
@@ -1025,8 +1081,9 @@ export async function verifyRazorpayPayment(payload) {
 // ── Real PostgreSQL Wallet & Payout API ───────────────────────────
 export async function getWalletDetails() {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/wallet`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     const data = await res.json();
     return data?.data || null;
@@ -1038,9 +1095,10 @@ export async function getWalletDetails() {
 
 export async function requestWalletWithdrawal({ amount, method, destination }) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/wallet/withdraw`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ amount, method, destination }),
     });
     return await res.json();
@@ -1055,8 +1113,9 @@ export async function requestWalletWithdrawal({ amount, method, destination }) {
  */
 export async function getReferralStats() {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/referrals/stats`, {
-      headers: getAuthHeaders(),
+      headers,
     });
     const data = await res.json();
     return data?.data || null;
@@ -1068,9 +1127,10 @@ export async function getReferralStats() {
 
 export async function applyReferralCode(code) {
   try {
+    const headers = await resolveAuthHeaders();
     const res = await fetch(`${API_BASE_URL}/referrals/apply`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers,
       body: JSON.stringify({ code, userId: getCustomerId() })
     });
     return await res.json();

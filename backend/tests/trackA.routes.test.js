@@ -577,8 +577,22 @@ function createInitialDbState() {
 function matchesStringFilter(value, filter) {
   if (filter === undefined) return true;
   if (filter && typeof filter === 'object') {
+    if (Array.isArray(filter.path) && 'equals' in filter) {
+      let curr = value;
+      for (const seg of filter.path) {
+        curr = curr && typeof curr === 'object' ? curr[seg] : undefined;
+      }
+      return curr === filter.equals;
+    }
     if (Array.isArray(filter.in)) return filter.in.includes(value);
     if (filter.not !== undefined) return value !== filter.not;
+    if ('gt' in filter) {
+      const a = value instanceof Date ? value.getTime() : Number(new Date(value));
+      const b = filter.gt instanceof Date ? filter.gt.getTime() : Number(new Date(filter.gt));
+      return a > b;
+    }
+    if ('gte' in filter) return Number(value) >= Number(filter.gte);
+    if ('lt' in filter) return Number(value) < Number(filter.lt);
     if (filter.equals !== undefined) {
       if (filter.mode === 'insensitive') {
         return String(value || '').toLowerCase() === String(filter.equals || '').toLowerCase();
@@ -809,6 +823,18 @@ async function withMockServer(fn) {
         p.stock -= data.stock.decrement;
       }
       return p;
+    },
+    updateMany: async ({ where, data }) => {
+      let count = 0;
+      for (const p of state.products.values()) {
+        if (matchesWhere(p, where)) {
+          if (data?.stock?.decrement !== undefined) {
+            p.stock -= data.stock.decrement;
+          }
+          count += 1;
+        }
+      }
+      return { count };
     },
   };
 
@@ -1071,8 +1097,15 @@ async function withMockServer(fn) {
   };
 
   prisma.deliveryTask = { updateMany: async () => ({ count: 1 }) };
-  prisma.referral = { findFirst: async () => null, findMany: async () => [] };
-  prisma.coupon = { updateMany: async () => ({ count: 0 }) };
+  prisma.referral = {
+    findFirst: async () => null,
+    findMany: async () => [],
+    create: async ({ data }) => ({ id: crypto.randomUUID(), ...data }),
+  };
+  prisma.coupon = {
+    findUnique: async () => null,
+    updateMany: async () => ({ count: 0 }),
+  };
   prisma.codOtpVerification = {
     findUnique: async ({ where }) => state.codOtps.get(where.lookupKey) || null,
     upsert: async ({ where, update, create }) => {
@@ -1118,6 +1151,7 @@ async function withMockServer(fn) {
   txClient.walletTransaction = prisma.walletTransaction;
   txClient.notification = prisma.notification;
   txClient.coupon = prisma.coupon;
+  txClient.referral = prisma.referral;
 
   prisma.$transaction = async (cb) => cb(txClient);
   prisma.$executeRaw = async () => 1;

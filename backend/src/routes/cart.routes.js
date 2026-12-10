@@ -6,8 +6,11 @@ import {
   removeFromCart,
   clearCart
 } from '../controllers/cart.controller.js';
+import { attachOptionalAuth } from '../middlewares/auth.middleware.js';
 
 const router = Router();
+
+router.use(attachOptionalAuth);
 
 router.get('/', getCart);
 router.post('/', addToCart);

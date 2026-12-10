@@ -92,7 +92,7 @@ function resolveRazorpayPaymentMethod(rzpPayment) {
 
 async function computeVerifiedOrder(
   prismaClient,
-  { items, couponCode, shippingAddress } = {},
+  { items, couponCode, shippingAddress, resellerMargin } = {},
   { calculateCouponDiscountFn, calculateShippingFeeFn }
 ) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -110,6 +110,9 @@ async function computeVerifiedOrder(
 
     let qty = 1;
     if (item?.quantity !== undefined && item?.quantity !== null) {
+      if (typeof item.quantity === 'boolean') {
+        throw new HttpPaymentError(400, `Invalid quantity for product ${productId}`);
+      }
       const parsedQty = Number(item.quantity);
       if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 1000) {
         throw new HttpPaymentError(400, `Invalid quantity for product ${productId}`);
@@ -165,14 +168,40 @@ async function computeVerifiedOrder(
     });
   }
 
+  let validatedResellerMargin = 0;
+  if (resellerMargin !== undefined && resellerMargin !== null && resellerMargin !== '') {
+    if (typeof resellerMargin === 'boolean') {
+      throw new HttpPaymentError(400, 'Reseller margin must be a non-negative finite number');
+    }
+    const parsedMargin = Number(resellerMargin);
+    if (!Number.isFinite(parsedMargin) || parsedMargin < 0) {
+      throw new HttpPaymentError(400, 'Reseller margin must be a non-negative finite number');
+    }
+    const maxAllowedMargin = Math.min(10000, subtotal * 2);
+    if (parsedMargin > maxAllowedMargin) {
+      throw new HttpPaymentError(
+        400,
+        `Reseller margin cannot exceed ₹${maxAllowedMargin}`
+      );
+    }
+    validatedResellerMargin = Math.round(parsedMargin * 100) / 100;
+  }
+
   const cleanCouponCode = typeof couponCode === 'string' ? couponCode.trim().toUpperCase() : '';
   let discount = 0;
-  if (cleanCouponCode && typeof calculateCouponDiscountFn === 'function') {
-    const rawDiscount = Number(await calculateCouponDiscountFn(cleanCouponCode, subtotal));
-    if (Number.isFinite(rawDiscount) && rawDiscount > 0) {
-      discount = Math.min(subtotal, rawDiscount);
+  let dbCoupon = null;
+  if (cleanCouponCode) {
+    if (prismaClient.coupon?.findUnique) {
+      dbCoupon = await prismaClient.coupon.findUnique({ where: { code: cleanCouponCode } });
+    }
+    if (typeof calculateCouponDiscountFn === 'function') {
+      const rawDiscount = Number(await calculateCouponDiscountFn(cleanCouponCode, subtotal));
+      if (Number.isFinite(rawDiscount) && rawDiscount > 0) {
+        discount = Math.min(subtotal, rawDiscount);
+      }
     }
   }
+  const isDbCoupon = Boolean(dbCoupon) || Boolean(cleanCouponCode && !prismaClient.coupon?.findUnique);
 
   let shippingFee = 0;
   if (typeof calculateShippingFeeFn === 'function') {
@@ -189,7 +218,10 @@ async function computeVerifiedOrder(
     }
   }
 
-  const verifiedTotal = Math.max(0, Math.round((subtotal - discount + shippingFee) * 100) / 100);
+  const verifiedTotal = Math.max(
+    0,
+    Math.round((subtotal - discount + shippingFee + validatedResellerMargin) * 100) / 100
+  );
   const verifiedAmountPaise = Math.round(verifiedTotal * 100);
 
   if (!Number.isFinite(verifiedTotal) || verifiedAmountPaise <= 0) {
@@ -200,11 +232,15 @@ async function computeVerifiedOrder(
     subtotal,
     discount,
     shippingFee,
+    validatedResellerMargin,
     verifiedTotal,
     verifiedAmountPaise,
     validatedItems,
+    qtyByProductId,
     productMap,
     couponCode: cleanCouponCode,
+    dbCoupon,
+    isDbCoupon,
   };
 }
 
@@ -289,6 +325,7 @@ export function createPaymentHandlers({
         items: bodyItems,
         couponCode: bodyCouponCode,
         shippingAddress: bodyShippingAddress,
+        resellerMargin: bodyResellerMargin,
         orderPayload,
       } = req.body || {};
 
@@ -304,6 +341,8 @@ export function createPaymentHandlers({
       const couponCode = bodyCouponCode !== undefined ? bodyCouponCode : orderPayload?.couponCode;
       const rawShippingAddress =
         bodyShippingAddress !== undefined ? bodyShippingAddress : orderPayload?.shippingAddress;
+      const resellerMargin =
+        bodyResellerMargin !== undefined ? bodyResellerMargin : orderPayload?.resellerMargin;
 
       let amountInPaise = 0;
 
@@ -311,7 +350,7 @@ export function createPaymentHandlers({
         const parsedAddr = parseShippingAddressSafe(rawShippingAddress);
         const verified = await computeVerifiedOrder(
           prismaClient,
-          { items, couponCode, shippingAddress: parsedAddr },
+          { items, couponCode, shippingAddress: parsedAddr, resellerMargin },
           { calculateCouponDiscountFn, calculateShippingFeeFn }
         );
         amountInPaise = verified.verifiedAmountPaise;
@@ -426,11 +465,11 @@ export function createPaymentHandlers({
         });
       }
 
-      const { keySecret } = getRazorpayCredentials();
-      if (!keySecret) {
+      const { isConfigured, keySecret } = getRazorpayCredentials();
+      if (!isConfigured || !keySecret) {
         return res.status(400).json({
           success: false,
-          message: 'Razorpay Key Secret is missing from server config',
+          message: 'Razorpay credentials are not configured on server',
         });
       }
 
@@ -448,21 +487,7 @@ export function createPaymentHandlers({
         });
       }
 
-      const {
-        items,
-        shippingAddress,
-        couponCode,
-        customerEmail,
-      } = orderPayload || {};
-
-      const parsedAddress = parseShippingAddressSafe(shippingAddress);
-      const verified = await computeVerifiedOrder(
-        prismaClient,
-        { items, couponCode, shippingAddress: parsedAddress },
-        { calculateCouponDiscountFn, calculateShippingFeeFn }
-      );
-
-      // Replay protection (fast-path check before contacting Razorpay API)
+      // Replay protection MUST execute BEFORE item/stock checks so replays always yield 409
       const existingOrder = await findExistingOrderByRazorpayIds(
         prismaClient,
         razorpayOrderId,
@@ -474,6 +499,27 @@ export function createPaymentHandlers({
           message: 'This payment has already been verified and applied to an order.',
         });
       }
+
+      const {
+        items,
+        shippingAddress,
+        couponCode,
+        referralCode: payloadReferralCode,
+        resellerMargin: payloadResellerMargin,
+        customerEmail,
+      } = orderPayload || {};
+
+      const resellerMargin =
+        payloadResellerMargin !== undefined ? payloadResellerMargin : req.body?.resellerMargin;
+      const referralCode =
+        payloadReferralCode !== undefined ? payloadReferralCode : req.body?.referralCode;
+
+      const parsedAddress = parseShippingAddressSafe(shippingAddress);
+      const verified = await computeVerifiedOrder(
+        prismaClient,
+        { items, couponCode, shippingAddress: parsedAddress, resellerMargin },
+        { calculateCouponDiscountFn, calculateShippingFeeFn }
+      );
 
       const rzp = getRazorpayClient();
       if (!rzp || typeof rzp.orders?.fetch !== 'function') {
@@ -564,6 +610,13 @@ export function createPaymentHandlers({
           });
         }
 
+        if (rzpPayment.currency && String(rzpPayment.currency).toUpperCase() !== 'INR') {
+          return res.status(400).json({
+            success: false,
+            message: `Unsupported Razorpay payment currency: ${rzpPayment.currency}`,
+          });
+        }
+
         if (rzpPayment.amount !== undefined && Number(rzpPayment.amount) !== verified.verifiedAmountPaise) {
           return res.status(400).json({
             success: false,
@@ -581,6 +634,10 @@ export function createPaymentHandlers({
       });
 
       const incomingEmail = buildVerifiedEmailAddress(req, parsedAddress, customerEmail);
+      const cleanReferralCode =
+        typeof referralCode === 'string' && referralCode.trim()
+          ? referralCode.trim().toUpperCase()
+          : '';
 
       const finalShippingAddress = {
         ...parsedAddress,
@@ -588,74 +645,144 @@ export function createPaymentHandlers({
         razorpayPaymentId,
         paymentGateway: 'RAZORPAY',
         paymentVerifiedAt: new Date().toISOString(),
+        ...(verified.validatedResellerMargin > 0
+          ? { resellerMargin: verified.validatedResellerMargin }
+          : {}),
+        ...(cleanReferralCode ? { referralCode: cleanReferralCode } : {}),
       };
 
       const paymentMethod = resolveRazorpayPaymentMethod(rzpPayment);
 
-      // Atomic transaction: Re-check replay, decrement stock, create PAID order, clear user cart
-      const createdOrder = await prismaClient.$transaction(async (tx) => {
-        const duplicateInTx = await findExistingOrderByRazorpayIds(
-          tx,
-          razorpayOrderId,
-          razorpayPaymentId
-        );
-        if (duplicateInTx) {
-          throw new HttpPaymentError(
-            409,
-            'This payment has already been verified and applied to an order.'
+      // Atomic Serializable transaction: replay re-check, conditional stock decrement, coupon guard, PAID order, cart clear, referral attribution
+      const createdOrder = await prismaClient.$transaction(
+        async (tx) => {
+          const duplicateInTx = await findExistingOrderByRazorpayIds(
+            tx,
+            razorpayOrderId,
+            razorpayPaymentId
           );
-        }
+          if (duplicateInTx) {
+            throw new HttpPaymentError(
+              409,
+              'This payment has already been verified and applied to an order.'
+            );
+          }
 
-        for (const item of verified.validatedItems) {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { decrement: item.quantity } },
-          });
-        }
+          for (const [productId, totalQty] of verified.qtyByProductId.entries()) {
+            const stockUpdate = await tx.product.updateMany({
+              where: {
+                id: productId,
+                isActive: true,
+                isDeleted: false,
+                stock: { gte: totalQty },
+              },
+              data: { stock: { decrement: totalQty } },
+            });
+            if (!stockUpdate || stockUpdate.count === 0) {
+              throw new HttpPaymentError(
+                400,
+                `Insufficient stock or unavailable product for ID ${productId}.`
+              );
+            }
+          }
 
-        const newOrder = await tx.order.create({
-          data: {
-            userId,
-            totalAmount: verified.verifiedTotal,
-            shippingAddress: finalShippingAddress,
-            paymentMethod,
-            paymentStatus: 'PAID',
-            orderStatus: 'ORDERED',
-            items: {
-              create: verified.validatedItems.map((item) => ({
-                productId: item.productId,
-                quantity: item.quantity,
-                price: item.price,
-                size: item.size,
-                itemStatus: 'ORDERED',
-              })),
-            },
-          },
-          include: {
-            items: {
-              include: {
-                product: true,
+          if (verified.couponCode && verified.isDbCoupon && tx.coupon?.updateMany) {
+            const now = new Date();
+            const currentCoupon = tx.coupon.findUnique
+              ? await tx.coupon.findUnique({ where: { code: verified.couponCode } })
+              : verified.dbCoupon;
+            if (!currentCoupon) {
+              throw new HttpPaymentError(400, `Coupon "${verified.couponCode}" is no longer available.`);
+            }
+            const couponWhere = {
+              code: verified.couponCode,
+              isActive: true,
+              ...(currentCoupon.expiresAt ? { expiresAt: { gt: now } } : {}),
+              ...(currentCoupon.usageLimit !== null && currentCoupon.usageLimit !== undefined
+                ? { usedCount: { lt: currentCoupon.usageLimit } }
+                : {}),
+            };
+            const couponUpdate = await tx.coupon.updateMany({
+              where: couponWhere,
+              data: { usedCount: { increment: 1 } },
+            });
+            if (!couponUpdate || couponUpdate.count === 0) {
+              throw new HttpPaymentError(
+                400,
+                `Coupon "${verified.couponCode}" has expired, is inactive, or has reached its usage limit.`
+              );
+            }
+          }
+
+          const newOrder = await tx.order.create({
+            data: {
+              userId,
+              totalAmount: verified.verifiedTotal,
+              shippingAddress: finalShippingAddress,
+              paymentMethod,
+              paymentStatus: 'PAID',
+              orderStatus: 'ORDERED',
+              items: {
+                create: verified.validatedItems.map((item) => ({
+                  productId: item.productId,
+                  quantity: item.quantity,
+                  price: item.price,
+                  size: item.size,
+                  itemStatus: 'ORDERED',
+                })),
               },
             },
-            user: true,
-          },
-        });
+            include: {
+              items: {
+                include: {
+                  product: true,
+                },
+              },
+              user: true,
+            },
+          });
 
-        await tx.cartItem.deleteMany({
-          where: { userId },
-        });
+          await tx.cartItem.deleteMany({
+            where: { userId },
+          });
 
-        if (verified.couponCode && tx.coupon?.updateMany) {
-          await tx.coupon
-            .updateMany({
-              where: { code: verified.couponCode },
-              data: { usedCount: { increment: 1 } },
-            })
-            .catch(() => {});
-        }
+          if (cleanReferralCode && tx.profile?.findFirst && tx.referral?.findFirst && tx.referral?.create) {
+            const cleanSuffix = cleanReferralCode.replace(/^(MSHOPPY|AFF-)/, '');
+            const referrerProfile = await tx.profile.findFirst({
+              where: {
+                OR: [
+                  { storeName: cleanReferralCode },
+                  { id: cleanReferralCode },
+                  ...(cleanSuffix.length >= 3 ? [{ email: { startsWith: cleanSuffix.toLowerCase() } }] : []),
+                  ...(cleanSuffix.length >= 4 ? [{ phone: { endsWith: cleanSuffix } }] : []),
+                ],
+              },
+            });
+            if (referrerProfile && referrerProfile.id !== userId) {
+              const existingRef = await tx.referral.findFirst({
+                where: {
+                  referrerId: referrerProfile.id,
+                  referredId: userId,
+                },
+              });
+              if (!existingRef) {
+                await tx.referral.create({
+                  data: {
+                    referrerId: referrerProfile.id,
+                    referredId: userId,
+                    code: cleanReferralCode,
+                    rewardAmount: 0,
+                    isRedeemed: false,
+                  },
+                });
+              }
+            }
+          }
 
-        return newOrder;
-      });
+          return newOrder;
+        },
+        { isolationLevel: 'Serializable' }
+      );
 
       // Non-fatal confirmation email & supplier SSE broadcast
       let recipientEmail = incomingEmail;
@@ -705,6 +832,9 @@ export function createPaymentHandlers({
           ...createdOrder,
           razorpayOrderId,
           razorpayPaymentId,
+          ...(verified.validatedResellerMargin > 0
+            ? { resellerMargin: verified.validatedResellerMargin }
+            : {}),
         },
       });
     } catch (err) {

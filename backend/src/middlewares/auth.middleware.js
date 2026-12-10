@@ -104,6 +104,25 @@ export function createAuthMiddleware(deps = {}) {
 export const verifyAuth = createAuthMiddleware();
 
 /**
+ * Optional Authentication Middleware for guest-capable endpoints (cart, addresses).
+ * - When an Authorization header is present, strictly verifies the token via `verifyAuth` (401 on invalid/forged).
+ * - When NO Authorization header is present, continues as unauthenticated guest (`req.user` remains undefined).
+ */
+export function createOptionalAuthMiddleware(deps = {}) {
+  const verifyMiddleware = createAuthMiddleware(deps);
+  return async function attachOptionalAuthMiddleware(req, res, next) {
+    const rawAuthHeader = req?.headers?.authorization ?? req?.headers?.Authorization;
+    const hasAuthHeader = typeof rawAuthHeader === 'string' && rawAuthHeader.trim().length > 0;
+    if (!hasAuthHeader) {
+      return next();
+    }
+    return verifyMiddleware(req, res, next);
+  };
+}
+
+export const attachOptionalAuth = createOptionalAuthMiddleware();
+
+/**
  * Role-Based Access Control (RBAC) Middleware
  * Checks if authenticated user has required role
  */
@@ -139,8 +158,10 @@ export const authorizeRoles = authorizeRole;
 
 export default {
   verifyAuth,
+  attachOptionalAuth,
   authorizeRole,
   authenticateToken,
   authorizeRoles,
   createAuthMiddleware,
+  createOptionalAuthMiddleware,
 };

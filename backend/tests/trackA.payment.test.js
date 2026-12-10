@@ -11,6 +11,8 @@ import prisma from '../src/config/prisma.js';
 import transporter from '../src/config/emailTransporter.js';
 import redisClient from '../src/config/redisClient.js';
 import paymentRoutes from '../src/routes/payment.routes.js';
+import cartRoutes from '../src/routes/cart.routes.js';
+import addressRoutes from '../src/routes/address.routes.js';
 import * as paymentController from '../src/controllers/payment.controller.js';
 import { signServerToken } from '../src/utils/tokenVerifier.util.js';
 
@@ -63,8 +65,26 @@ function matchesWhere(row, where = {}) {
         if (!filter.in.includes(value)) return false;
         continue;
       }
+      if ('gt' in filter) {
+        const a = value instanceof Date ? value.getTime() : Number(new Date(value));
+        const b = filter.gt instanceof Date ? filter.gt.getTime() : Number(new Date(filter.gt));
+        if (!(a > b)) return false;
+        continue;
+      }
+      if ('gte' in filter) {
+        if (!(Number(value) >= Number(filter.gte))) return false;
+        continue;
+      }
+      if ('lt' in filter) {
+        if (!(Number(value) < Number(filter.lt))) return false;
+        continue;
+      }
       if ('equals' in filter) {
-        if (value !== filter.equals) return false;
+        if (filter.mode === 'insensitive') {
+          if (String(value || '').toLowerCase() !== String(filter.equals || '').toLowerCase()) return false;
+        } else if (value !== filter.equals) {
+          return false;
+        }
         continue;
       }
     }
@@ -79,6 +99,9 @@ function createMockPaymentEnv({
   rzpOrdersFetchImpl,
   rzpPaymentsFetchImpl,
   rzpOrdersCreateImpl,
+  beforeTxStockUpdate,
+  initialStockKurti = 10,
+  couponRecord,
 } = {}) {
   const state = {
     profiles: new Map([
@@ -89,6 +112,7 @@ function createMockPaymentEnv({
           email: 'cust1@example.com',
           phone: '9111111111',
           fullName: 'Buyer One',
+          storeName: 'MSHOPPY1111',
           role: 'CUSTOMER',
           isActive: true,
           isDeleted: false,
@@ -101,6 +125,7 @@ function createMockPaymentEnv({
           email: 'cust2@example.com',
           phone: '9222222222',
           fullName: 'Buyer Two',
+          storeName: 'MSHOPPY2222',
           role: 'CUSTOMER',
           isActive: true,
           isDeleted: false,
@@ -114,7 +139,7 @@ function createMockPaymentEnv({
           id: 'prod_kurti',
           title: 'Jaipur Cotton Kurti',
           price: 499,
-          stock: 10,
+          stock: initialStockKurti,
           supplierId: 'sup_1',
           isActive: true,
           isDeleted: false,
@@ -147,12 +172,62 @@ function createMockPaymentEnv({
     ]),
     orders: new Map(),
     cartItems: [
-      { id: 'cart_1', userId: 'cust_1', productId: 'prod_kurti', quantity: 1 },
-      { id: 'cart_2', userId: 'cust_2', productId: 'prod_saree', quantity: 1 },
+      { id: 'cart_1', userId: 'cust_1', productId: 'prod_kurti', quantity: 1, size: 'M', createdAt: new Date() },
+      { id: 'cart_2', userId: 'cust_2', productId: 'prod_saree', quantity: 1, size: 'Free', createdAt: new Date() },
+      { id: 'cart_guest', userId: 'guest_abc', productId: 'prod_kurti', quantity: 2, size: 'L', createdAt: new Date() },
     ],
-    coupons: new Map([
-      ['SAVE100', { code: 'SAVE100', usedCount: 0 }],
+    addresses: new Map([
+      [
+        'addr_1',
+        {
+          id: 'addr_1',
+          userId: 'cust_1',
+          fullName: 'Buyer One',
+          phone: '9111111111',
+          pincode: '110001',
+          addressLine: '10 MG Road',
+          city: 'Delhi',
+          state: 'Delhi',
+          isDefault: true,
+          createdAt: new Date(),
+        },
+      ],
+      [
+        'addr_2',
+        {
+          id: 'addr_2',
+          userId: 'cust_2',
+          fullName: 'Buyer Two',
+          phone: '9222222222',
+          pincode: '400001',
+          addressLine: '20 Marine Drive',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          isDefault: true,
+          createdAt: new Date(),
+        },
+      ],
     ]),
+    coupons: new Map([
+      [
+        'SAVE100',
+        couponRecord || {
+          id: 'coup_1',
+          code: 'SAVE100',
+          isActive: true,
+          usageLimit: 10,
+          usedCount: 0,
+          expiresAt: new Date(Date.now() + 86400_000),
+        },
+      ],
+    ]),
+    referrals: [],
+    wallets: new Map([
+      ['cust_1', { id: 'wal_1', userId: 'cust_1', balance: 0, pending: 0 }],
+      ['cust_2', { id: 'wal_2', userId: 'cust_2', balance: 0, pending: 0 }],
+    ]),
+    walletTransactions: [],
+    txCalls: [],
     emailsSent: [],
     rzpCalls: {
       ordersCreate: [],
@@ -192,6 +267,21 @@ function createMockPaymentEnv({
         }
         return prod;
       },
+      updateMany: async ({ where, data }) => {
+        if (typeof beforeTxStockUpdate === 'function') {
+          await beforeTxStockUpdate(state, where, data);
+        }
+        let count = 0;
+        for (const prod of state.products.values()) {
+          if (matchesWhere(prod, where)) {
+            if (data?.stock?.decrement !== undefined) {
+              prod.stock -= data.stock.decrement;
+            }
+            count += 1;
+          }
+        }
+        return { count };
+      },
     },
     order: {
       findFirst: async ({ where } = {}) => {
@@ -226,25 +316,100 @@ function createMockPaymentEnv({
       },
     },
     cartItem: {
+      findMany: async ({ where } = {}) =>
+        state.cartItems
+          .filter((c) => matchesWhere(c, where))
+          .map((c) => ({
+            ...c,
+            product: state.products.get(c.productId) || { id: c.productId, price: 0, originalPrice: 0 },
+          })),
       deleteMany: async ({ where }) => {
         const before = state.cartItems.length;
         state.cartItems = state.cartItems.filter((c) => c.userId !== where.userId);
         return { count: before - state.cartItems.length };
       },
     },
-    coupon: {
-      updateMany: async ({ where, data }) => {
-        const coupon = state.coupons.get(where.code);
-        if (coupon && data?.usedCount?.increment) {
-          coupon.usedCount += data.usedCount.increment;
-          return { count: 1 };
+    address: {
+      findMany: async ({ where } = {}) =>
+        Array.from(state.addresses.values()).filter((a) => matchesWhere(a, where)),
+      findUnique: async ({ where }) => state.addresses.get(where.id) || null,
+      findFirst: async ({ where } = {}) => {
+        for (const addr of state.addresses.values()) {
+          if (matchesWhere(addr, where)) return addr;
         }
-        return { count: 0 };
+        return null;
+      },
+      create: async ({ data }) => {
+        const id = data.id || crypto.randomUUID();
+        const created = { id, ...data, createdAt: new Date() };
+        state.addresses.set(id, created);
+        return created;
+      },
+      delete: async ({ where }) => {
+        const existing = state.addresses.get(where.id);
+        state.addresses.delete(where.id);
+        return existing;
+      },
+    },
+    coupon: {
+      findUnique: async ({ where }) => state.coupons.get(where.code) || null,
+      updateMany: async ({ where, data }) => {
+        let count = 0;
+        for (const coupon of state.coupons.values()) {
+          if (matchesWhere(coupon, where)) {
+            if (data?.usedCount?.increment) {
+              coupon.usedCount += data.usedCount.increment;
+            }
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    referral: {
+      findFirst: async ({ where } = {}) => state.referrals.find((r) => matchesWhere(r, where)) || null,
+      create: async ({ data }) => {
+        const rec = { id: `ref_${state.referrals.length + 1}`, ...data, createdAt: new Date() };
+        state.referrals.push(rec);
+        return rec;
+      },
+    },
+    wallet: {
+      update: async ({ where, data }) => {
+        const w = Array.from(state.wallets.values()).find((x) => x.id === where.id || x.userId === where.userId);
+        if (w && data?.balance?.increment) w.balance += data.balance.increment;
+        return w;
+      },
+    },
+    walletTransaction: {
+      create: async ({ data }) => {
+        state.walletTransactions.push(data);
+        return data;
       },
     },
   };
 
-  mockPrisma.$transaction = async (cb) => cb(mockPrisma);
+  // Clone state cleanly on rollback so transaction failures roll back earlier writes!
+  mockPrisma.$transaction = async (cb, options = {}) => {
+    state.txCalls.push(options);
+    const snapshot = {
+      products: new Map(Array.from(state.products.entries()).map(([k, v]) => [k, { ...v }])),
+      orders: new Map(Array.from(state.orders.entries()).map(([k, v]) => [k, { ...v }])),
+      cartItems: state.cartItems.map((c) => ({ ...c })),
+      coupons: new Map(Array.from(state.coupons.entries()).map(([k, v]) => [k, { ...v }])),
+      referrals: state.referrals.map((r) => ({ ...r })),
+    };
+    try {
+      return await cb(mockPrisma);
+    } catch (err) {
+      state.products = snapshot.products;
+      state.orders = snapshot.orders;
+      state.cartItems = snapshot.cartItems;
+      state.coupons = snapshot.coupons;
+      state.referrals = snapshot.referrals;
+      throw err;
+    }
+  };
 
   const mockRzpClient = {
     orders: {
@@ -1054,4 +1219,420 @@ test('HTTP route integration: /api/v1/payment/razorpay/verify enforces auth + Ra
       }
     }
   );
+});
+
+test('attachOptionalAuth on /cart & /addresses: honors verified Bearer req.user.id over x-user-id, rejects forged Bearer with 401, and preserves guest flow', async () => {
+  await withEnv({ JWT_SECRET: TEST_JWT_SECRET }, async () => {
+    const env = createMockPaymentEnv();
+    const saved = {
+      profile: prisma.profile,
+      cartItem: prisma.cartItem,
+      address: prisma.address,
+    };
+    prisma.profile = env.mockPrisma.profile;
+    prisma.cartItem = env.mockPrisma.cartItem;
+    prisma.address = env.mockPrisma.address;
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1/cart', cartRoutes);
+    app.use('/api/v1/addresses', addressRoutes);
+
+    try {
+      const cust1Token = signServerToken({ uid: 'cust_1', sub: 'cust_1', role: 'CUSTOMER' }, { jwtSecret: TEST_JWT_SECRET });
+
+      // 1. Authenticated Bearer token -> uses req.user.id ('cust_1'), ignoring spoofed x-user-id ('cust_2')
+      const authedCart = await invokeApp(app, 'GET', '/api/v1/cart', {
+        token: cust1Token,
+        headers: { 'x-user-id': 'cust_2' },
+      });
+      assert.equal(authedCart.status, 200);
+      assert.equal(authedCart.body.items.length, 1);
+      assert.equal(authedCart.body.items[0].userId, 'cust_1');
+
+      const authedAddrs = await invokeApp(app, 'GET', '/api/v1/addresses', {
+        token: cust1Token,
+        headers: { 'x-user-id': 'cust_2' },
+      });
+      assert.equal(authedAddrs.status, 200);
+      assert.equal(authedAddrs.body.data.length, 1);
+      assert.equal(authedAddrs.body.data[0].userId, 'cust_1');
+
+      // 2. Cross-user address deletion blocked with 403
+      const delOtherAddr = await invokeApp(app, 'DELETE', '/api/v1/addresses/addr_2', {
+        token: cust1Token,
+      });
+      assert.equal(delOtherAddr.status, 403);
+      assert.equal(env.state.addresses.has('addr_2'), true);
+
+      // 3. Forged / invalid Bearer token -> 401 Unauthorized
+      const forgedCart = await invokeApp(app, 'GET', '/api/v1/cart', {
+        token: 'forged.invalid.jwt',
+        headers: { 'x-user-id': 'cust_1' },
+      });
+      assert.equal(forgedCart.status, 401);
+
+      const forgedAddr = await invokeApp(app, 'GET', '/api/v1/addresses', {
+        token: 'raw_unverified_token_12345',
+      });
+      assert.equal(forgedAddr.status, 401);
+
+      // 4. Unauthenticated guest request (no Authorization header) -> falls back to guest x-user-id cleanly
+      const guestCart = await invokeApp(app, 'GET', '/api/v1/cart', {
+        headers: { 'x-user-id': 'guest_abc' },
+      });
+      assert.equal(guestCart.status, 200);
+      assert.equal(guestCart.body.items.length, 1);
+      assert.equal(guestCart.body.items[0].userId, 'guest_abc');
+    } finally {
+      Object.assign(prisma, saved);
+    }
+  });
+});
+
+test('verifyRazorpayPayment: uses Serializable transaction, aborts on concurrent stock depletion, rolls back on coupon exhaustion, and returns 409 on replay even when stock reaches 0', async () => {
+  await withEnv({ RAZORPAY_KEY_ID: TEST_RZP_KEY_ID, RAZORPAY_KEY_SECRET: TEST_RZP_SECRET }, async () => {
+    // 1. Concurrent stock depletion inside $transaction -> atomic updateMany count === 0 aborts with 400
+    {
+      let depleted = false;
+      const env = createMockPaymentEnv({
+        initialStockKurti: 2,
+        beforeTxStockUpdate: async (state) => {
+          if (!depleted) {
+            depleted = true;
+            state.products.get('prod_kurti').stock = 0;
+          }
+        },
+        rzpOrdersFetchImpl: async (orderId) => ({
+          id: orderId,
+          status: 'paid',
+          amount: 99800,
+          amount_paid: 99800,
+          currency: 'INR',
+        }),
+        rzpPaymentsFetchImpl: async (paymentId) => ({
+          id: paymentId,
+          order_id: 'order_race_stock',
+          status: 'captured',
+          amount: 99800,
+          currency: 'INR',
+          method: 'upi',
+        }),
+      });
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const res = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', email: 'cust1@example.com', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_race_stock',
+            razorpay_payment_id: 'pay_race_stock',
+            razorpay_signature: signRazorpay('order_race_stock', 'pay_race_stock'),
+            orderPayload: {
+              items: [{ productId: 'prod_kurti', quantity: 2 }],
+              shippingAddress: { name: 'Buyer One', phone: '9111111111' },
+            },
+          },
+        },
+        res
+      );
+      assert.equal(res.statusCode, 400);
+      assert.equal(env.state.orders.size, 0);
+      assert.equal(env.state.txCalls[0]?.isolationLevel, 'Serializable');
+    }
+
+    // 2. Exhausted coupon usageLimit inside $transaction -> rolls back order & stock decrement!
+    {
+      const env = createMockPaymentEnv({
+        couponDiscount: 100,
+        couponRecord: {
+          id: 'coup_exhausted',
+          code: 'SAVE100',
+          isActive: true,
+          usageLimit: 5,
+          usedCount: 5,
+          expiresAt: new Date(Date.now() + 86400_000),
+        },
+        rzpOrdersFetchImpl: async (orderId) => ({
+          id: orderId,
+          status: 'paid',
+          amount: 39900,
+          amount_paid: 39900,
+          currency: 'INR',
+        }),
+        rzpPaymentsFetchImpl: async (paymentId) => ({
+          id: paymentId,
+          order_id: 'order_coup_limit',
+          status: 'captured',
+          amount: 39900,
+          currency: 'INR',
+          method: 'upi',
+        }),
+      });
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const res = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', email: 'cust1@example.com', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_coup_limit',
+            razorpay_payment_id: 'pay_coup_limit',
+            razorpay_signature: signRazorpay('order_coup_limit', 'pay_coup_limit'),
+            orderPayload: {
+              items: [{ productId: 'prod_kurti', quantity: 1 }],
+              couponCode: 'SAVE100',
+              shippingAddress: { name: 'Buyer One', phone: '9111111111' },
+            },
+          },
+        },
+        res
+      );
+      assert.equal(res.statusCode, 400);
+      assert.equal(env.state.orders.size, 0, 'Order must roll back on coupon limit exhaustion');
+      assert.equal(env.state.products.get('prod_kurti').stock, 10, 'Stock decrement must roll back on coupon failure');
+    }
+
+    // 3. Replay check runs BEFORE stock check -> returns 409 even when product stock is now 0!
+    {
+      const env = createMockPaymentEnv({
+        initialStockKurti: 1,
+        rzpOrdersFetchImpl: async (orderId) => ({
+          id: orderId,
+          status: 'paid',
+          amount: 49900,
+          amount_paid: 49900,
+          currency: 'INR',
+        }),
+        rzpPaymentsFetchImpl: async (paymentId) => ({
+          id: paymentId,
+          order_id: 'order_last_unit',
+          status: 'captured',
+          amount: 49900,
+          currency: 'INR',
+          method: 'upi',
+        }),
+      });
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const payload = {
+        razorpay_order_id: 'order_last_unit',
+        razorpay_payment_id: 'pay_last_unit',
+        razorpay_signature: signRazorpay('order_last_unit', 'pay_last_unit'),
+        orderPayload: {
+          items: [{ productId: 'prod_kurti', quantity: 1 }],
+          shippingAddress: { name: 'Buyer One', phone: '9111111111' },
+        },
+      };
+
+      const firstRes = createMockRes();
+      await verifyRazorpayPayment({ user: { id: 'cust_1', role: 'CUSTOMER' }, headers: {}, body: payload }, firstRes);
+      assert.equal(firstRes.statusCode, 200);
+      assert.equal(env.state.products.get('prod_kurti').stock, 0);
+
+      const replayRes = createMockRes();
+      await verifyRazorpayPayment({ user: { id: 'cust_1', role: 'CUSTOMER' }, headers: {}, body: payload }, replayRes);
+      assert.equal(replayRes.statusCode, 409);
+    }
+  });
+});
+
+test('verifyRazorpayPayment: rejects uncaptured payment status, non-INR payment currency, boolean quantity, and placeholder Razorpay config', async () => {
+  await withEnv({ RAZORPAY_KEY_ID: TEST_RZP_KEY_ID, RAZORPAY_KEY_SECRET: TEST_RZP_SECRET }, async () => {
+    // 1. rzpPayment.status === 'created' -> 400
+    {
+      const env = createMockPaymentEnv({
+        rzpPaymentsFetchImpl: async (paymentId) => ({
+          id: paymentId,
+          order_id: 'order_pay_created',
+          status: 'created',
+          amount: 49900,
+          currency: 'INR',
+          method: 'upi',
+        }),
+      });
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const res = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_pay_created',
+            razorpay_payment_id: 'pay_pay_created',
+            razorpay_signature: signRazorpay('order_pay_created', 'pay_pay_created'),
+            orderPayload: { items: [{ productId: 'prod_kurti', quantity: 1 }] },
+          },
+        },
+        res
+      );
+      assert.equal(res.statusCode, 400);
+    }
+
+    // 2. rzpPayment.currency === 'USD' -> 400
+    {
+      const env = createMockPaymentEnv({
+        rzpPaymentsFetchImpl: async (paymentId) => ({
+          id: paymentId,
+          order_id: 'order_pay_usd',
+          status: 'captured',
+          amount: 49900,
+          currency: 'USD',
+          method: 'card',
+        }),
+      });
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const res = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_pay_usd',
+            razorpay_payment_id: 'pay_pay_usd',
+            razorpay_signature: signRazorpay('order_pay_usd', 'pay_pay_usd'),
+            orderPayload: { items: [{ productId: 'prod_kurti', quantity: 1 }] },
+          },
+        },
+        res
+      );
+      assert.equal(res.statusCode, 400);
+    }
+
+    // 3. Boolean quantity -> 400
+    {
+      const env = createMockPaymentEnv();
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const res = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_bool_qty',
+            razorpay_payment_id: 'pay_bool_qty',
+            razorpay_signature: signRazorpay('order_bool_qty', 'pay_bool_qty'),
+            orderPayload: { items: [{ productId: 'prod_kurti', quantity: true }] },
+          },
+        },
+        res
+      );
+      assert.equal(res.statusCode, 400);
+    }
+  });
+
+  // 4. Placeholder keys rejected even if RAZORPAY_KEY_SECRET is set to 'your_razorpay_key_secret'
+  await withEnv(
+    { RAZORPAY_KEY_ID: 'your_razorpay_key_id', RAZORPAY_KEY_SECRET: 'your_razorpay_key_secret' },
+    async () => {
+      const env = createMockPaymentEnv();
+      const { verifyRazorpayPayment } = getHandlers(env);
+      const res = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_ph_1',
+            razorpay_payment_id: 'pay_ph_1',
+            razorpay_signature: signRazorpay('order_ph_1', 'pay_ph_1', 'your_razorpay_key_secret'),
+            orderPayload: { items: [{ productId: 'prod_kurti', quantity: 1 }] },
+          },
+        },
+        res
+      );
+      assert.equal(res.statusCode, 400);
+    }
+  );
+});
+
+test('createRazorpayOrder & verifyRazorpayPayment: validate resellerMargin bounds and record referral attribution without premature wallet credit', async () => {
+  await withEnv({ RAZORPAY_KEY_ID: TEST_RZP_KEY_ID, RAZORPAY_KEY_SECRET: TEST_RZP_SECRET }, async () => {
+    // 1. Negative or excessive resellerMargin rejected with 400
+    {
+      const env = createMockPaymentEnv();
+      const { createRazorpayOrder } = getHandlers(env);
+      for (const badMargin of [-50, true, Infinity, 5000]) {
+        const res = createMockRes();
+        await createRazorpayOrder(
+          {
+            user: { id: 'cust_1', role: 'CUSTOMER' },
+            body: {
+              items: [{ productId: 'prod_kurti', quantity: 1 }],
+              resellerMargin: badMargin,
+            },
+          },
+          res
+        );
+        assert.equal(res.statusCode, 400, `Expected 400 for bad resellerMargin ${String(badMargin)}`);
+      }
+    }
+
+    // 2. Valid resellerMargin (100) + valid referralCode ('MSHOPPY2222' -> cust_2) -> total = 499 + 100 = 599
+    {
+      const env = createMockPaymentEnv({
+        rzpOrdersFetchImpl: async (orderId) => ({
+          id: orderId,
+          status: 'paid',
+          amount: 59900,
+          amount_paid: 59900,
+          currency: 'INR',
+        }),
+        rzpPaymentsFetchImpl: async (paymentId) => ({
+          id: paymentId,
+          order_id: 'order_resell_1',
+          status: 'captured',
+          amount: 59900,
+          currency: 'INR',
+          method: 'upi',
+        }),
+      });
+      const { createRazorpayOrder, verifyRazorpayPayment } = getHandlers(env);
+
+      const createRes = createMockRes();
+      await createRazorpayOrder(
+        {
+          user: { id: 'cust_1', role: 'CUSTOMER' },
+          body: {
+            items: [{ productId: 'prod_kurti', quantity: 1 }],
+            resellerMargin: 100,
+            amount: 599,
+          },
+        },
+        createRes
+      );
+      assert.equal(createRes.statusCode, 200);
+      assert.equal(createRes.body.data.amount, 59900);
+
+      const verifyRes = createMockRes();
+      await verifyRazorpayPayment(
+        {
+          user: { id: 'cust_1', email: 'cust1@example.com', role: 'CUSTOMER' },
+          headers: {},
+          body: {
+            razorpay_order_id: 'order_resell_1',
+            razorpay_payment_id: 'pay_resell_1',
+            razorpay_signature: signRazorpay('order_resell_1', 'pay_resell_1'),
+            orderPayload: {
+              items: [{ productId: 'prod_kurti', quantity: 1 }],
+              resellerMargin: 100,
+              referralCode: 'MSHOPPY2222',
+              shippingAddress: { name: 'Buyer One', phone: '9111111111' },
+            },
+          },
+        },
+        verifyRes
+      );
+      assert.equal(verifyRes.statusCode, 200);
+      assert.equal(verifyRes.body.data.totalAmount, 599);
+      assert.equal(verifyRes.body.data.resellerMargin, 100);
+      assert.equal(verifyRes.body.data.shippingAddress.resellerMargin, 100);
+      assert.equal(verifyRes.body.data.shippingAddress.referralCode, 'MSHOPPY2222');
+      assert.equal(env.state.referrals.length, 1);
+      assert.equal(env.state.referrals[0].referrerId, 'cust_2');
+      assert.equal(env.state.referrals[0].referredId, 'cust_1');
+      assert.equal(env.state.referrals[0].rewardAmount, 0);
+      assert.equal(env.state.wallets.get('cust_2').balance, 0, 'Must NOT credit wallet prematurely before delivery');
+    }
+  });
 });

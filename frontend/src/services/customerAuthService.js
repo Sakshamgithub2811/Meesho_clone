@@ -2,38 +2,13 @@
 import { clearAffiliateApp } from './affiliateSessionStore';
 import { resetCartCache } from '../hooks/useCart';
 import { API_V1_BASE } from '../config/apiConfig';
-import { auth } from '../utils/firebase';
+import { resolveClientAuthToken } from '../utils/authToken';
 
 const API_BASE_URL = API_V1_BASE;
 const TOKEN_KEY = 'mshoppy_customer_token';
 const USER_KEY = 'mshoppy_customer_user';
 
-/**
- * Resolve the best available Bearer token for authenticated consumer/partner calls.
- * Checks stored portal JWT tokens first, falling back to active Firebase ID token.
- */
-export async function resolveClientAuthToken() {
-  const candidates = [
-    localStorage.getItem('mshoppy_affiliate_token'),
-    localStorage.getItem('mshoppy_reseller_token'),
-    localStorage.getItem(TOKEN_KEY),
-    localStorage.getItem('mshoppy_auth_token'),
-    localStorage.getItem('firebase_token'),
-    localStorage.getItem('token'),
-  ];
-  for (const tok of candidates) {
-    if (tok && tok !== 'null' && tok !== 'undefined') {
-      return tok;
-    }
-  }
-  if (auth?.currentUser) {
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      if (idToken) return idToken;
-    } catch (_) {}
-  }
-  return '';
-}
+export { resolveClientAuthToken };
 
 const listeners = new Set();
 
@@ -42,7 +17,9 @@ function notifyListeners() {
   listeners.forEach((fn) => {
     try {
       fn(current);
-    } catch (e) {}
+    } catch {
+      // ignore listener errors
+    }
   });
 }
 
@@ -81,7 +58,9 @@ export async function loginCustomer({ phone, email, fullName, otp, idToken, toke
     if (prevUser && data.user && prevUser.id !== data.user.id && prevUser.email !== data.user.email) {
       try {
         clearAffiliateApp();
-      } catch (e) {}
+      } catch {
+        // ignore cleanup errors
+      }
     }
 
     notifyListeners();
@@ -106,7 +85,7 @@ export function getStoredCustomer() {
       user: JSON.parse(userStr),
       token,
     };
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -131,7 +110,9 @@ export async function updateCustomerProfile(updates) {
     try {
       const raw = localStorage.getItem(USER_KEY);
       if (raw) userObj = JSON.parse(raw);
-    } catch (_) {}
+    } catch {
+      // ignore localStorage parse error
+    }
   }
 
   const cleanUpdates = {
@@ -144,7 +125,9 @@ export async function updateCustomerProfile(updates) {
   // 1. Immediately persist to localStorage
   try {
     localStorage.setItem(USER_KEY, JSON.stringify(merged));
-  } catch (e) {}
+  } catch {
+    // ignore storage quota error
+  }
 
   notifyListeners();
 
@@ -202,13 +185,19 @@ export function logoutCustomer() {
   localStorage.removeItem('mshoppy_real_notifications');
   try {
     sessionStorage.clear();
-  } catch (e) {}
+  } catch {
+    // ignore sessionStorage error
+  }
   try {
     clearAffiliateApp();
-  } catch (e) {}
+  } catch {
+    // ignore cleanup error
+  }
   try {
     resetCartCache();
-  } catch (e) {}
+  } catch {
+    // ignore cache reset error
+  }
   notifyListeners();
 }
 
