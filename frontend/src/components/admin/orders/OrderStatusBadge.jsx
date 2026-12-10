@@ -1,4 +1,3 @@
-import React from 'react';
 import { 
   Package, 
   CheckCircle2, 
@@ -12,7 +11,7 @@ import {
 /**
  * Maps OrderStatus to appropriate visual styling & icon
  */
-export function getOrderStatusConfig(status = '') {
+function getOrderStatusConfig(status = '') {
   const s = (status || '').toUpperCase();
 
   switch (s) {

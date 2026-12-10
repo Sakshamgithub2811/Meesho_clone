@@ -1,4 +1,3 @@
-import React from 'react';
 import SectionCard from '../../common/SectionCard';
 import RoleBadge from '../../common/RoleBadge';
 import { Avatar, AvatarFallback, AvatarImage } from '../../ui/avatar';

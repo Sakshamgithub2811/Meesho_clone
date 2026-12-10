@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import useLogout from '../../hooks/useLogout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
 
-export { useLogout };
 export { default as SupplierLogout } from '../../components/supplier/SupplierLogout';
 
 /**

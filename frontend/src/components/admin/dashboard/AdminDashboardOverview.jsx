@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -65,7 +65,7 @@ export default function AdminDashboardOverview({ onNavigateTab }) {
 
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
-      fetchStats();
+      Promise.resolve().then(() => fetchStats());
     }
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {

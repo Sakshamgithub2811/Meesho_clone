@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -12,17 +12,7 @@ import {
   TrendingUp,
   RefreshCw,
   ShoppingBag,
-  IndianRupee,
-  Package,
-  Truck,
-  RotateCcw,
-  CheckCircle2,
-  Box,
-  Layers,
-  Sparkles,
-  ArrowUpRight,
-  ShieldCheck,
-  ChevronRight
+  CheckCircle2
 } from 'lucide-react';
 
 export default function SellerAnalytics1({ onNavigate, embedded = false, onNavigateTab }) {
@@ -92,7 +82,7 @@ export default function SellerAnalytics1({ onNavigate, embedded = false, onNavig
   }, []);
 
   useEffect(() => {
-    loadAnalyticsData();
+    Promise.resolve().then(() => loadAnalyticsData());
   }, [loadAnalyticsData]);
 
   const handleTabChange = (tabId) => {

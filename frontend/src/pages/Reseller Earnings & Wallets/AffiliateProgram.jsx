@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -53,6 +53,7 @@ export default function AffiliateProgram() {
   }, []);
 
   const handleCopyLink = (prod) => {
+    const custUser = getStoredCustomer();
     const storedAff = getStoredAffiliate();
     const affApp = getAffiliateApp();
     const partnerPrefix = custUser?.user?.fullName 

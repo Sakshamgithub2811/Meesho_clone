@@ -15,7 +15,7 @@ function notifyListeners() {
   listeners.forEach((fn) => {
     try {
       fn(current);
-    } catch (e) { }
+    } catch { /* ignore */ }
   });
 }
 
@@ -55,7 +55,7 @@ export async function loginAffiliate({ phone, email, fullName, referralCode, otp
     return data;
   } catch (error) {
     console.error('Affiliate login API error:', error);
-    throw new Error(error.message || 'Affiliate authentication failed. Please check credentials or network connection.');
+    throw new Error(error.message || 'Affiliate authentication failed. Please check credentials or network connection.', { cause: error });
   }
 }
 
@@ -75,7 +75,7 @@ export function getStoredAffiliate() {
       token,
       stats: statsStr ? JSON.parse(statsStr) : null,
     };
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -133,7 +133,7 @@ export async function fetchAffiliateStats() {
         if (!resolvedUserId && u?.uid) resolvedUserId = u.uid;
         if (!resolvedEmail && u?.email) resolvedEmail = u.email;
         if (!resolvedPhone && u?.phone) resolvedPhone = u.phone;
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
 
     const app = getAffiliateApp();
@@ -171,7 +171,7 @@ export function getAffiliateStats() {
   try {
     const statsStr = localStorage.getItem(STATS_KEY);
     if (statsStr) return JSON.parse(statsStr);
-  } catch (e) { }
+  } catch { /* ignore */ }
   return {
     totalCommission: 0,
     pendingCommission: 0,
@@ -197,13 +197,13 @@ export function recordAffiliateClick(referralCode) {
     }
     localStorage.setItem(STATS_KEY, JSON.stringify(stats));
     notifyListeners();
-  } catch (e) { }
+  } catch { /* ignore */ }
 }
 
 /**
  * Record a converted customer order and credit profit margin to the affiliate
  */
-export function recordAffiliateOrder({ referralCode, orderTotal, orderId, marginAmount }) {
+export function recordAffiliateOrder({ orderTotal, orderId, marginAmount }) {
   if (!orderTotal || orderTotal <= 0) return null;
   // Use custom margin set by affiliate
   const earnedMargin = (marginAmount && Number(marginAmount) > 0)
@@ -253,7 +253,7 @@ export function recordAffiliateOrder({ referralCode, orderTotal, orderId, margin
         actionText: 'View Wallet & Stats',
         data: { commission: earnedMargin, orderId }
       });
-    } catch (err) { }
+    } catch { /* ignore */ }
 
     notifyListeners();
     return { commission: earnedMargin, stats };

@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_BASE } from '../../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -72,7 +72,7 @@ export default function AdminBannersManagement() {
 
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
-      fetchBanners();
+      Promise.resolve().then(() => fetchBanners());
     }
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {
@@ -179,7 +179,7 @@ export default function AdminBannersManagement() {
         toast.success('Banner deleted');
         fetchBanners(true);
       }
-    } catch (error) {
+    } catch {
       toast.error('Error deleting banner');
     }
   };

@@ -49,7 +49,7 @@ export default defineConfig({
           if (id.includes('pages/supplier')) {
             return 'panel-supplier';
           }
-          if (id.includes('pages/delivery') || id.includes('driver logistics')) {
+          if (id.includes('pages/logistics')) {
             return 'panel-logistics';
           }
           if (id.includes('pages/dropshipper')) {
@@ -57,9 +57,6 @@ export default defineConfig({
           }
           if (id.includes('pages/admin_panel')) {
             return 'panel-admin';
-          }
-          if (id.includes('Design_Ecosystem')) {
-            return 'panel-themes';
           }
         }
       }

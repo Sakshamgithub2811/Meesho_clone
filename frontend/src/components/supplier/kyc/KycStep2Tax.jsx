@@ -1,4 +1,3 @@
-import React from 'react';
 import { FileText, Upload, Eye, ArrowLeft, ArrowRight } from 'lucide-react';
 
 export default function KycStep2Tax({ formData, onChange, onDocUpload, onPreviewDoc, onBack, onNext }) {

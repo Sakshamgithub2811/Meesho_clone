@@ -1,6 +1,4 @@
-import React from 'react';
 import { Globe, RefreshCw, Copy, Check } from 'lucide-react';
-import { Button } from '../../ui/button';
 
 export default function SeoHeaderBanner({
   loading = false,

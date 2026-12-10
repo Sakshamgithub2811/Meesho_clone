@@ -1,4 +1,3 @@
-import React from 'react';
 import { IndianRupee, X } from 'lucide-react';
 
 export default function BulkPriceModal({
@@ -140,10 +139,10 @@ export default function BulkPriceModal({
             </button>
             <button
               type="submit"
-              disabled={isBulkSubmitting || !bulkPriceValue || isNaN(bulkPriceValue)}
+              disabled={isSubmitting || !bulkPriceValue || isNaN(bulkPriceValue)}
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition cursor-pointer disabled:opacity-50"
             >
-              {isBulkSubmitting ? 'Updating...' : `Update Prices for ${selectedCount} Products`}
+              {isSubmitting ? 'Updating...' : `Update Prices for ${selectedCount} Products`}
             </button>
           </div>
         </form>

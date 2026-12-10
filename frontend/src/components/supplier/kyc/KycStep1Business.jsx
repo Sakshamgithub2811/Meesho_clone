@@ -1,4 +1,3 @@
-import React from 'react';
 import { Building2, ArrowRight } from 'lucide-react';
 
 export default function KycStep1Business({ formData, onChange, onNext }) {

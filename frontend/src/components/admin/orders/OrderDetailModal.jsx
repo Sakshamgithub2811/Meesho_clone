@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { API_V1_BASE } from '../../../config/apiConfig';
@@ -10,24 +10,21 @@ import {
   Phone, 
   Mail, 
   CreditCard, 
-  Package, 
   Truck, 
   CheckCircle2, 
-  XCircle,
   RefreshCw,
   ShoppingBag,
   ExternalLink,
   Hash,
   Sparkles,
   Printer,
-  KeyRound,
-  AlertCircle
+  KeyRound
 } from 'lucide-react';
 import OrderStatusBadge from './OrderStatusBadge';
 import OrderPrintSlipModal from './OrderPrintSlipModal';
 import { Button } from '../../ui/button';
 
-export const COURIER_OPTIONS = [
+const COURIER_OPTIONS = [
   { value: 'Delhivery Surface / Express', label: 'Delhivery Express 🚚', prefix: 'https://www.delhivery.com/track/package/' },
   { value: 'BlueDart Air', label: 'BlueDart Air ✈️', prefix: 'https://www.bluedart.com/tracking?trackNumber=' },
   { value: 'Shadowfax Logistics', label: 'Shadowfax Logistics 🛵', prefix: 'https://tracker.shadowfax.in/#/track?awb=' },
@@ -39,7 +36,7 @@ export const COURIER_OPTIONS = [
   { value: 'Meesho Express (Demo Tracking)', label: 'Meesho Express (Demo Tracking) 🚀', prefix: '' }
 ];
 
-export const getLiveTrackingUrl = (courier = '', awb = '') => {
+const getLiveTrackingUrl = (courier = '', awb = '') => {
   if (!awb) return '';
   const c = courier.toLowerCase();
   const cleanAwb = String(awb).trim();
@@ -61,25 +58,23 @@ export default function OrderDetailModal({
   formatDate,
   formatCurrency
 }) {
-  if (!order) return null;
+  const shipping = order?.shippingAddress || {};
+  const items = order?.items || [];
 
-  const shipping = order.shippingAddress || {};
-  const items = order.items || [];
-
-  const [selectedStatus, setSelectedStatus] = useState(order.orderStatus);
-  const [selectedPaymentStatus, setSelectedPaymentStatus] = useState(order.paymentStatus);
+  const [selectedStatus, setSelectedStatus] = useState(order?.orderStatus);
+  const [selectedPaymentStatus, setSelectedPaymentStatus] = useState(order?.paymentStatus);
   const [courierPartner, setCourierPartner] = useState(
     shipping.courier || shipping.courierPartner || 'Delhivery Surface / Express'
   );
   const [trackingNumber, setTrackingNumber] = useState(
     shipping.awb || shipping.trackingNumber || ''
   );
-  const [estimatedDelivery, setEstimatedDelivery] = useState(
+  const [estimatedDelivery] = useState(
     shipping.estimatedDelivery || ''
   );
   const [showPrintModal, setShowPrintModal] = useState(false);
 
-  const defaultCustomerEmail = order.user?.email && !order.user.email.endsWith('@customer.meesho')
+  const defaultCustomerEmail = order?.user?.email && !order.user.email.endsWith('@customer.meesho')
     ? order.user.email
     : (shipping.email && !shipping.email.endsWith('@customer.meesho') ? shipping.email : '');
 
@@ -87,6 +82,8 @@ export default function OrderDetailModal({
   const [resendingDispatch, setResendingDispatch] = useState(false);
   const [resendingOtp, setResendingOtp] = useState(false);
   const [lastEmailResult, setLastEmailResult] = useState(null);
+
+  if (!order) return null;
 
   const handleGenerateDemoAwb = () => {
     const isBlue = courierPartner.toLowerCase().includes('blue');

@@ -1,4 +1,3 @@
-import React from 'react';
 import { MapPin, ArrowLeft, Check } from 'lucide-react';
 
 export default function KycStep4Warehouse({ formData, onChange, submitting, onBack }) {

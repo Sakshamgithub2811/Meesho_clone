@@ -24,7 +24,7 @@ export function getStorageKey() {
       const uid = user?.id || user?.uid || user?.email;
       if (uid) return `mshoppy_notifications_${uid}`;
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
   return 'mshoppy_notifications_guest';
 }
 
@@ -33,7 +33,7 @@ function notifyListeners() {
   listeners.forEach((fn) => {
     try {
       fn(current);
-    } catch (e) {}
+    } catch { /* ignore */ }
   });
 }
 
@@ -97,7 +97,7 @@ export function getNotifications() {
         return parsed.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       }
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
 
   return [];
 }
@@ -164,7 +164,7 @@ export function markAllAsRead() {
     const updated = list.map((n) => ({ ...n, isUnread: false }));
     localStorage.setItem(key, JSON.stringify(updated));
     notifyListeners();
-  } catch (e) {}
+  } catch { /* ignore */ }
 }
 
 /**
@@ -177,7 +177,7 @@ export function markAsRead(id) {
     const updated = list.map((n) => (n.id === id ? { ...n, isUnread: false } : n));
     localStorage.setItem(key, JSON.stringify(updated));
     notifyListeners();
-  } catch (e) {}
+  } catch { /* ignore */ }
 }
 
 /**
@@ -190,7 +190,7 @@ export function deleteNotification(id) {
     const updated = list.filter((n) => n.id !== id);
     localStorage.setItem(key, JSON.stringify(updated));
     notifyListeners();
-  } catch (e) {}
+  } catch { /* ignore */ }
 }
 
 /**
@@ -201,7 +201,7 @@ export function clearAllNotifications() {
     const key = getStorageKey();
     localStorage.setItem(key, JSON.stringify([]));
     notifyListeners();
-  } catch (e) {}
+  } catch { /* ignore */ }
 }
 
 /**

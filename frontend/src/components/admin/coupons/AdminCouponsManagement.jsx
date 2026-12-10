@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_BASE } from '../../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -80,7 +80,7 @@ export default function AdminCouponsManagement() {
 
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
-      fetchCoupons();
+      Promise.resolve().then(() => fetchCoupons());
     }
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {

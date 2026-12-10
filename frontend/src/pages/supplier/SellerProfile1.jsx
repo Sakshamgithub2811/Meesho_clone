@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -9,17 +9,10 @@ import { toast } from 'sonner';
 import { SUPPLIER_MENU } from './supplierNavConfig';
 import {
   Store,
-  User,
-  CreditCard,
   FileText,
   ShieldCheck,
-  CheckCircle2,
   RefreshCw,
-  Building2,
   Save,
-  Phone,
-  Mail,
-  MapPin,
   Landmark
 } from 'lucide-react';
 
@@ -31,11 +24,37 @@ export default function SellerProfile1({ onNavigate, embedded = false, onNavigat
     else navigate(path);
   }, [onNavigate, navigate]);
 
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState('general'); // 'general' | 'bank' | 'gst'
   const [profile, setProfile] = useState(() => getCurrentSupplier() || null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+
+  // Editable Form States
+  const [generalForm, setGeneralForm] = useState({
+    storeName: '',
+    fullName: '',
+    phone: '',
+    email: '',
+    address: '',
+    city: '',
+    state: '',
+    pincode: '',
+  });
+
+  const [bankForm, setBankForm] = useState({
+    accountHolder: '',
+    bankName: '',
+    accountNumber: '',
+    ifsc: '',
+    upiId: '',
+  });
+
+  const [gstForm, setGstForm] = useState({
+    gstin: '',
+    pan: '',
+    registeredState: '',
+  });
 
   // Reactive Supplier Profile & Session Sync (Same Window + Cross-Tab)
   useEffect(() => {
@@ -74,32 +93,6 @@ export default function SellerProfile1({ onNavigate, embedded = false, onNavigat
       window.removeEventListener('storage', handleStorageChange);
     };
   }, []);
-
-  // Editable Form States
-  const [generalForm, setGeneralForm] = useState({
-    storeName: '',
-    fullName: '',
-    phone: '',
-    email: '',
-    address: '',
-    city: '',
-    state: '',
-    pincode: '',
-  });
-
-  const [bankForm, setBankForm] = useState({
-    accountHolder: '',
-    bankName: '',
-    accountNumber: '',
-    ifsc: '',
-    upiId: '',
-  });
-
-  const [gstForm, setGstForm] = useState({
-    gstin: '',
-    pan: '',
-    registeredState: '',
-  });
 
   // Load real profile from backend
   const loadProfile = useCallback(async (isRefresh = false) => {
@@ -151,7 +144,7 @@ export default function SellerProfile1({ onNavigate, embedded = false, onNavigat
   }, []);
 
   useEffect(() => {
-    loadProfile();
+    Promise.resolve().then(() => loadProfile());
   }, [loadProfile]);
 
   const handleTabChange = (tabId) => {

@@ -568,7 +568,6 @@ test('ProtectedRoute.jsx and App.jsx enforce portal guards across all sensitive 
     '/supplier/super-admin',
     '/supplier/*',
     '/dropship-fulfilment',
-    '/customer-order-supplier-fulfilment',
     // Reseller / Affiliate wallet, earnings, KYC & panel
     '/reseller-wallet',
     '/withdraw-earnings',
@@ -600,7 +599,6 @@ test('ProtectedRoute.jsx and App.jsx enforce portal guards across all sensitive 
     '/admin/*',
     '/logistics',
     '/rider',
-    '/driver-dashboard',
     // Customer account, checkout, orders, returns & reviews
     '/orders',
     '/return-request',
@@ -650,4 +648,69 @@ test('ProtectedRoute.jsx and App.jsx enforce portal guards across all sensitive 
   ]) {
     assert.equal(unprotectedPaths.has(publicPath), true, `Public route ${publicPath} must remain unprotected in App.jsx`);
   }
+});
+
+test('Track D2 Cleanup: legacy mock UIs, theme prototypes, deleted wallet endpoint caller, and shadowed routeMap keys are removed', () => {
+  const removedDirsAndFiles = [
+    path.join(FRONTEND_DIR, 'src/pages/delivery & driver logistics'),
+    path.join(FRONTEND_DIR, 'src/pages/Design_Ecosystem_&_Theme_Variations'),
+    path.join(FRONTEND_DIR, 'src/pages/supplier/CustomerOrderSupplierFulfilment.jsx'),
+  ];
+  for (const target of removedDirsAndFiles) {
+    assert.equal(fs.existsSync(target), false, `Legacy frontend path must be deleted: ${path.relative(FRONTEND_DIR, target)}`);
+  }
+
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.jsx'), 'utf8');
+  const deadTokens = [
+    'delivery & driver logistics',
+    'Design_Ecosystem_&_Theme_Variations',
+    'CustomerOrderSupplierFulfilment',
+    '/driver-dashboard',
+    '/available-tasks',
+    '/order-driver',
+    '/active-delivery',
+    '/delivery-history',
+    '/driver-earnings',
+    '/rider-express',
+    '/meesho-velocity',
+    '/swiftroute',
+    '/driver-reverse-pickup',
+    '/structure-flow',
+    '/digital-curator',
+    '/petal-collective',
+    '/gilded-pulse',
+    '/social-commerce-luxe',
+    '/signal-core',
+    '/customer-order-supplier-fulfilment',
+  ];
+  for (const token of deadTokens) {
+    assert.equal(appSrc.includes(token), false, `App.jsx must not reference removed legacy token "${token}"`);
+  }
+
+  // Consumer routeMap keys must not be shadowed by supplier paths
+  assert.match(appSrc, /\bprofile:\s*'\/user-dashboard1\?tab=profile'/);
+  assert.match(appSrc, /\borders:\s*'\/orders'/);
+  assert.match(appSrc, /\breturns:\s*'\/return-request'/);
+  assert.equal(/^\s*profile:\s*'\/supplier-profile'/m.test(appSrc), false);
+  assert.equal(/^\s*orders:\s*'\/supplier-orders'/m.test(appSrc), false);
+  assert.equal(/^\s*returns:\s*'\/supplier-returns'/m.test(appSrc), false);
+
+  const viteSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'vite.config.js'), 'utf8');
+  assert.equal(viteSrc.includes('Design_Ecosystem'), false, 'vite.config.js must not reference Design_Ecosystem');
+  assert.equal(viteSrc.includes('panel-themes'), false, 'vite.config.js must not define unused panel-themes chunk');
+  assert.equal(viteSrc.includes('driver logistics'), false, 'vite.config.js must not reference driver logistics');
+
+  const dropshipperSvcSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/services/dropshipperService.js'), 'utf8');
+  assert.equal(dropshipperSvcSrc.includes('rechargeDropshipperWalletApi'), false, 'dropshipperService.js must remove rechargeDropshipperWalletApi');
+  assert.equal(dropshipperSvcSrc.includes('recharge-wallet'), false, 'dropshipperService.js must not call deleted recharge-wallet endpoint');
+
+  const settlementTrackingSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/pages/dropshipper/DropshipperSettlementTracking.jsx'),
+    'utf8'
+  );
+  assert.equal(
+    settlementTrackingSrc.includes('rechargeDropshipperWalletApi'),
+    false,
+    'DropshipperSettlementTracking.jsx must not import/call rechargeDropshipperWalletApi'
+  );
 });

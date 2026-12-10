@@ -1,4 +1,3 @@
-import React from 'react';
 import { Landmark, Upload, Eye, ArrowLeft, ArrowRight } from 'lucide-react';
 
 export default function KycStep3Bank({ formData, onChange, onDocUpload, onPreviewDoc, onBack, onNext }) {

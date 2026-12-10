@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { signOut } from 'firebase/auth';
@@ -11,14 +11,12 @@ import {
   updateDropshipperProfileApi, 
   getDropshipperKycStatusApi,
   isDropshipperAuthenticated,
-  clearDropshipperSession,
-  getDropshipperKycState
+  clearDropshipperSession
 } from '../../services/dropshipperService';
 import { getDropshipperApp, saveDropshipperApp } from '../../services/dropshipperSessionStore';
 import { 
   ShieldCheck, 
   Store, 
-  Building2, 
   CreditCard, 
   FileText, 
   CheckCircle2, 
@@ -29,14 +27,8 @@ import {
   Copy, 
   Check, 
   Globe, 
-  User, 
-  Phone, 
-  Mail, 
   Clock, 
   BadgeCheck, 
-  Lock, 
-  Sparkles,
-  ArrowRight,
   RefreshCw,
   AlertCircle
 } from 'lucide-react';
@@ -169,7 +161,7 @@ export default function DropshipperProfileView() {
   };
 
   useEffect(() => {
-    fetchFullProfile();
+    Promise.resolve().then(() => fetchFullProfile());
   }, [userUid]);
 
   // Handle Save KYC Changes
@@ -262,7 +254,7 @@ export default function DropshipperProfileView() {
       dispatch(logout());
       navigate('/dropshipper-login');
       toast.success('Logged out successfully');
-    } catch (e) {
+    } catch {
       clearDropshipperSession();
       dispatch(logout());
       navigate('/dropshipper-login');

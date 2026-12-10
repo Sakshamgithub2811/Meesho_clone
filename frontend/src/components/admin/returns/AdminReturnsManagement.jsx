@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -110,7 +110,7 @@ export default function AdminReturnsManagement() {
 
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
-      fetchReturns();
+      Promise.resolve().then(() => fetchReturns());
       // Sync pending SPF claims badge on mount
       Promise.resolve(auth.currentUser?.getIdToken() || currentUser?.id).then((tok) => {
         if (!tok) return;

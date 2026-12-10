@@ -1,4 +1,3 @@
-import React from 'react';
 import UserWebDashboard1 from './user_web_dashboard1';
 
 /**

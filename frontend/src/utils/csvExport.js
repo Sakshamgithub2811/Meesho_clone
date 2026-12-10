@@ -70,7 +70,7 @@ function formatDate(d) {
       hour: '2-digit',
       minute: '2-digit',
     });
-  } catch (_) {
+  } catch {
     return String(d);
   }
 }
@@ -78,7 +78,7 @@ function formatDate(d) {
 /**
  * 1. Export Orders Data to CSV
  */
-export function exportOrdersToCsv(orders = [], supplierName = 'Supplier') {
+export function exportOrdersToCsv(orders = []) {
   if (!orders || orders.length === 0) return 0;
 
   const headers = [
@@ -102,7 +102,7 @@ export function exportOrdersToCsv(orders = [], supplierName = 'Supplier') {
     if (typeof ord.shippingAddress === 'string') {
       try {
         parsedAddress = JSON.parse(ord.shippingAddress);
-      } catch (_) {}
+      } catch { /* ignore */ }
     } else if (ord.shippingAddress) {
       parsedAddress = ord.shippingAddress;
     }
@@ -139,7 +139,7 @@ export function exportOrdersToCsv(orders = [], supplierName = 'Supplier') {
 /**
  * 2. Export Inventory Catalog Data to CSV
  */
-export function exportInventoryToCsv(products = [], supplierName = 'Supplier') {
+export function exportInventoryToCsv(products = []) {
   if (!products || products.length === 0) return 0;
 
   const headers = [

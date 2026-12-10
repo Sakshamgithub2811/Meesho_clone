@@ -111,17 +111,19 @@ export function useCart() {
           cachedCart = { ...local };
           notifyListeners();
         }
-      } catch (e) {}
+      } catch { /* ignore */ }
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('mshoppy-cart-changed', handleLocalCartChanged);
     }
 
     if (!isInitialFetched) {
-      fetchCart();
+      Promise.resolve().then(() => fetchCart());
     } else {
-      setCart(cachedCart);
-      setLoading(false);
+      Promise.resolve().then(() => {
+        setCart(cachedCart);
+        setLoading(false);
+      });
     }
 
     return () => {

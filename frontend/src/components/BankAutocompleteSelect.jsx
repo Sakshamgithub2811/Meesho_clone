@@ -1,45 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-
-export const INDIAN_BANKS = [
-  { name: 'State Bank of India (SBI)', short: 'SBI', code: 'SBIN', popular: true },
-  { name: 'HDFC Bank', short: 'HDFC', code: 'HDFC', popular: true },
-  { name: 'ICICI Bank', short: 'ICICI', code: 'ICIC', popular: true },
-  { name: 'Axis Bank', short: 'AXIS', code: 'UTIB', popular: true },
-  { name: 'Kotak Mahindra Bank', short: 'KOTAK', code: 'KKBK', popular: true },
-  { name: 'Punjab National Bank (PNB)', short: 'PNB', code: 'PUNB', popular: true },
-  { name: 'Bank of Baroda (BOB)', short: 'BOB', code: 'BARB', popular: true },
-  { name: 'Canara Bank', short: 'CANARA', code: 'CNRB', popular: true },
-  { name: 'Union Bank of India', short: 'UBI', code: 'UBIN', popular: true },
-  { name: 'Bank of India (BOI)', short: 'BOI', code: 'BKID', popular: false },
-  { name: 'IndusInd Bank', short: 'INDUSIND', code: 'INDB', popular: false },
-  { name: 'IDFC FIRST Bank', short: 'IDFC', code: 'IDFB', popular: false },
-  { name: 'Yes Bank', short: 'YES', code: 'YESB', popular: false },
-  { name: 'Federal Bank', short: 'FEDERAL', code: 'FDRL', popular: false },
-  { name: 'Central Bank of India', short: 'CBI', code: 'CBIN', popular: false },
-  { name: 'Indian Bank', short: 'INDIAN', code: 'IDIB', popular: false },
-  { name: 'Indian Overseas Bank (IOB)', short: 'IOB', code: 'IOBA', popular: false },
-  { name: 'UCO Bank', short: 'UCO', code: 'UCBA', popular: false },
-  { name: 'Bank of Maharashtra', short: 'BOM', code: 'MAHB', popular: false },
-  { name: 'Punjab & Sind Bank', short: 'PSB', code: 'PSIB', popular: false },
-  { name: 'RBL Bank', short: 'RBL', code: 'RATN', popular: false },
-  { name: 'Bandhan Bank', short: 'BANDHAN', code: 'BDBL', popular: false },
-  { name: 'South Indian Bank', short: 'SIB', code: 'SIBL', popular: false },
-  { name: 'AU Small Finance Bank', short: 'AU', code: 'AUBL', popular: false },
-  { name: 'Equitas Small Finance Bank', short: 'EQUITAS', code: 'ESFB', popular: false },
-  { name: 'Paytm Payments Bank', short: 'PAYTM', code: 'PYTM', popular: false },
-  { name: 'Airtel Payments Bank', short: 'AIRTEL', code: 'AIRP', popular: false },
-  { name: 'India Post Payments Bank (IPPB)', short: 'IPPB', code: 'IPOS', popular: false },
-  { name: 'Standard Chartered Bank', short: 'SCB', code: 'SCBL', popular: false },
-  { name: 'HSBC India', short: 'HSBC', code: 'HSBC', popular: false },
-  { name: 'Citi Bank India', short: 'CITI', code: 'CITI', popular: false },
-  { name: 'DBS Bank India', short: 'DBS', code: 'DBSS', popular: false },
-  { name: 'Karur Vysya Bank', short: 'KVB', code: 'KVBL', popular: false },
-  { name: 'City Union Bank', short: 'CUB', code: 'CIUB', popular: false },
-  { name: 'Saraswat Cooperative Bank', short: 'SARASWAT', code: 'SRCB', popular: false },
-  { name: 'Cosmos Cooperative Bank', short: 'COSMOS', code: 'COSB', popular: false },
-  { name: 'Jammu & Kashmir Bank', short: 'JKB', code: 'JAKA', popular: false },
-  { name: 'Karnataka Bank', short: 'KTK', code: 'KARB', popular: false },
-];
+import { useState, useEffect, useRef } from 'react';
+import { INDIAN_BANKS } from '../utils/indianBanks';
 
 export default function BankAutocompleteSelect({
   value = '',

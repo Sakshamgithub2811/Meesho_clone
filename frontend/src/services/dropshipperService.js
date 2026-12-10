@@ -15,7 +15,7 @@ dropshipperHttp.interceptors.request.use(async (config) => {
       try {
         const sess = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         if (sess?.token) token = sess.token;
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
     if (!token && auth?.currentUser) {
       token = await auth.currentUser.getIdToken().catch(() => '');
@@ -646,14 +646,6 @@ export const sendOrderTrackingAlertApi = async (orderId, payload = {}) => {
  */
 export const simulateCourierStatusApi = async (orderId, payload = {}) => {
   const response = await dropshipperHttp.post(`${API_BASE}/dropshipper/orders/${orderId}/simulate-status`, payload);
-  return response.data;
-};
-
-/**
- * 41. Recharge Wallet / Top-Up Security Reserve
- */
-export const rechargeDropshipperWalletApi = async (payload = {}) => {
-  const response = await dropshipperHttp.post(`${API_BASE}/dropshipper/settlements/recharge-wallet`, payload);
   return response.data;
 };
 

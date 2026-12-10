@@ -1,39 +1,20 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Sparkles,
   ShieldCheck,
   CheckCircle2,
   ArrowRight,
-  TrendingUp,
-  IndianRupee,
   Truck,
   RotateCcw,
   Clock,
-  Layers,
   Store,
-  Phone,
-  HelpCircle,
-  PackageCheck,
-  BarChart3,
-  Award,
   Zap,
   ChevronDown,
   ChevronUp,
   Percent,
   Calculator,
-  Building2,
-  Lock,
-  ExternalLink,
-  Boxes,
-  ShoppingBag,
-  Share2,
-  RefreshCw,
-  Sliders,
-  DollarSign,
-  Compass,
-  Check,
-  Star
+  Boxes
 } from 'lucide-react';
 import { getDropshipperLandingMetricsApi } from '../../services/dropshipperService';
 
@@ -157,7 +138,7 @@ export default function DropshipperLandingPage({ onNavigate }) {
     if (cleanPhone) {
       try {
         sessionStorage.setItem('mshoppy_dropshipper_prefill_phone', cleanPhone);
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
     handleNav('/dropshipper-register');
   };

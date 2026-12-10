@@ -32,7 +32,7 @@ export function computeCatalogQualityScore(product) {
     try {
       const parsed = JSON.parse(product.images);
       imagesCount = Array.isArray(parsed) ? parsed.filter(Boolean).length : 1;
-    } catch (_) {
+    } catch {
       imagesCount = product.images.split(',').filter(Boolean).length;
     }
   }
@@ -90,7 +90,7 @@ export function computeCatalogQualityScore(product) {
     variantCount = product.colors.length;
   }
 
-  let variantScore = 0;
+  let variantScore;
   if (variantCount >= 2) {
     variantScore = 2.0;
   } else {
@@ -107,7 +107,7 @@ export function computeCatalogQualityScore(product) {
 
   // 4. Stock Health (Max 2.0)
   const stock = Number(product.stock || 0);
-  let stockScore = 0;
+  let stockScore;
   if (stock >= 20) {
     stockScore = 2.0;
   } else if (stock >= 5) {
@@ -176,7 +176,7 @@ export function computePriceRecommendation(product) {
 
   // If price is above standard competitive sweet spots, calculate strategic markdown
   if (currentPrice >= 299) {
-    let reduction = 30;
+    let reduction;
     if (currentPrice >= 1200) reduction = 100;
     else if (currentPrice >= 800) reduction = 70;
     else if (currentPrice >= 500) reduction = 40;

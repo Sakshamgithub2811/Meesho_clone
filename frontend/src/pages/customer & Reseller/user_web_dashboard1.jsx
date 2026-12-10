@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { API_V1_BASE } from '../../config/apiConfig';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { logout } from '../../redux/userSlice';
@@ -42,7 +42,7 @@ import { buildAffiliateProductUrl } from '../../utils/affiliateLinkHelper';
 import CancelOrderModal from '../../components/customer/CancelOrderModal';
 import OrderTrackingModal from '../../components/customer/OrderTrackingModal';
 import TaxInvoiceModal from '../../components/customer/TaxInvoiceModal';
-import { INDIAN_BANKS } from '../../components/BankAutocompleteSelect';
+import { INDIAN_BANKS } from '../../utils/indianBanks';
 
 // Icons from lucide-react (matching admin-panel1 & seller-web-dashboard1 theme)
 import {
@@ -74,25 +74,17 @@ import {
   FileText,
   Copy,
   ChevronRight,
-  DollarSign,
   Search,
-  RefreshCw,
-  Info,
   CreditCard,
   Building,
   Check,
-  AlertTriangle,
   RotateCcw,
   Calculator,
-  Sliders,
   Link2,
-  HelpCircle,
-  Globe,
-  Send,
   Gift
 } from 'lucide-react';
 
-export default function UserWebDashboard1({ onNavigate, onBack }) {
+export default function UserWebDashboard1({ onNavigate }) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -113,33 +105,35 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       const tabParam = params.get('tab');
       if (tabParam === 'resale') return 'affiliate';
       if (tabParam && validTabs.includes(tabParam)) return tabParam;
-    } catch (e) {}
+    } catch { /* ignore */ }
     return 'overview';
   };
 
   const [activeTab, setActiveTab] = useState(getInitialTab);
-  const [loading, setLoading] = useState(() => {
+  const [, setLoading] = useState(() => {
     try {
       return !localStorage.getItem('mshoppy_user_orders');
-    } catch (_) {
+    } catch {
       return true;
     }
   });
 
   // Sync tab if URL query changes
   useEffect(() => {
-    try {
-      const params = new URLSearchParams(location.search);
-      const tabParam = params.get('tab');
-      if (tabParam === 'resale') {
-        setActiveTab('affiliate');
-        navigate('/user-dashboard1?tab=affiliate', { replace: true });
-        return;
-      }
-      if (tabParam && validTabs.includes(tabParam)) {
-        setActiveTab(tabParam);
-      }
-    } catch (e) {}
+    Promise.resolve().then(() => {
+      try {
+        const params = new URLSearchParams(location.search);
+        const tabParam = params.get('tab');
+        if (tabParam === 'resale') {
+          setActiveTab('affiliate');
+          navigate('/user-dashboard1?tab=affiliate', { replace: true });
+          return;
+        }
+        if (tabParam && validTabs.includes(tabParam)) {
+          setActiveTab(tabParam);
+        }
+      } catch { /* ignore */ }
+    });
   }, [location.search, navigate]);
 
   // Real Authentication & User State (No dummy fallback credentials)
@@ -171,7 +165,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         const parsed = JSON.parse(raw);
         if (parsed) return parsed;
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
 
     if (customerUser?.role === 'RESELLER' || customerUser?.role === 'reseller') {
       return {
@@ -189,7 +183,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
   });
 
   // Real-time synchronization states to eliminate stale cache flickering
-  const [isKycSyncing, setIsKycSyncing] = useState(false);
+  const [, setIsKycSyncing] = useState(false);
   const [isWalletLoading, setIsWalletLoading] = useState(false);
 
   const sanitizeDisplayEmail = (raw) => {
@@ -223,7 +217,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       try {
         const raw = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
         return raw.phone || '';
-      } catch (_) { return ''; }
+      } catch { return ''; }
     })() ||
     '';
 
@@ -238,10 +232,12 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
   // Keep inputs synchronized when customerUser updates
   useEffect(() => {
     if (customerUser) {
-      if (customerUser.fullName || customerUser.name) setEditName(customerUser.fullName || customerUser.name);
-      if (customerUser.phone) setEditPhone(customerUser.phone);
-      const clean = sanitizeDisplayEmail(customerUser.email) || reduxUser?.email || '';
-      if (clean) setEditEmail(clean);
+      Promise.resolve().then(() => {
+        if (customerUser.fullName || customerUser.name) setEditName(customerUser.fullName || customerUser.name);
+        if (customerUser.phone) setEditPhone(customerUser.phone);
+        const clean = sanitizeDisplayEmail(customerUser.email) || reduxUser?.email || '';
+        if (clean) setEditEmail(clean);
+      });
     }
   }, [customerUser, reduxUser]);
 
@@ -276,7 +272,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       };
       try {
         localStorage.setItem('mshoppy_customer_user', JSON.stringify(updatedObj));
-      } catch (_) {}
+      } catch { /* ignore */ }
       setCustomerUser(updatedObj);
 
       // Keep affiliate KYC app synced if present so name updates everywhere
@@ -305,7 +301,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
   const handleLogout = () => {
     try {
       dispatch(logout());
-    } catch (_) {}
+    } catch { /* ignore */ }
     logoutCustomer();
     setCustomerUser(null);
     setRealOrders([]);
@@ -322,7 +318,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
     return [];
   });
   const [wishlistItems, setWishlistItems] = useState(() => {
@@ -332,7 +328,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
     return [];
   });
   const [savedAddresses, setSavedAddresses] = useState(() => {
@@ -342,7 +338,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
     return [];
   });
   const [catalogProducts, setCatalogProducts] = useState(() => {
@@ -352,7 +348,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
     return [];
   });
 
@@ -361,7 +357,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
     try {
       const cached = localStorage.getItem('mshoppy_user_wallet');
       if (cached !== null && cached !== undefined) return Number(cached) || 0;
-    } catch (_) {}
+    } catch { /* ignore */ }
     return Number(customerUser?.walletBalance) || 0;
   });
 
@@ -373,7 +369,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
     return [];
   });
 
@@ -569,7 +565,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
           return parsed;
         }
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
     return {
       totalReferredRevenue: 0,
       totalCommission: 0,
@@ -583,15 +579,10 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
   const calculatedCommission = Math.round(calcOrders * calcMarginPerProduct);
   const calculatedAnnual = calculatedCommission * 12;
 
-  // Custom Product Margin State for Verified Affiliate
-  const [selectedMarginProductId, setSelectedMarginProductId] = useState('');
-  const [customMarginVal, setCustomMarginVal] = useState(150);
-
   // Partner Hub Catalog Filter, Search & Pagination States
   const [partnerSearchQuery, setPartnerSearchQuery] = useState('');
   const [partnerSelectedCat, setPartnerSelectedCat] = useState('All');
   const [partnerVisibleCount, setPartnerVisibleCount] = useState(24);
-  const [resaleVisibleCount, setResaleVisibleCount] = useState(24);
 
   // Silent inline copy indicator states (No annoying popups)
   const [copiedProdId, setCopiedProdId] = useState(null);
@@ -610,20 +601,6 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       [productId]: Math.max(0, Number(val) || 0)
     }));
   };
-
-  // In-dashboard Affiliate KYC Form State (All fields empty by default - no prefill)
-  const [affiliateForm, setAffiliateForm] = useState({
-    fullName: '',
-    phone: '',
-    email: '',
-    handle: '',
-    panNumber: '',
-    aadhaarNumber: '',
-    bankName: '',
-    accountNumber: '',
-    ifscCode: '',
-  });
-  const [submittingAffiliate, setSubmittingAffiliate] = useState(false);
 
   // Subscribe to Stores
   useEffect(() => {
@@ -691,7 +668,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
               };
               try {
                 saveAffiliateApp(updated);
-              } catch (e) {}
+              } catch { /* ignore */ }
               return updated;
             });
           } else {
@@ -721,7 +698,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       .then((orders) => {
         if (Array.isArray(orders)) {
           setRealOrders(orders);
-          try { localStorage.setItem('mshoppy_user_orders', JSON.stringify(orders)); } catch (_) {}
+          try { localStorage.setItem('mshoppy_user_orders', JSON.stringify(orders)); } catch { /* ignore */ }
         }
       })
       .catch((err) => console.warn('Failed to fetch orders:', err))
@@ -732,7 +709,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       .then((wishlist) => {
         if (Array.isArray(wishlist)) {
           setWishlistItems(wishlist);
-          try { localStorage.setItem('mshoppy_wishlist', JSON.stringify(wishlist)); } catch (_) {}
+          try { localStorage.setItem('mshoppy_wishlist', JSON.stringify(wishlist)); } catch { /* ignore */ }
         }
       })
       .catch((err) => console.warn('Failed to fetch wishlist:', err));
@@ -742,7 +719,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       .then((addresses) => {
         if (Array.isArray(addresses)) {
           setSavedAddresses(addresses);
-          try { localStorage.setItem('mshoppy_user_addresses', JSON.stringify(addresses)); } catch (_) {}
+          try { localStorage.setItem('mshoppy_user_addresses', JSON.stringify(addresses)); } catch { /* ignore */ }
         }
       })
       .catch((err) => console.warn('Failed to fetch addresses:', err));
@@ -753,7 +730,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
         if (walletData) {
           const dbBal = Number(walletData.balance ?? 0);
           setWalletBalance(dbBal);
-          try { localStorage.setItem('mshoppy_user_wallet', String(dbBal)); } catch (_) {}
+          try { localStorage.setItem('mshoppy_user_wallet', String(dbBal)); } catch { /* ignore */ }
 
           const dbTxns = (Array.isArray(walletData.transactions) ? walletData.transactions : []).map((dt) => ({
             title: dt.description || dt.title || 'Wallet Transaction',
@@ -769,7 +746,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
           }));
 
           setWalletTransactions(dbTxns);
-          try { localStorage.setItem('mshoppy_user_wallet_txns', JSON.stringify(dbTxns)); } catch (_) {}
+          try { localStorage.setItem('mshoppy_user_wallet_txns', JSON.stringify(dbTxns)); } catch { /* ignore */ }
 
           const detectedAffTxns = dbTxns.filter(
             (t) => t && /affiliate|commission|referral|resale/i.test(t.title || t.description || '')
@@ -788,7 +765,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
             totalOrders: autoOrders
           };
           setAffiliateStats(stats);
-          try { localStorage.setItem('mshoppy_affiliate_stats', JSON.stringify(stats)); } catch (_) {}
+          try { localStorage.setItem('mshoppy_affiliate_stats', JSON.stringify(stats)); } catch { /* ignore */ }
         }
         setIsWalletLoading(false);
       })
@@ -804,7 +781,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
           setCatalogProducts(prods);
           try {
             localStorage.setItem('mshoppy_cached_catalog_prods', JSON.stringify(prods.slice(0, 48)));
-          } catch (e) {}
+          } catch { /* ignore */ }
         }
       })
       .catch((err) => console.warn('Failed to fetch catalog prods:', err));
@@ -843,7 +820,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
           setEditEmail(data.user.email || '');
           loadDashboardData();
         }
-      } catch (_) {}
+      } catch { /* ignore */ }
     };
     healStaleAccount();
     return () => { isMounted = false; };
@@ -885,7 +862,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
             actionText: 'View Orders',
             data: { orderId: cancellingOrder.id }
           });
-        } catch (e) {}
+        } catch { /* ignore */ }
 
         setCancellingOrder(null);
         // Reload dashboard to sync database and any wallet refund
@@ -974,44 +951,6 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
     setTimeout(() => setCopiedReferral(false), 1800);
   };
 
-  // Custom Product Margin Handlers (Apni marzi ka margin)
-  const activeMarginProd = useMemo(() => {
-    if (!catalogProducts || catalogProducts.length === 0) return null;
-    return catalogProducts.find((p) => p.id === selectedMarginProductId) || catalogProducts[0];
-  }, [catalogProducts, selectedMarginProductId]);
-
-  const basePrice = activeMarginProd?.price || 499;
-  const affiliateSellingPrice = basePrice + Number(customMarginVal || 0);
-
-  const handleShareCustomMarginWhatsApp = (prod, margin) => {
-    const targetProd = prod || activeMarginProd;
-    const finalP = (targetProd?.price || 499) + Number(margin || customMarginVal || 0);
-    const link = buildAffiliateProductUrl({
-      productId: targetProd?.id || '',
-      refCode: affiliateApp?.applicationId || 'aff_verified',
-      margin: margin || customMarginVal || 0
-    });
-    const msg = `🛍️ *${targetProd?.title || 'Special Exclusive Product'}*\n\nSpecial Price: ₹${finalP} only!\n✅ Direct Supplier Quality\n✅ 7-Day Easy Replacement\n✅ Cash on Delivery Available\n\nOrder here: ${link}`;
-    const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
-  };
-
-  const handleCopyCustomMarginLink = (prod, margin) => {
-    const targetProd = prod || activeMarginProd;
-    const link = buildAffiliateProductUrl({
-      productId: targetProd?.id || '',
-      refCode: affiliateApp?.applicationId || 'aff_verified',
-      margin: margin || customMarginVal || 0
-    });
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(link);
-    }
-    if (targetProd?.id) {
-      setCopiedProdId(targetProd.id);
-      setTimeout(() => setCopiedProdId(null), 1800);
-    }
-  };
-
   // Filtered Catalog for Partner Hub
   const partnerCatalogFiltered = useMemo(() => {
     if (!catalogProducts || !Array.isArray(catalogProducts)) return [];
@@ -1034,32 +973,6 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
     }
     return list;
   }, [catalogProducts, partnerSelectedCat, partnerSearchQuery]);
-
-  // Submit Affiliate KYC Application
-  const handleAffiliateKycSubmit = (e) => {
-    e.preventDefault();
-    if (!affiliateForm.fullName || !affiliateForm.panNumber || !affiliateForm.accountNumber) {
-      toast.error('Please fill required legal and bank fields');
-      return;
-    }
-    setSubmittingAffiliate(true);
-    setTimeout(() => {
-      const newApp = {
-        ...affiliateForm,
-        id: 'AFF-' + Math.floor(100000 + Math.random() * 900000),
-        applicationId: 'AFF-' + Math.floor(100000 + Math.random() * 900000),
-        status: 'Under Review',
-        submittedAt: new Date().toISOString(),
-      };
-      saveAffiliateApp(newApp);
-      setAffiliateApp(newApp);
-      setSubmittingAffiliate(false);
-      toast.success('Affiliate KYC Submitted Successfully! 🎉', {
-        description: 'Your application is now under compliance review.'
-      });
-    }, 500);
-  };
-
 
   // Handle Withdraw Form Submission (Real Database API Call)
   const handleWithdrawSubmit = async (e) => {
@@ -1145,7 +1058,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       await toggleWishlist(productId);
       setWishlistItems((prev) => prev.filter((item) => item.productId !== productId && item.id !== productId));
       toast.success('Removed item from Wishlist');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update wishlist');
     }
   };
@@ -1157,7 +1070,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       await toggleWishlist(prodId);
       setWishlistItems((prev) => prev.filter((w) => (w.productId || w.id) !== prodId));
       toast.success(`Moved "${item.product?.title?.slice(0, 24) || 'Product'}" to Cart! 🛒`);
-    } catch (err) {
+    } catch {
       toast.error('Failed to move item to cart');
     }
   };
@@ -1199,7 +1112,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
       await deleteAddress(id);
       setSavedAddresses((prev) => prev.filter((a) => a.id !== id));
       toast.success('Address removed');
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete address');
     }
   };
@@ -1232,7 +1145,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
   useEffect(() => {
     if (!isResellerApproved) {
       if (activeTab === 'resale' || activeTab === 'wallet') {
-        setActiveTab('affiliate');
+        Promise.resolve().then(() => setActiveTab('affiliate'));
       }
     }
   }, [isResellerApproved, activeTab]);
@@ -2036,7 +1949,7 @@ export default function UserWebDashboard1({ onNavigate, onBack }) {
                           {isResellerApproved ? (
                             <button
                               type="button"
-                              onClick={() => handleShareProduct(title, profit)}
+                              onClick={() => handleShareProductWithMargin(prod)}
                               className="absolute bottom-3 right-3 h-9 w-9 bg-white/95 backdrop-blur-md rounded-full flex items-center justify-center text-[#b7004d] shadow-md hover:scale-110 active:scale-95 transition-transform cursor-pointer"
                               title="Share & Earn Profit"
                             >

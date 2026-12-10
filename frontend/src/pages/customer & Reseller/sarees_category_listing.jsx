@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
@@ -21,8 +21,8 @@ export default function SareesCategoryListing({ onNavigate, onBack }) {
   const [cartCount, setCartCount] = useState(0);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -70,7 +70,7 @@ export default function SareesCategoryListing({ onNavigate, onBack }) {
         }
         return next;
       });
-    } catch (e) {
+    } catch {
       triggerToast('Wishlist updated ❤️');
     }
   };
@@ -81,7 +81,7 @@ export default function SareesCategoryListing({ onNavigate, onBack }) {
       await addToCart(saree.id, 1, saree.sizes?.[0] || '', saree);
       setCartCount((c) => c + 1);
       triggerToast(`Added ${saree.title.slice(0, 20)}... to Cart! 🛍️`);
-    } catch (e) {
+    } catch {
       triggerToast('Added to Cart! 🛍️');
     }
   };

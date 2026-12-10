@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
@@ -15,7 +15,7 @@ export default function NotificationCenter() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('All');
   const [notifications, setNotifications] = useState(() => getNotifications());
-  const [toastMessage, setToastMessage] = useState('');
+  const [, setToastMessage] = useState('');
 
   useEffect(() => {
     const unsub = subscribeNotifications((updated) => {

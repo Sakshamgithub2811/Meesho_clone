@@ -246,7 +246,7 @@ export const syncUserPushToken = async (firebaseUid) => {
           tokenOptions.vapidKey = VAPID_KEY.trim();
         }
         token = await getToken(messaging, tokenOptions);
-      } catch (err) {
+      } catch {
         token = `web_device_${firebaseUid.slice(0, 8)}_${Date.now()}`;
       }
     }

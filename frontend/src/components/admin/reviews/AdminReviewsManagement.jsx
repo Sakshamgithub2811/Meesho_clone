@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { auth } from '../../../utils/firebase';
@@ -7,7 +7,6 @@ import { exportToCsv } from '../../../utils/csvExporter';
 import FilterBar from '../../common/FilterBar';
 import { Card, CardContent } from '../../ui/card';
 import { Button } from '../../ui/button';
-import { Input } from '../../ui/input';
 import ReviewLightboxModal from './ReviewLightboxModal';
 import ReviewReplyModal from './ReviewReplyModal';
 import {
@@ -16,8 +15,6 @@ import {
   EyeOff,
   Trash2,
   MessageSquare,
-  Search,
-  RefreshCw,
   Camera,
   CheckCircle,
   AlertTriangle,
@@ -25,7 +22,6 @@ import {
   ShieldCheck,
   ChevronLeft,
   ChevronRight,
-  Filter,
   UserCheck
 } from 'lucide-react';
 
@@ -109,7 +105,7 @@ export default function AdminReviewsManagement() {
   }, [page, activeStarTab, statusFilter, hasImagesOnly, searchTerm]);
 
   useEffect(() => {
-    fetchReviews();
+    Promise.resolve().then(() => fetchReviews());
   }, [fetchReviews]);
 
   // Toggle Visibility (Hide / Delist or Unhide / Approve)

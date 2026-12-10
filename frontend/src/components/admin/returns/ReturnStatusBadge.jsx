@@ -1,4 +1,3 @@
-import React from 'react';
 import { 
   Clock, 
   Truck, 
@@ -8,7 +7,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 
-export function getReturnStatusConfig(status = '') {
+function getReturnStatusConfig(status = '') {
   const s = (status || '').toLowerCase();
 
   switch (s) {

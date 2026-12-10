@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Wallet, RefreshCw, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
+import { useState } from 'react';
+import { X, RefreshCw, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 
@@ -10,11 +10,11 @@ export default function WalletAdjustModal({
   actionLoading,
   formatCurrency
 }) {
-  if (!wallet) return null;
-
   const [amount, setAmount] = useState('');
   const [type, setType] = useState('credit');
   const [description, setDescription] = useState('');
+
+  if (!wallet) return null;
 
   const u = wallet.user || {};
   const displayName = u.storeName || u.fullName || 'Partner Account';

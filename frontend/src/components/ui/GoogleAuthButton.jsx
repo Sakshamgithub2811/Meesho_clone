@@ -1,4 +1,3 @@
-import React from 'react';
 import { Button } from "@/components/ui/button";
 
 export default function GoogleAuthButton({ onClick, isLoading, label = "Continue with Google" }) {

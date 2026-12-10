@@ -1,4 +1,3 @@
-import React from 'react';
 import DataTable from '../../common/DataTable';
 import ReturnStatusBadge from './ReturnStatusBadge';
 import { Avatar, AvatarFallback, AvatarImage } from '../../ui/avatar';

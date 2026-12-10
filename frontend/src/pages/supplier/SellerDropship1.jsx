@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -10,18 +10,9 @@ import { SUPPLIER_MENU } from './supplierNavConfig';
 import {
   Truck,
   Package,
-  Layers,
   RefreshCw,
-  Search,
-  CheckCircle2,
-  Clock,
   Printer,
-  ExternalLink,
-  ShieldCheck,
-  Percent,
-  IndianRupee,
-  Box,
-  FileText
+  Box
 } from 'lucide-react';
 
 export default function SellerDropship1({ onNavigate, embedded = false, onNavigateTab }) {
@@ -37,7 +28,6 @@ export default function SellerDropship1({ onNavigate, embedded = false, onNaviga
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [profile, setProfile] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
   const [activeSubTab, setActiveSubTab] = useState('orders'); // 'orders' | 'catalog'
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [selectedPackingSlip, setSelectedPackingSlip] = useState(null);
@@ -92,7 +82,7 @@ export default function SellerDropship1({ onNavigate, embedded = false, onNaviga
   }, []);
 
   useEffect(() => {
-    loadDropshipData();
+    Promise.resolve().then(() => loadDropshipData());
   }, [loadDropshipData]);
 
   const handleTabChange = (tabId) => {
@@ -121,7 +111,7 @@ export default function SellerDropship1({ onNavigate, embedded = false, onNaviga
         prev.map((o) => (o.id === orderId ? { ...o, orderStatus: 'SHIPPED' } : o))
       );
       toast.success('Dropship order marked as dispatched & handed to logistics');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update dispatch status');
     }
   };

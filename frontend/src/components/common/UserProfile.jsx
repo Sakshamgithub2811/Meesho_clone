@@ -1,10 +1,10 @@
-import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../utils/firebase';
 import { useDispatch, useSelector } from 'react-redux';
 import { loginSuccess } from '../../redux/userSlice';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../ui/card';
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -19,16 +19,13 @@ export default function UserProfile({
   email = "admin@meesho.com", 
   role = "Administrator", 
   status = "Active",
-  phone = "+91 XXXXXXXXXX",
-  address = "Delhi, India",
-  joinDate = "Oct 2026",
-  avatarUrl = "" // Asli photo ke liye
+  joinDate = "Oct 2026"
 }) {
   const dispatch = useDispatch();
   const currentUser = useSelector((state) => state.user?.currentUser);
 
   const [isEditing, setIsEditing] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
   const [formData, setFormData] = useState({
     name: currentUser?.fullName || '',
     phone: currentUser?.phone || '',

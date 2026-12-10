@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import { API_V1_BASE } from '../../config/apiConfig';
@@ -61,7 +61,7 @@ export default function ResellerReturnsLedger({ onNavigate, onBack }) {
             }
           }
         }
-      } catch (e) {
+      } catch {
         if (isMounted) setReversals([]);
       } finally {
         if (isMounted) setIsLoading(false);

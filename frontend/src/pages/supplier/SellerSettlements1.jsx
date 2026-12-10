@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -11,7 +11,7 @@ import {
   SUPPLIER_ROLES,
   getStoredSupplierSubRole,
   getSupplierMenuForRole,
-  isTabAllowedForRole,
+  isTabAllowedForRole
 } from './supplierNavConfig';
 import {
   Banknote,
@@ -21,16 +21,13 @@ import {
   Clock,
   ShieldCheck,
   Building,
-  CreditCard,
   ArrowUpRight,
   Download,
-  AlertCircle,
   Copy,
   Receipt,
   FileText,
   X,
-  XCircle,
-  Wallet
+  XCircle
 } from 'lucide-react';
 import { exportSettlementsToCsv, exportGstr1ToCsv } from '../../utils/csvExport';
 
@@ -104,7 +101,7 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
   }, []);
 
   useEffect(() => {
-    loadSettlementsData();
+    Promise.resolve().then(() => loadSettlementsData());
   }, [loadSettlementsData]);
 
   const loadGstReport = useCallback(async (targetMonth = gstMonth) => {
@@ -122,7 +119,7 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
 
   useEffect(() => {
     if (activeSubTab === 'gst_report') {
-      loadGstReport(gstMonth);
+      Promise.resolve().then(() => loadGstReport(gstMonth));
     }
   }, [activeSubTab, gstMonth, loadGstReport]);
 
@@ -224,8 +221,8 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
     const listToExport = filteredSettlements.length > 0 ? filteredSettlements : settlementsList;
     const summary = {
       walletBalance: maxAvailable,
-      bankAccount: bankDetails
-        ? `${bankDetails.bankName || 'Bank'} (A/C: ...${String(bankDetails.accountNumber || '').slice(-4)})`
+      bankAccount: bank?.bankName || bank?.accountNumber
+        ? `${bank.bankName || 'Bank'} (A/C: ...${String(bank.accountNumber || '').slice(-4)})`
         : 'Verified Bank Account',
     };
     const count = exportSettlementsToCsv(listToExport, summary);
@@ -521,7 +518,6 @@ export default function SellerSettlements1({ onNavigate, embedded = false, onNav
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {filteredSettlements.map((item, idx) => {
-                    const isPaid = item.status === 'PAID';
                     return (
                       <tr key={item.id || idx} className="hover:bg-pink-50/20 transition-colors">
                         <td className="py-3 px-4 font-mono font-bold text-slate-900">

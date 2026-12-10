@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import DataTable from '../../common/DataTable';
 import RoleBadge from '../../common/RoleBadge';
 import { Button } from '../../ui/button';
@@ -10,10 +10,7 @@ import {
   Clock, 
   Copy, 
   Check, 
-  XCircle, 
-  Banknote,
-  Send,
-  AlertCircle
+  XCircle
 } from 'lucide-react';
 
 export default function WithdrawalsQueueTable({

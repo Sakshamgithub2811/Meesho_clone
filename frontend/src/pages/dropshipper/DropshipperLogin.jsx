@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { loginSuccess } from '../../redux/userSlice';
@@ -37,14 +37,6 @@ export default function DropshipperLogin() {
   const [loginPassword, setLoginPassword] = useState('');
   // By default, Remember Me is unchecked
   const [rememberMe, setRememberMe] = useState(false);
-
-  // Pre-fill remembered email on mount if previously remembered
-  useEffect(() => {
-    const saved = localStorage.getItem('remembered_dropshipper_email');
-    if (saved) {
-      setLoginEmail(saved);
-    }
-  }, []);
 
   // Register form state
   const [registerName, setRegisterName] = useState('');

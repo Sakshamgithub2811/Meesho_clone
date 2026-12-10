@@ -6,7 +6,6 @@ import {
   ShoppingCart, 
   TrendingUp, 
   RotateCcw, 
-  Percent, 
   Wallet, 
   Banknote, 
   CheckCircle2, 

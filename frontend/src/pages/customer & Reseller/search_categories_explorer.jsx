@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
@@ -67,8 +67,8 @@ export default function SearchCategoriesExplorer({ onNavigate = () => {}, onBack
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadingProducts, setLoadingProducts] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const { cartCount, addItem } = useCart();
 
@@ -176,7 +176,7 @@ export default function SearchCategoriesExplorer({ onNavigate = () => {}, onBack
         }
         return next;
       });
-    } catch (e) {
+    } catch {
       triggerToast('Wishlist updated ❤️');
     }
   };
@@ -187,7 +187,7 @@ export default function SearchCategoriesExplorer({ onNavigate = () => {}, onBack
       const sizeToUse = (Array.isArray(prod.sizes) && prod.sizes[0]) || '';
       await addItem(prod.id, 1, sizeToUse);
       triggerToast(`Added ${prod.title.slice(0, 20)}... to Cart! 🛍️`);
-    } catch (err) {
+    } catch {
       triggerToast('Added to Cart! 🛍️');
     }
   };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -15,13 +15,9 @@ import {
   ArrowLeft, 
   Receipt, 
   Gavel, 
-  Send, 
-  AlertCircle,
   TrendingDown,
   TrendingUp,
-  Package,
   CheckCircle2,
-  ChevronRight,
   SlidersHorizontal
 } from 'lucide-react';
 
@@ -38,7 +34,7 @@ export default function DropshipperRotManager() {
         const parsed = JSON.parse(sessionStr);
         userUid = parsed.dropshipperId || parsed.uid || '';
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
   }
@@ -120,7 +116,7 @@ export default function DropshipperRotManager() {
   };
 
   useEffect(() => {
-    fetchRotData();
+    Promise.resolve().then(() => fetchRotData());
   }, [effectiveUid]);
 
   // 2. Select & Save ROT Protection Plan in Database

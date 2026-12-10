@@ -1,15 +1,10 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { 
   X, 
-  Package, 
-  Layers, 
-  Store, 
   Trash2, 
   RefreshCw, 
   Truck, 
-  Check, 
-  Star, 
-  Image as ImageIcon 
+  Check
 } from 'lucide-react';
 import ProductStockBadge from './ProductStockBadge';
 import { Button } from '../../ui/button';
@@ -25,11 +20,11 @@ export default function ProductDetailModal({
   actionLoading,
   formatCurrency
 }) {
-  if (!product) return null;
-
   const [activeImageIndex, setActiveImageIndex] = useState(0);
-  const [stockInput, setStockInput] = useState(product.stock);
-  const [isEditingStock, setIsEditingStock] = useState(false);
+  const [stockInput, setStockInput] = useState(product?.stock);
+  const [, setIsEditingStock] = useState(false);
+
+  if (!product) return null;
 
   const images = product.images || [];
   const currentImage = images[activeImageIndex] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=500';

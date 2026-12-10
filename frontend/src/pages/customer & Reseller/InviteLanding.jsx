@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import API_BASE from '../../config/apiConfig';
 
@@ -9,7 +9,7 @@ export default function InviteLanding() {
   const navigate = useNavigate();
 
   const [referralInfo, setReferralInfo] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const cleanCode = (code || '').trim().toUpperCase();
@@ -65,7 +65,7 @@ export default function InviteLanding() {
               body: JSON.stringify({ code: cleanCode, userId: user.id })
             }).catch(() => {});
           }
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
     } catch (e) {
       console.warn('Storage error:', e);
@@ -80,7 +80,7 @@ export default function InviteLanding() {
       navigator.clipboard.writeText(cleanCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (_) {}
+    } catch { /* ignore */ }
   };
 
   const referrerName = referralInfo?.referrerName || 'A friend';

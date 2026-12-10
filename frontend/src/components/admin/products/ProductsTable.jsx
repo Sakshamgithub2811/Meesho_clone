@@ -1,8 +1,7 @@
-import React from 'react';
 import DataTable from '../../common/DataTable';
 import ProductStockBadge from './ProductStockBadge';
 import { Button } from '../../ui/button';
-import { Package, Eye, Star, Truck, Check, X, Clock, CheckCircle2, XCircle } from 'lucide-react';
+import { Package, Eye, Truck, Check, X, Clock, CheckCircle2, XCircle } from 'lucide-react';
 
 export default function ProductsTable({
   products = [],

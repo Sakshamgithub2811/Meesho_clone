@@ -1,14 +1,9 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import {
   X,
   Printer,
   Truck,
-  CheckCircle2,
-  FileText,
-  Building2,
-  Calendar,
-  Layers,
-  ArrowRight
+  CheckCircle2
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -21,6 +16,14 @@ export default function SupplierPickupManifestModal({
 }) {
   const [selectedCourier, setSelectedCourier] = useState('Delhivery Surface');
   const [isHandingOver, setIsHandingOver] = useState(false);
+  const [manifestId] = useState(() => `MAN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`);
+  const [pickupDate] = useState(() => new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  }));
   const printRef = useRef(null);
 
   if (!isOpen) return null;
@@ -34,15 +37,6 @@ export default function SupplierPickupManifestModal({
   const displayOrders = readyOrders.length > 0 ? readyOrders : orders.slice(0, 10);
   const totalParcels = displayOrders.length;
   const totalValue = displayOrders.reduce((sum, o) => sum + (Number(o.totalAmount || o.price || 0)), 0);
-
-  const manifestId = `MAN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-  const pickupDate = new Date().toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
 
   const supplierName = supplierProfile?.storeName || supplierProfile?.fullName || 'Verified MShoppy Supplier';
   const supplierGstin = supplierProfile?.gstin || 'GSTIN-NOT-REQUIRED';

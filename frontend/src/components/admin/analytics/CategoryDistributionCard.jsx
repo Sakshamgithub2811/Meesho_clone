@@ -1,6 +1,5 @@
-import React from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '../../ui/card';
-import { Layers, ArrowRight } from 'lucide-react';
+import { Layers } from 'lucide-react';
 
 const COLORS = [
   'bg-pink-500',

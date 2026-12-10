@@ -20,7 +20,7 @@ function notifyListeners(state) {
   listeners.forEach((fn) => {
     try {
       fn(state);
-    } catch (_) {}
+    } catch { /* ignore */ }
   });
 }
 
@@ -31,7 +31,7 @@ export function isSoundAlertEnabled() {
   try {
     const val = localStorage.getItem(STORAGE_KEY);
     return val === null ? true : val === 'true';
-  } catch (_) {
+  } catch {
     return true;
   }
 }
@@ -42,7 +42,7 @@ export function isSoundAlertEnabled() {
 export function setSoundAlertEnabled(enabled) {
   try {
     localStorage.setItem(STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch (_) {}
+  } catch { /* ignore */ }
 }
 
 /**
@@ -79,13 +79,13 @@ export function stopOrderChime() {
           if (activeAudioCtx && activeAudioCtx.state !== 'closed') {
             activeAudioCtx.close().catch(() => {});
           }
-        } catch (_) {}
+        } catch { /* ignore */ }
         activeAudioCtx = null;
         activeMasterGain = null;
         notifyListeners(false);
       }, 60);
       return;
-    } catch (_) {}
+    } catch { /* ignore */ }
   }
 
   activeAudioCtx = null;
@@ -98,7 +98,7 @@ export function stopOrderChime() {
  * Runs a continuous 3-stage melodic merchant chime that lasts ~3.5 to 3.8 seconds
  * and automatically shuts off and disconnects.
  */
-export function playOrderChime(options = {}) {
+export function playOrderChime() {
   if (!isSoundAlertEnabled()) return;
 
   // If already playing, stop previous instance first
@@ -209,7 +209,7 @@ if (typeof window !== 'undefined') {
           dummyCtx.close().catch(() => {});
         }
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
     window.removeEventListener('click', unlockAudio);
     window.removeEventListener('keydown', unlockAudio);
     window.removeEventListener('touchstart', unlockAudio);

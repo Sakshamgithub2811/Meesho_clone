@@ -1,4 +1,3 @@
-import React from 'react';
 import { FileCode, ShieldAlert, ExternalLink } from 'lucide-react';
 import { Card, CardContent } from '../../ui/card';
 import { BACKEND_ROOT } from '../../../config/apiConfig';

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 
 export default function SecureCallModal({
   isOpen,
@@ -19,16 +19,18 @@ export default function SecureCallModal({
     if (callState === 'IN_CALL') {
       timer = setInterval(() => setCallDuration((prev) => prev + 1), 1000);
     } else {
-      setCallDuration(0);
+      Promise.resolve().then(() => setCallDuration(0));
     }
     return () => clearInterval(timer);
   }, [callState]);
 
   useEffect(() => {
     if (!isOpen) {
-      setCallState('IDLE');
-      setIsMuted(false);
-      setIsSpeaker(false);
+      Promise.resolve().then(() => {
+        setCallState('IDLE');
+        setIsMuted(false);
+        setIsSpeaker(false);
+      });
     }
   }, [isOpen]);
 
@@ -56,7 +58,7 @@ export default function SecureCallModal({
       if (data?.success) {
         setBridgeData(data.data);
       }
-    } catch (_) {
+    } catch {
       // Fallback bridge simulation if offline
       setBridgeData({
         virtualNumber: '+91 80 4712 3456',

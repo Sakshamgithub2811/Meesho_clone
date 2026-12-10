@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '../../ui/card';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
@@ -15,7 +15,7 @@ export default function ManifestsPickupsTab({
 }) {
   const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id || '');
   const [partnerId, setPartnerId] = useState(partners[0]?.id || '');
-  const [scheduledDate, setScheduledDate] = useState(new Date(Date.now() + 86400000).toISOString().slice(0, 10));
+  const [scheduledDate, setScheduledDate] = useState(() => new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const [pickupSlot, setPickupSlot] = useState('14:00 - 18:00');
   const [expectedPackageCount, setExpectedPackageCount] = useState('5');
   const [submitting, setSubmitting] = useState(false);
@@ -58,7 +58,7 @@ export default function ManifestsPickupsTab({
         toast.success('Pickup marked as COMPLETED');
         onRefresh?.();
       }
-    } catch (err) {
+    } catch {
       toast.error('Failed to update pickup status');
     }
   };

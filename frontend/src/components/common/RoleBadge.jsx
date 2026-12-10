@@ -1,4 +1,3 @@
-import React from 'react';
 
 const ROLE_STYLES = {
   ADMIN: 'bg-pink-100 text-[#b7004d] border-pink-200',

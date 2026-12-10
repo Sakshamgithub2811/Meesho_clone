@@ -1,5 +1,4 @@
-import React from 'react';
-import { Smartphone, Bell, ExternalLink, Sparkles } from 'lucide-react';
+import { Smartphone, Bell, ExternalLink } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../ui/card';
 
 export default function BroadcastPreviewMockup({ form }) {

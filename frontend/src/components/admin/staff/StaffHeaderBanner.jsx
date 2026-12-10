@@ -1,5 +1,4 @@
-import React from 'react';
-import { UserCheck, Shield, Headphones, PackageCheck, UserPlus, RefreshCw, Clock, AlertCircle } from 'lucide-react';
+import { UserCheck, Shield, PackageCheck, UserPlus, RefreshCw, Clock, AlertCircle } from 'lucide-react';
 import { Button } from '../../ui/button';
 
 export default function StaffHeaderBanner({

@@ -1,16 +1,15 @@
-import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import BankAutocompleteSelect from '../../components/BankAutocompleteSelect';
 import { INDIAN_STATES } from '../../utils/indianStates';
-import { getAffiliateApp, saveAffiliateApp } from '../../services/affiliateSessionStore';
 import { getStoredCustomer } from '../../services/customerAuthService';
 import { getStoredAffiliate } from '../../services/affiliateAuthService';
 import { auth } from '../../utils/firebase';
 import { addNotification } from '../../services/notificationService';
 
-export default function AffiliateKYC({ onNavigate, onBack }) {
+export default function AffiliateKYC({ onNavigate }) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -50,8 +49,8 @@ export default function AffiliateKYC({ onNavigate, onBack }) {
   const [existingSubmission, setExistingSubmission] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
 
   // Calculator State
@@ -397,7 +396,7 @@ export default function AffiliateKYC({ onNavigate, onBack }) {
         actionText: 'Check KYC Status',
         data: { applicationId: submission.applicationId }
       });
-    } catch (e) {}
+    } catch { /* ignore */ }
 
     setExistingSubmission(submission);
     setIsEditing(false);

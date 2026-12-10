@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -10,7 +10,6 @@ import { toast } from 'sonner';
 import { SUPPLIER_MENU } from './supplierNavConfig';
 import {
   PlusCircle,
-  Package,
   Layers,
   Image as ImageIcon,
   IndianRupee,
@@ -24,10 +23,7 @@ import {
   Trash2,
   Star,
   Plus,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
-  Info,
   ShieldCheck,
   ShieldAlert,
   Lock,
@@ -36,7 +32,6 @@ import {
   Check,
   X,
   UploadCloud,
-  FileSpreadsheet,
   Video,
   Play,
   Film,
@@ -390,6 +385,8 @@ const compressImageFile = (file) => {
   });
 };
 
+const generateFallbackSku = () => `MSH-${Date.now().toString().slice(-6)}`;
+
 export default function SellerAddProduct1({ onNavigate, embedded = false, onNavigateTab }) {
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
@@ -433,7 +430,7 @@ export default function SellerAddProduct1({ onNavigate, embedded = false, onNavi
 
   // Thickness State
   const [selectedThickness, setSelectedThickness] = useState('');
-  const [customThicknessInput, setCustomThicknessInput] = useState('');
+  const [, setCustomThicknessInput] = useState('');
 
   // Multiple Images State: array of URLs or base64 strings
   const [images, setImages] = useState(['']);
@@ -478,7 +475,7 @@ export default function SellerAddProduct1({ onNavigate, embedded = false, onNavi
   const [videoUrl, setVideoUrl] = useState('');
   const [videoFile, setVideoFile] = useState(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState('');
-  const [isVideoUploading, setIsVideoUploading] = useState(false);
+  const [, setIsVideoUploading] = useState(false);
   const [mediaPreviewMode, setMediaPreviewMode] = useState('image'); // 'image' | 'video'
   const videoFileInputRef = useRef(null);
 
@@ -887,12 +884,6 @@ export default function SellerAddProduct1({ onNavigate, embedded = false, onNavi
   };
 
   // Quick Preset Loader
-  const applyPreset = (presetImages) => {
-    setImages([...presetImages]);
-    setActivePreviewIndex(0);
-    toast.success('Sample images applied to listing');
-  };
-
   // Valid, non-empty images
   const validImages = images.map((u) => u.trim()).filter(Boolean);
   const currentPreviewImage = validImages[activePreviewIndex] || validImages[0] || '';
@@ -943,7 +934,7 @@ export default function SellerAddProduct1({ onNavigate, embedded = false, onNavi
         price: priceNum,
         mrp: formData.mrp ? parseFloat(formData.mrp) : Math.round(priceNum * 1.3),
         stock: stockNum,
-        sku: formData.sku.trim() || `MSH-${Date.now().toString().slice(-6)}`,
+        sku: formData.sku.trim() || generateFallbackSku(),
         categorySlug: selectedCategory.toLowerCase().replace(/\s+/g, '-'),
         categoryName: selectedCategory,
         sizes: enableSizes && selectedSizes.length > 0 ? selectedSizes : (enableSizes ? ['Free Size'] : []),

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import NavDrawer from "../../components/NavDrawer";
 import AppBottomNav from "../../components/AppBottomNav";
@@ -17,7 +17,7 @@ const EarningsDashboard1 = ({ onNavigate, onBack }) => {
   const [walletBalance, setWalletBalance] = useState(0);
   const [pendingAmount, setPendingAmount] = useState(0);
   const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
@@ -271,7 +271,7 @@ const EarningsDashboard1 = ({ onNavigate, onBack }) => {
                     <div>
                       <p className="font-headline font-bold text-on-surface">Order #{ord.orderNumber || ord.id.slice(0, 8)}</p>
                       <p className="text-xs text-on-surface-variant font-medium">
-                        {new Date(ord.createdAt || Date.now()).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        {ord.createdAt ? new Date(ord.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Recent'}
                       </p>
                     </div>
                   </div>

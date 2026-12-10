@@ -1,17 +1,17 @@
-import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
   getAffiliateApp,
   saveAffiliateApp,
   subscribeAffiliateApp,
-  clearAffiliateApp,
+  clearAffiliateApp
 } from '../../services/affiliateSessionStore';
 import { getStoredCustomer } from '../../services/customerAuthService';
 import { getStoredAffiliate } from '../../services/affiliateAuthService';
 
-export default function AffiliateKycStatus({ onNavigate, onBack }) {
+export default function AffiliateKycStatus({ onNavigate }) {
   const navigate = useNavigate();
 
   const handleNav = (target) => {
@@ -44,10 +44,16 @@ export default function AffiliateKycStatus({ onNavigate, onBack }) {
   const [app, setApp] = useState(() => getAffiliateApp());
   const [isVerifying, setIsVerifying] = useState(true);
 
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
   const [showSlipModal, setShowSlipModal] = useState(false);
   const [activeFaq, setActiveFaq] = useState(null);
+
+  const triggerToast = (msg) => {
+    setToastMessage(msg);
+    setShowToast(true);
+    setTimeout(() => setShowToast(false), 2500);
+  };
 
   useEffect(() => {
     const unsubscribe = subscribeAffiliateApp((updated) => {
@@ -133,7 +139,6 @@ export default function AffiliateKycStatus({ onNavigate, onBack }) {
   const status = app?.status || 'Under Review';
   const isApproved = !isVerifying && Boolean(app) && (status === 'Approved' || status === 'APPROVED');
   const isRejected = !isVerifying && Boolean(app) && (status === 'Rejected' || status === 'REJECTED');
-  const isUnderReview = !isVerifying && Boolean(app) && !isApproved && !isRejected;
 
   const verificationStages = app
     ? [

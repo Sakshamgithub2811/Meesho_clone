@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import SeoHeaderBanner from './SeoHeaderBanner';
 import SeoMetricsGrid from './SeoMetricsGrid';
 import SeoProtocolCards from './SeoProtocolCards';
@@ -33,7 +33,7 @@ export default function AdminSeoManagement() {
   };
 
   useEffect(() => {
-    fetchSeoStats();
+    Promise.resolve().then(() => fetchSeoStats());
   }, []);
 
   const handleCopySitemap = () => {

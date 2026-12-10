@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { signOut } from 'firebase/auth';
@@ -12,8 +12,6 @@ import {
   replyDropshipperTicketApi,
   updateDropshipperTicketStatusApi,
   getDropshipperOrdersApi,
-  getDropshipperProfileApi,
-  isDropshipperAuthenticated,
   uploadDropshipperAssetApi
 } from '../../services/dropshipperService';
 import { 
@@ -22,10 +20,8 @@ import {
   Search, 
   CheckCircle2, 
   Clock, 
-  Filter, 
   ChevronRight, 
   Send, 
-  Building2, 
   Truck, 
   ShieldAlert, 
   FileText, 
@@ -33,10 +29,7 @@ import {
   RefreshCw,
   ArrowLeft,
   Check,
-  AlertTriangle,
-  BadgeAlert,
   ShieldCheck,
-  Paperclip,
   Package,
   Camera,
   UploadCloud,
@@ -74,7 +67,7 @@ export default function DropshipperSupportDesk() {
         const parsed = JSON.parse(sess);
         return parsed.uid || parsed.id;
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
     return '2gO99PgXvDM6WwjnUK17PVljT8x1';
   }, [currentUser]);
 
@@ -85,7 +78,7 @@ export default function DropshipperSupportDesk() {
 
   // Orders from database for "Related Order" dropdown
   const [availableOrders, setAvailableOrders] = useState([]);
-  const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [, setIsLoadingOrders] = useState(false);
 
   // Filters & Selected Ticket
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -151,8 +144,10 @@ export default function DropshipperSupportDesk() {
   };
 
   useEffect(() => {
-    loadTickets();
-    loadOrders();
+    Promise.resolve().then(() => {
+      loadTickets();
+      loadOrders();
+    });
   }, [effectiveUid]);
 
   // Scroll to bottom of chat when new message arrives or ticket opened
@@ -186,7 +181,7 @@ export default function DropshipperSupportDesk() {
       localStorage.removeItem('meesho_dropshipper_session');
       toast.success("Successfully logged out!");
       navigate('/dropshipper-login');
-    } catch (e) {
+    } catch {
       toast.error("Logout failed.");
     }
   };

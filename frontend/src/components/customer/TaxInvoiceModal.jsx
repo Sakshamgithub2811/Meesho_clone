@@ -1,4 +1,3 @@
-import React from 'react';
 
 export default function TaxInvoiceModal({ order, onClose }) {
   if (!order) return null;

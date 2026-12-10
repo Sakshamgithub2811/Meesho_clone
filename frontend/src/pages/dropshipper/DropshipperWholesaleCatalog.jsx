@@ -30,8 +30,7 @@ import {
   Save,
   Tag,
   CheckSquare,
-  Square,
-  FileSpreadsheet
+  Square
 } from 'lucide-react';
 import DropshipperCatalogExportModal from '../../components/dropshipper/DropshipperCatalogExportModal';
 import { toast } from 'sonner';
@@ -48,6 +47,51 @@ const CATEGORIES = [
   'Footwear',
   'Electronics'
 ];
+
+function filterAndSortWholesaleProducts(products, searchQuery, selectedCategory, priceFilter, sortBy) {
+  return products
+    .filter((p) => {
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const title = (p.title || p.name || '').toLowerCase();
+        const category = (p.category?.name || p.categorySlug || '').toLowerCase();
+        const supplier = (p.supplierName || 'Verified Supplier').toLowerCase();
+        if (!title.includes(q) && !category.includes(q) && !supplier.includes(q)) {
+          return false;
+        }
+      }
+
+      if (selectedCategory !== 'All') {
+        const cat = (p.category?.name || p.categorySlug || '').toLowerCase();
+        const target = selectedCategory.toLowerCase();
+        if (!cat.includes(target) && !target.includes(cat)) {
+          return false;
+        }
+      }
+
+      const price = Number(p.price || 0);
+      if (priceFilter === 'under299' && price >= 299) return false;
+      if (priceFilter === '300-599' && (price < 300 || price > 599)) return false;
+      if (priceFilter === '600-999' && (price < 600 || price > 999)) return false;
+      if (priceFilter === '1000+' && price < 1000) return false;
+
+      return true;
+    })
+    .sort((a, b) => {
+      const priceA = Number(a.price || 0);
+      const priceB = Number(b.price || 0);
+      const mrpA = Number(a.mrp || priceA * 1.6);
+      const mrpB = Number(b.mrp || priceB * 1.6);
+      const marginA = mrpA - priceA;
+      const marginB = mrpB - priceB;
+
+      if (sortBy === 'margin-high') return marginB - marginA;
+      if (sortBy === 'price-low') return priceA - priceB;
+      if (sortBy === 'price-high') return priceB - priceA;
+      if (sortBy === 'rating') return (Number(b.rating) || 4.5) - (Number(a.rating) || 4.5);
+      return 0;
+    });
+}
 
 export default function DropshipperWholesaleCatalog() {
   const navigate = useNavigate();
@@ -148,53 +192,13 @@ export default function DropshipperWholesaleCatalog() {
   };
 
   // 2. Filter & Sort Logic
-  const filteredProducts = useMemo(() => {
-    return products
-      .filter((p) => {
-        // Search Filter
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          const title = (p.title || p.name || '').toLowerCase();
-          const category = (p.category?.name || p.categorySlug || '').toLowerCase();
-          const supplier = (p.supplierName || 'Verified Supplier').toLowerCase();
-          if (!title.includes(q) && !category.includes(q) && !supplier.includes(q)) {
-            return false;
-          }
-        }
-
-        // Category Filter
-        if (selectedCategory !== 'All') {
-          const cat = (p.category?.name || p.categorySlug || '').toLowerCase();
-          const target = selectedCategory.toLowerCase();
-          if (!cat.includes(target) && !target.includes(cat)) {
-            return false;
-          }
-        }
-
-        // Price Filter
-        const price = Number(p.price || 0);
-        if (priceFilter === 'under299' && price >= 299) return false;
-        if (priceFilter === '300-599' && (price < 300 || price > 599)) return false;
-        if (priceFilter === '600-999' && (price < 600 || price > 999)) return false;
-        if (priceFilter === '1000+' && price < 1000) return false;
-
-        return true;
-      })
-      .sort((a, b) => {
-        const priceA = Number(a.price || 0);
-        const priceB = Number(b.price || 0);
-        const mrpA = Number(a.mrp || priceA * 1.6);
-        const mrpB = Number(b.mrp || priceB * 1.6);
-        const marginA = mrpA - priceA;
-        const marginB = mrpB - priceB;
-
-        if (sortBy === 'margin-high') return marginB - marginA;
-        if (sortBy === 'price-low') return priceA - priceB;
-        if (sortBy === 'price-high') return priceB - priceA;
-        if (sortBy === 'rating') return (Number(b.rating) || 4.5) - (Number(a.rating) || 4.5);
-        return 0;
-      });
-  }, [products, searchQuery, selectedCategory, priceFilter, sortBy]);
+  const filteredProducts = filterAndSortWholesaleProducts(
+    products,
+    searchQuery,
+    selectedCategory,
+    priceFilter,
+    sortBy
+  );
 
   // 3. Dynamic Margin Computation using active Dropshipper Rules (3-Tier Hierarchy)
   // Priority 1: Product-Specific Custom Override -> Priority 2: Category Override -> Priority 3: Global Strategy
@@ -328,15 +332,6 @@ export default function DropshipperWholesaleCatalog() {
         prefilledProduct
       }
     });
-  };
-
-  // 5. 1-Click Export Catalog to Store Modal (Step 4)
-  const handleExportCsv = () => {
-    if (filteredProducts.length === 0) {
-      toast.warning('No products to export in this category filter');
-      return;
-    }
-    setIsExportModalOpen(true);
   };
 
   // 6. Open Margin Calculator with Active Configured Selling Price

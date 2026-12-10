@@ -1,6 +1,5 @@
-import React from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '../../ui/card';
-import { Store, Star, Award, Crown, Package } from 'lucide-react';
+import { Store, Star } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '../../ui/avatar';
 import SellerStatusBadge from '../sellers/SellerStatusBadge';
 

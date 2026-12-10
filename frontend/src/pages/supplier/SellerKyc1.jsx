@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -11,33 +11,15 @@ import {
   SUPPLIER_ROLES,
   getStoredSupplierSubRole,
   getSupplierMenuForRole,
-  isTabAllowedForRole,
+  isTabAllowedForRole
 } from './supplierNavConfig';
 import {
   ShieldCheck,
-  CheckCircle2,
-  Clock,
-  AlertTriangle,
   Building2,
-  CreditCard,
   FileText,
-  Upload,
-  Eye,
   RefreshCw,
-  X,
-  ArrowLeft,
-  ArrowRight,
-  Save,
-  Store,
   Landmark,
-  MapPin,
-  Phone,
-  User,
-  Check,
-  Sparkles,
-  FileCheck,
-  Download,
-  AlertCircle
+  MapPin
 } from 'lucide-react';
 
 // Modular Sub-Components
@@ -226,7 +208,7 @@ export default function SellerKyc1({ onNavigate, embedded = false, onNavigateTab
   }, []);
 
   useEffect(() => {
-    loadKyc();
+    Promise.resolve().then(() => loadKyc());
   }, [loadKyc]);
 
   const handleTabChange = (tabId) => {
@@ -277,7 +259,7 @@ export default function SellerKyc1({ onNavigate, embedded = false, onNavigateTab
 
       setFormData((prev) => ({ ...prev, [field]: dataUrl }));
       toast.success('Document uploaded successfully!', { id: toastId });
-    } catch (err) {
+    } catch {
       toast.error('Failed to upload document', { id: toastId });
     }
   };

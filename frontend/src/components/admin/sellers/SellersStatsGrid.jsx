@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Store, Crown, Award, Package } from 'lucide-react';
 

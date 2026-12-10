@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { FileClock, User, Shield, Terminal, Globe, ArrowUpRight } from 'lucide-react';
+import { useState } from 'react';
+import { FileClock, Globe } from 'lucide-react';
 import FilterBar from '../../common/FilterBar';
 import DataTable from '../../common/DataTable';
 import { exportToCsv } from '../../../utils/csvExporter';

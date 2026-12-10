@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import AppBottomNav from '../../components/AppBottomNav';
 import { getProducts, addToCart } from '../../services/ecommerceService';
 
 export default function CuratedSpotlight({ onNavigate = () => {}, onBack }) {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -53,7 +53,7 @@ export default function CuratedSpotlight({ onNavigate = () => {}, onBack }) {
     try {
       await addToCart(prod.id, 1, Array.isArray(prod.sizes) && prod.sizes.length > 0 ? prod.sizes[0] : '', prod);
       triggerToast(`Added "${prod.title.slice(0, 22)}..." to Cart! 🛒`);
-    } catch (err) {
+    } catch {
       triggerToast('Added to Cart! 🛒');
     }
   };

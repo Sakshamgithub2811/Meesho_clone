@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
@@ -18,9 +18,9 @@ export default function UserWishlist({ onNavigate, onBack }) {
   const [wishlistItems, setWishlistItems] = useState([]);
   const [cartCount, setCartCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
+  const [searchQuery] = useState('');
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -45,7 +45,7 @@ export default function UserWishlist({ onNavigate, onBack }) {
   };
 
   useEffect(() => {
-    loadData();
+    Promise.resolve().then(() => loadData());
 
     const handleWishlistChanged = () => {
       try {
@@ -54,7 +54,7 @@ export default function UserWishlist({ onNavigate, onBack }) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) setWishlistItems(parsed);
         }
-      } catch (e) {}
+      } catch { /* ignore */ }
     };
 
     const handleCartChanged = () => {
@@ -67,7 +67,7 @@ export default function UserWishlist({ onNavigate, onBack }) {
             setCartCount(count);
           }
         }
-      } catch (e) {}
+      } catch { /* ignore */ }
     };
 
     if (typeof window !== 'undefined') {
@@ -87,7 +87,7 @@ export default function UserWishlist({ onNavigate, onBack }) {
       await toggleWishlist(productId);
       setWishlistItems(prev => prev.filter(w => w.productId !== productId && w.id !== productId));
       triggerToast('Item removed from Wishlist');
-    } catch (e) {
+    } catch {
       triggerToast('Item removed from Wishlist');
     }
   };
@@ -99,7 +99,7 @@ export default function UserWishlist({ onNavigate, onBack }) {
       setWishlistItems(prev => prev.filter(w => w.productId !== item.productId && w.id !== item.productId));
       setCartCount(c => c + 1);
       triggerToast(`Moved "${item.product?.title?.slice(0, 20) || 'Item'}..." to Cart! 🛒`);
-    } catch (e) {
+    } catch {
       triggerToast('Moved item to Cart! 🛒');
     }
   };

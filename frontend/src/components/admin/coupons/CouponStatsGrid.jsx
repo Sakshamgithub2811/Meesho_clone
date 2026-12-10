@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Ticket, CheckCircle2, ShoppingBag, Sparkles } from 'lucide-react';
 

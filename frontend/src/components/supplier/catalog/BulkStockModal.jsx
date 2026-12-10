@@ -1,4 +1,3 @@
-import React from 'react';
 import { Box, X } from 'lucide-react';
 
 export default function BulkStockModal({

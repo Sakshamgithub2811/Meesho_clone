@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { signOut } from 'firebase/auth';
@@ -15,24 +15,17 @@ import {
 } from '../../services/dropshipperService';
 import { 
   Cable,
-  Globe,
-  Share2,
   CheckCircle2,
   AlertCircle,
   Copy,
   Check,
   RefreshCw,
-  ExternalLink,
   Code,
   Zap,
-  Sliders,
-  ShieldCheck,
   Play,
-  Clock,
   Eye,
   Server,
   Key,
-  Layers,
   ArrowRight,
   Trash2,
   Loader2
@@ -70,15 +63,12 @@ export default function DropshipperIntegrations() {
   const webhookUrl = `https://api.mshoppy.in/api/v1/dropshipper/webhook/orders/wh_live_${currentUser?.uid?.slice(0, 10) || 'dp9823a0f1'}`;
   const webhookSecret = `whsec_${currentUser?.uid?.slice(0, 14) || '7fa82910ba981'}`;
 
-  // Outbound Webhook Endpoint (For notifying dropshipper's backend)
-  const [outboundWebhook, setOutboundWebhook] = useState('https://webhook.site/demo-endpoint');
-
   // Logs state (Loaded directly from PostgreSQL database)
   const [logs, setLogs] = useState([]);
   const [isLoadingLogs, setIsLoadingLogs] = useState(true);
-  const [isLoadingConfig, setIsLoadingConfig] = useState(true);
-  const [isSavingShopify, setIsSavingShopify] = useState(false);
-  const [isSavingWoo, setIsSavingWoo] = useState(false);
+  const [, setIsLoadingConfig] = useState(true);
+  const [, setIsSavingShopify] = useState(false);
+  const [, setIsSavingWoo] = useState(false);
   const [isClearingLogs, setIsClearingLogs] = useState(false);
 
   // UI Interactive States
@@ -166,7 +156,7 @@ export default function DropshipperIntegrations() {
       localStorage.removeItem('meesho_dropshipper_session');
       toast.success("Successfully logged out from Dropshipper Portal!");
       navigate('/dropshipper-login');
-    } catch (e) {
+    } catch {
       localStorage.removeItem('meesho_dropshipper_session');
       navigate('/dropshipper-login');
     }
@@ -195,7 +185,7 @@ export default function DropshipperIntegrations() {
       toast.success("Shopify Store synchronized successfully!", {
         description: "Latest sales channel events recorded in PostgreSQL Database."
       });
-    } catch (e) {
+    } catch {
       toast.error("Failed to synchronize Shopify store.");
     } finally {
       setIsSyncingShopify(false);
@@ -258,7 +248,7 @@ export default function DropshipperIntegrations() {
           description: `Active connection recorded in PostgreSQL for ${wooConfig.storeUrl}`
         });
       }
-    } catch (e) {
+    } catch {
       toast.error("Failed to connect WooCommerce to database.");
     } finally {
       setIsSavingWoo(false);
@@ -308,7 +298,7 @@ export default function DropshipperIntegrations() {
         setLogs([]);
         toast.success("All webhook logs permanently cleared from Database!");
       }
-    } catch (err) {
+    } catch {
       toast.error("Failed to clear webhook logs from database.");
     } finally {
       setIsClearingLogs(false);
@@ -322,7 +312,7 @@ export default function DropshipperIntegrations() {
       const d = new Date(dateOrStr);
       if (isNaN(d.getTime())) return dateOrStr;
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + d.toLocaleDateString([], { day: '2-digit', month: 'short' });
-    } catch (e) {
+    } catch {
       return dateOrStr;
     }
   };

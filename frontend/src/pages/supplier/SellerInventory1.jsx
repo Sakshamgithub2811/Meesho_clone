@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -11,7 +11,7 @@ import {
   SUPPLIER_ROLES,
   getStoredSupplierSubRole,
   getSupplierMenuForRole,
-  isTabAllowedForRole,
+  isTabAllowedForRole
 } from './supplierNavConfig';
 import {
   Package,
@@ -25,22 +25,15 @@ import {
   Box,
   Layers,
   IndianRupee,
-  ArrowRight,
-  Filter,
   X,
-  ExternalLink,
   UploadCloud,
-  Image as ImageIcon,
   Download,
   Video,
   Clock,
   Plus,
   Minus,
   Sparkles,
-  TrendingUp,
-  Lightbulb,
-  ShieldCheck,
-  Star
+  Lightbulb
 } from 'lucide-react';
 import { exportInventoryToCsv } from '../../utils/csvExport';
 import { computeCatalogQualityScore, computePriceRecommendation } from '../../utils/catalogQuality.util';
@@ -49,7 +42,7 @@ import EditProductModal from '../../components/supplier/catalog/EditProductModal
 import BulkStockModal from '../../components/supplier/catalog/BulkStockModal';
 import BulkPriceModal from '../../components/supplier/catalog/BulkPriceModal';
 import VariantMatrixViewModal from '../../components/supplier/catalog/VariantMatrixViewModal';
-import { resolveColorHex } from '../../components/supplier/catalog/MultiVariantMatrix';
+import { resolveColorHex } from '../../utils/colorUtils';
 
 export default function SellerInventory1({ onNavigate, embedded = false, onNavigateTab }) {
   const navigate = useNavigate();
@@ -258,7 +251,7 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
   }, []);
 
   useEffect(() => {
-    loadInventory();
+    Promise.resolve().then(() => loadInventory());
   }, [loadInventory]);
 
   // Handle Menu Navigation
@@ -606,7 +599,7 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
 
       toast.success(`Marked ${selectedIds.size} products as Out of Stock!`);
       setSelectedIds(new Set());
-    } catch (err) {
+    } catch {
       toast.error('Failed to mark items as out of stock');
     } finally {
       setIsBulkSubmitting(false);
@@ -626,7 +619,7 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
 
       toast.success(`Successfully deleted ${selectedIds.size} products!`);
       setSelectedIds(new Set());
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete selected products');
     } finally {
       setIsBulkSubmitting(false);
@@ -1024,7 +1017,7 @@ export default function SellerInventory1({ onNavigate, embedded = false, onNavig
                               >
                                 ❌ Rejected {prod.rejectionReason ? `(${prod.rejectionReason})` : ''}
                               </span>
-                            ) : Boolean(isProductUnderReview(prod)) ? (
+                            ) : isProductUnderReview(prod) ? (
                               <span
                                 className="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-amber-100 text-amber-800 border border-amber-200"
                                 title="Product is waiting for Admin approval before going live to customers"

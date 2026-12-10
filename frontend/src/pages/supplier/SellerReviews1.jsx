@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Search,
   CheckCircle2,
-  AlertCircle,
   MessageSquare,
   Camera,
   Download,
@@ -21,10 +20,6 @@ import {
   Package,
   Send,
   Edit2,
-  ChevronDown,
-  ChevronUp,
-  SlidersHorizontal,
-  Sparkles,
   ShieldCheck,
   Eye
 } from 'lucide-react';
@@ -106,7 +101,7 @@ export default function SellerReviews1({ onNavigate, embedded = false, onNavigat
   }, []);
 
   useEffect(() => {
-    loadReviews();
+    Promise.resolve().then(() => loadReviews());
   }, [loadReviews]);
 
   const handleTabChange = (tabId) => {

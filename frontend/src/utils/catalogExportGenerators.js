@@ -27,7 +27,7 @@ function slugify(text) {
 export function calculateExportPrices(product, marginConfig, options = {}) {
   const wholesale = Number(product.price || product.wholesalePrice || 0);
   const strategy = options.marginStrategy || 'SAVED_RULES';
-  let selling = wholesale;
+  let selling;
 
   if (strategy === 'SAVED_RULES') {
     // If dropshipper has saved category/percentage rules
@@ -136,7 +136,7 @@ export function generateShopifyCsv(products, marginConfig, options = {}) {
     const pricing = calculateExportPrices(product, marginConfig, options);
 
     // Multi-image parsing
-    let imageList = [];
+    let imageList;
     if (Array.isArray(product.images) && product.images.length > 0) {
       imageList = product.images.filter(Boolean);
     } else if (product.image) {
@@ -269,7 +269,7 @@ export function generateWooCommerceCsv(products, marginConfig, options = {}) {
     const category = product.category?.name || product.categorySlug || 'Wholesale Sourcing';
     const pricing = calculateExportPrices(product, marginConfig, options);
 
-    let imageList = [];
+    let imageList;
     if (Array.isArray(product.images) && product.images.length > 0) {
       imageList = product.images.filter(Boolean);
     } else if (product.image) {
@@ -346,7 +346,7 @@ export function generateUniversalCsv(products, marginConfig, options = {}) {
     const hub = product.supplierName || product.hub || 'Surat Hub';
     const pricing = calculateExportPrices(product, marginConfig, options);
 
-    let imageList = [];
+    let imageList;
     if (Array.isArray(product.images) && product.images.length > 0) {
       imageList = product.images.filter(Boolean);
     } else if (product.image) {

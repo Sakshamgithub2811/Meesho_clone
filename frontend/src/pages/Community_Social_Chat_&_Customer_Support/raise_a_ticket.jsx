@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import AppBottomNav from '../../components/AppBottomNav';
 import { getOrders, getAuthHeaders } from '../../services/ecommerceService';
 import { getAffiliateApp } from '../../services/affiliateSessionStore';
@@ -12,7 +12,7 @@ export function RaiseATicket({ onNavigate, onBack }) {
   const [proofs, setProofs] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [isSubmittingTicket, setIsSubmittingTicket] = useState(false);
-  const [toastMessage, setToastMessage] = useState(null);
+  const [, setToastMessage] = useState(null);
   const fileInputRef = useRef(null);
 
   // Fetch real user tickets directly from PostgreSQL database
@@ -186,7 +186,7 @@ export function RaiseATicket({ onNavigate, onBack }) {
           } else {
             botResponse = `📦 Order Tracking: All platform orders are tracked via multi-day milestone checkpoints (Hub -> In Transit -> Delivery Hub -> Out for Delivery). Check the 'My Orders' section for live courier updates.`;
           }
-        } catch (err) {
+        } catch {
           botResponse = `📦 Order Tracking: You can check live status and courier tracking anytime by visiting the 'My Orders' tab in your profile.`;
         }
       }

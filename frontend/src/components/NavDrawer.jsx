@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { auth } from '../utils/firebase';
 import { signOut } from 'firebase/auth';
@@ -205,7 +205,7 @@ export default function NavDrawer({ isOpen, onClose, role = 'reseller', isCustom
           <button
             onClick={async () => {
               onClose();
-              try { await signOut(auth); } catch (e) { }
+              try { await signOut(auth); } catch { /* ignore */ }
               logoutCustomer();
               navigate('/user/login');
             }}

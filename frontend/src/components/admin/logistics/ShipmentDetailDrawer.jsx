@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   X,
   Truck,
@@ -71,7 +71,7 @@ export default function ShipmentDetailDrawer({ shipmentId, onClose, onUpdated })
         const allowed = NEXT_STATUS_OPTIONS[res.data.status] || [];
         setNextStatus(allowed[0] || '');
       }
-    } catch (err) {
+    } catch {
       toast.error('Failed to load shipment details');
     } finally {
       setLoading(false);
@@ -79,7 +79,7 @@ export default function ShipmentDetailDrawer({ shipmentId, onClose, onUpdated })
   };
 
   useEffect(() => {
-    if (shipmentId) loadDetails();
+    if (shipmentId) Promise.resolve().then(() => loadDetails());
   }, [shipmentId]);
 
   const handleStatusUpdate = async (e) => {

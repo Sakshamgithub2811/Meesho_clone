@@ -13,7 +13,7 @@ try {
   } else if (typeof window !== 'undefined' && window.performance?.navigation?.type === 1) {
     isPageReload = true;
   }
-} catch (e) {
+} catch {
   isPageReload = false;
 }
 
@@ -21,7 +21,7 @@ try {
 if (isPageReload) {
   try {
     sessionStorage.removeItem(STORAGE_KEY);
-  } catch (e) {}
+  } catch { /* ignore */ }
 }
 
 let inMemoryApp = null;
@@ -32,7 +32,7 @@ try {
       inMemoryApp = JSON.parse(stored);
     }
   }
-} catch (e) {}
+} catch { /* ignore */ }
 
 const listeners = new Set();
 
@@ -44,7 +44,7 @@ export function getDropshipperApp() {
       inMemoryApp = JSON.parse(stored);
       return inMemoryApp;
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -56,11 +56,11 @@ export function saveDropshipperApp(app) {
     } else {
       sessionStorage.removeItem(STORAGE_KEY);
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
   listeners.forEach((listener) => {
     try {
       listener(inMemoryApp);
-    } catch (e) {}
+    } catch { /* ignore */ }
   });
 }
 

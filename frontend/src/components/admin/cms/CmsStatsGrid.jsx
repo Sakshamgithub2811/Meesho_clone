@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { FileText, CheckCircle2, FileEdit, Globe } from 'lucide-react';
 

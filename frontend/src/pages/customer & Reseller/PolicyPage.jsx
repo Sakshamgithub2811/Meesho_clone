@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useParams, useSearchParams, useLocation, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { API_BASE } from '../../config/apiConfig';
@@ -63,7 +63,7 @@ export default function PolicyPage() {
           setPage(null);
           document.title = `${defaultTitle} | MShoppy`;
         }
-      } catch (_) {
+      } catch {
         if (isMounted) setPage(null);
       } finally {
         if (isMounted) setLoading(false);

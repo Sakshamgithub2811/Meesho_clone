@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import { toast } from 'sonner';
 import { auth } from '../../utils/firebase';
@@ -104,14 +104,16 @@ export default function DropshipperKYCRegister({ onNavigate = () => {}, onBack }
   useEffect(() => {
     // 1. Prefill basic fields if user is logged in
     if (currentUser) {
-      setFormData((prev) => ({
-        ...prev,
-        proprietorName: currentUser.fullName || prev.proprietorName,
-        email: currentUser.email || prev.email,
-        phone: currentUser.phone || prev.phone,
-        brandName: currentUser.storeName || prev.brandName,
-        accountHolder: currentUser.fullName || prev.accountHolder,
-      }));
+      Promise.resolve().then(() => {
+        setFormData((prev) => ({
+          ...prev,
+          proprietorName: currentUser.fullName || prev.proprietorName,
+          email: currentUser.email || prev.email,
+          phone: currentUser.phone || prev.phone,
+          brandName: currentUser.storeName || prev.brandName,
+          accountHolder: currentUser.fullName || prev.accountHolder,
+        }));
+      });
     }
 
     // 2. Fetch live status from backend if uid available
@@ -119,7 +121,7 @@ export default function DropshipperKYCRegister({ onNavigate = () => {}, onBack }
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.dropshipperId;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();
@@ -158,8 +160,10 @@ export default function DropshipperKYCRegister({ onNavigate = () => {}, onBack }
         .catch((e) => console.warn('Could not fetch remote KYC status:', e.message));
     }
 
-    const app = getDropshipperApp();
-    if (app) setExistingApp(app);
+    Promise.resolve().then(() => {
+      const app = getDropshipperApp();
+      if (app) setExistingApp(app);
+    });
     const unsubscribe = subscribeDropshipperApp((updatedApp) => {
       if (updatedApp) setExistingApp(updatedApp);
     });
@@ -171,7 +175,7 @@ export default function DropshipperKYCRegister({ onNavigate = () => {}, onBack }
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.dropshipperId;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();
@@ -194,8 +198,10 @@ export default function DropshipperKYCRegister({ onNavigate = () => {}, onBack }
         }
       }).catch(() => {});
     }
-    const app = getDropshipperApp();
-    if (app) setExistingApp(app);
+    Promise.resolve().then(() => {
+      const app = getDropshipperApp();
+      if (app) setExistingApp(app);
+    });
     showToast('Live KYC status updated from desk!');
   };
 
@@ -397,7 +403,7 @@ export default function DropshipperKYCRegister({ onNavigate = () => {}, onBack }
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.dropshipperId;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();

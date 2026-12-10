@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { getWishlist, toggleWishlist as apiToggleWishlist, getProducts, getCart } from '../../services/ecommerceService';
 import AppBottomNav from '../../components/AppBottomNav';
 
@@ -7,8 +7,8 @@ export default function HomeUserReseller({ onNavigate = () => {} }) {
   const [wishlist, setWishlist] = useState({});
   const [products, setProducts] = useState([]);
   const [cartCount, setCartCount] = useState(0);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -42,7 +42,7 @@ export default function HomeUserReseller({ onNavigate = () => {} }) {
         } else if (Array.isArray(cart?.items)) {
           setCartCount(cart.items.reduce((sum, it) => sum + (it.quantity || 1), 0));
         }
-      } catch (e) {}
+      } catch { /* ignore */ }
     }
     loadData();
   }, []);

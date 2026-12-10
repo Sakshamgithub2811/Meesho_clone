@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Image, CheckCircle2, Eye, MousePointerClick } from 'lucide-react';
 

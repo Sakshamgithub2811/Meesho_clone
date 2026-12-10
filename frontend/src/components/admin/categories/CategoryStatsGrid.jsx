@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Layers, Package, GitBranch, FolderTree, Clock } from 'lucide-react';
 

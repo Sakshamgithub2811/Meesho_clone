@@ -1,18 +1,15 @@
-import React from 'react';
 import DataTable from '../../common/DataTable';
 import {
   Edit2,
   Trash2,
-  Layers,
   Package,
   FolderOpen,
   FolderTree,
   GitBranch,
   CornerDownRight,
-  AlertTriangle,
   Check,
   XCircle,
-  Clock,
+  Clock
 } from 'lucide-react';
 
 export default function CategoriesTable({

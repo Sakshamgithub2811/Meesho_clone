@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, Sparkles, Loader2, Check, RefreshCw } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { X, Sparkles, Loader2, Check } from 'lucide-react';
 
 export default function CouponFormModal({
   isOpen,
@@ -26,49 +26,51 @@ export default function CouponFormModal({
   const [errors, setErrors] = useState({});
 
   useEffect(() => {
-    if (initialData) {
-      // Format expiry date for input type="date"
-      let expFormatted = '';
-      if (initialData.expiresAt) {
-        try {
-          expFormatted = new Date(initialData.expiresAt).toISOString().split('T')[0];
-        } catch {
-          expFormatted = '';
+    Promise.resolve().then(() => {
+      if (initialData) {
+        // Format expiry date for input type="date"
+        let expFormatted = '';
+        if (initialData.expiresAt) {
+          try {
+            expFormatted = new Date(initialData.expiresAt).toISOString().split('T')[0];
+          } catch {
+            expFormatted = '';
+          }
         }
+
+        setFormData({
+          code: initialData.code || '',
+          title: initialData.title || '',
+          description: initialData.description || '',
+          type: initialData.type || 'FLAT',
+          value: initialData.value ?? '',
+          minOrder: initialData.minOrder ?? '199',
+          maxDiscount: initialData.maxDiscount ?? '',
+          expiresAt: expFormatted,
+          usageLimit: initialData.usageLimit ?? '500',
+          isActive: initialData.isActive !== false,
+        });
+      } else {
+        // Default expiry date: 30 days from now
+        const thirtyDays = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+          .toISOString()
+          .split('T')[0];
+
+        setFormData({
+          code: '',
+          title: '',
+          description: '',
+          type: 'FLAT',
+          value: '',
+          minOrder: '199',
+          maxDiscount: '',
+          expiresAt: thirtyDays,
+          usageLimit: '500',
+          isActive: true,
+        });
       }
-
-      setFormData({
-        code: initialData.code || '',
-        title: initialData.title || '',
-        description: initialData.description || '',
-        type: initialData.type || 'FLAT',
-        value: initialData.value ?? '',
-        minOrder: initialData.minOrder ?? '199',
-        maxDiscount: initialData.maxDiscount ?? '',
-        expiresAt: expFormatted,
-        usageLimit: initialData.usageLimit ?? '500',
-        isActive: initialData.isActive !== false,
-      });
-    } else {
-      // Default expiry date: 30 days from now
-      const thirtyDays = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-        .toISOString()
-        .split('T')[0];
-
-      setFormData({
-        code: '',
-        title: '',
-        description: '',
-        type: 'FLAT',
-        value: '',
-        minOrder: '199',
-        maxDiscount: '',
-        expiresAt: thirtyDays,
-        usageLimit: '500',
-        isActive: true,
-      });
-    }
-    setErrors({});
+      setErrors({});
+    });
   }, [initialData, isOpen]);
 
   if (!isOpen) return null;

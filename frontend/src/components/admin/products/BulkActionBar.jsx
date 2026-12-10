@@ -1,4 +1,3 @@
-import React from 'react';
 import { CheckCircle2, EyeOff, Trash2, X, Loader2, Check, XCircle } from 'lucide-react';
 import { Button } from '../../ui/button';
 

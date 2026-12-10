@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { auth } from '../../../utils/firebase';
@@ -66,7 +66,7 @@ export default function AdminSettingsManagement() {
   };
 
   useEffect(() => {
-    fetchSettings();
+    Promise.resolve().then(() => fetchSettings());
   }, [currentUser]);
 
   const handleChange = (field, value) => {

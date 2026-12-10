@@ -1,6 +1,5 @@
-import React from 'react';
 import { Card } from '../ui/card';
-import { RefreshCw, FileText } from 'lucide-react';
+import { FileText } from 'lucide-react';
 
 /**
  * Universal Reusable DataTable Component

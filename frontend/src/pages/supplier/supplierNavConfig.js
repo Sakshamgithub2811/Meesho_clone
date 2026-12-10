@@ -209,12 +209,12 @@ export function getStoredSupplierSubRole() {
             return u.supplierRole;
           }
         }
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
 
     const role = localStorage.getItem(SUBROLE_STORAGE_KEY);
     if (role && SUPPLIER_ROLES[role]) return role;
-  } catch (_) {}
+  } catch { /* ignore */ }
   return 'OWNER';
 }
 
@@ -228,7 +228,7 @@ export function setStoredSupplierSubRole(role) {
       window.dispatchEvent(new CustomEvent('supplier_subrole_changed', { detail: role }));
       return true;
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   return false;
 }
 
@@ -242,7 +242,7 @@ export function getStoredSupplierPermissions() {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -256,7 +256,7 @@ export function setStoredSupplierPermissions(permissions) {
       window.dispatchEvent(new CustomEvent('supplier_permissions_changed', { detail: permissions }));
       return true;
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   return false;
 }
 

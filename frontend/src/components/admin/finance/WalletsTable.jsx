@@ -1,8 +1,7 @@
-import React from 'react';
 import DataTable from '../../common/DataTable';
 import RoleBadge from '../../common/RoleBadge';
 import { Button } from '../../ui/button';
-import { Wallet, Settings, Building2, Phone } from 'lucide-react';
+import { Wallet, Settings, Building2 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '../../ui/avatar';
 
 export default function WalletsTable({

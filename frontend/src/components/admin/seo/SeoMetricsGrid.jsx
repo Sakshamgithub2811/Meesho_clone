@@ -1,4 +1,3 @@
-import React from 'react';
 import { Globe, Package, FolderTree, FileText, Layers } from 'lucide-react';
 import StatCard from '../../common/StatCard';
 

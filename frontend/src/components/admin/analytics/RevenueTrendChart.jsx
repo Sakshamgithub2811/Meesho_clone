@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '../../ui/card';
-import { TrendingUp, Calendar, ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 
 export default function RevenueTrendChart({ trends = [] }) {
   const [activeIdx, setActiveIdx] = useState(trends.length - 1);

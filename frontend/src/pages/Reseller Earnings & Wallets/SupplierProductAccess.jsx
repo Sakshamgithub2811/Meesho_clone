@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -587,41 +587,43 @@ export default function SupplierProductAccess({ onNavigate, onBack }) {
 
   // Auto-clean any legacy or mock Sharma data on mount
   useEffect(() => {
-    try {
-      const sess = localStorage.getItem('meesho_dropshipper_session');
-      if (sess) {
-        const p = JSON.parse(sess);
-        if (p.brandName?.toLowerCase().includes('sharma') || p.storeUrl?.toLowerCase().includes('sharma') || p.name?.toLowerCase().includes('rajesh')) {
-          p.name = 'Aura Trends';
-          p.brandName = 'Aura Trends';
-          p.storeUrl = 'https://auratrends.shop';
-          p.platform = 'Shopify';
-          localStorage.setItem('meesho_dropshipper_session', JSON.stringify(p));
-          setSession(p);
+    Promise.resolve().then(() => {
+      try {
+        const sess = localStorage.getItem('meesho_dropshipper_session');
+        if (sess) {
+          const p = JSON.parse(sess);
+          if (p.brandName?.toLowerCase().includes('sharma') || p.storeUrl?.toLowerCase().includes('sharma') || p.name?.toLowerCase().includes('rajesh')) {
+            p.name = 'Aura Trends';
+            p.brandName = 'Aura Trends';
+            p.storeUrl = 'https://auratrends.shop';
+            p.platform = 'Shopify';
+            localStorage.setItem('meesho_dropshipper_session', JSON.stringify(p));
+            setSession(p);
+          }
         }
-      }
-      const st = localStorage.getItem('meesho_connected_store');
-      if (st) {
-        const sp = JSON.parse(st);
-        if (sp.storeName?.toLowerCase().includes('sharma') || sp.storeUrl?.toLowerCase().includes('sharma')) {
-          sp.storeName = 'Aura Trends';
-          sp.storeUrl = 'auratrends.shop';
-          sp.fullStoreUrl = 'https://auratrends.shop';
-          sp.platform = 'Shopify';
-          localStorage.setItem('meesho_connected_store', JSON.stringify(sp));
-          setConnectedStore((prev) => ({ ...prev, ...sp }));
+        const st = localStorage.getItem('meesho_connected_store');
+        if (st) {
+          const sp = JSON.parse(st);
+          if (sp.storeName?.toLowerCase().includes('sharma') || sp.storeUrl?.toLowerCase().includes('sharma')) {
+            sp.storeName = 'Aura Trends';
+            sp.storeUrl = 'auratrends.shop';
+            sp.fullStoreUrl = 'https://auratrends.shop';
+            sp.platform = 'Shopify';
+            localStorage.setItem('meesho_connected_store', JSON.stringify(sp));
+            setConnectedStore((prev) => ({ ...prev, ...sp }));
+          }
         }
+      } catch (e) {
+        console.error(e);
       }
-    } catch (e) {
-      console.error(e);
-    }
+    });
   }, []);
 
   const [syncedProducts, setSyncedProducts] = useState(() => {
     try {
       const saved = localStorage.getItem('meesho_synced_products');
       if (saved) return JSON.parse(saved);
-    } catch {}
+    } catch { /* ignore */ }
     return {
       1: {
         synced: true,
@@ -645,7 +647,7 @@ export default function SupplierProductAccess({ onNavigate, onBack }) {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       try {
         localStorage.setItem('meesho_synced_products', JSON.stringify(next));
-      } catch {}
+      } catch { /* ignore */ }
       return next;
     });
   };
@@ -675,7 +677,6 @@ export default function SupplierProductAccess({ onNavigate, onBack }) {
   const [storePreviewProduct, setStorePreviewProduct] = useState(null);
   const [previewImageIndex, setPreviewImageIndex] = useState(0);
   const [previewSelectedSize, setPreviewSelectedSize] = useState('M');
-  const [previewQuantity, setPreviewQuantity] = useState(1);
 
   const handleOpenStorePreview = (prod) => {
     setStorePreviewProduct(prod);

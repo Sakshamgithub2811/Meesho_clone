@@ -1,6 +1,6 @@
 const PLACEHOLDER_IMAGE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 500' width='400' height='500'%3E%3Crect width='400' height='500' fill='%23f8fafc'/%3E%3Cpath d='M160 180v-30c0-22.1 17.9-40 40-40s40 17.9 40 40v30h30l20 180H110l20-180h30zm20 0h40v-30c0-11-9-20-20-20s-20 9-20 20v30z' fill='%23cbd5e1'/%3E%3C/svg%3E";
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import {
   getProductById,
@@ -14,7 +14,6 @@ import { useCart } from '../../hooks/useCart';
 import { getAffiliateApp } from '../../services/affiliateSessionStore';
 import { buildAffiliateProductUrl, getAffiliateMarginFromParams } from '../../utils/affiliateLinkHelper';
 import QuickEmailOtpModal from '../../components/auth/QuickEmailOtpModal';
-import { toast } from 'sonner';
 
 // Category-specific variant configuration & labels
 const CATEGORY_META = {
@@ -175,7 +174,7 @@ const resolveColorHex = (colorName) => {
  * Intelligent helper to dynamically resolve 'Ideal For' / target audience
  * based on product category, title, subcategory, and attributes.
  */
-export const getProductIdealFor = (product) => {
+const getProductIdealFor = (product) => {
   if (!product) return 'Unisex';
   if (product.gender) {
     const g = String(product.gender).trim().toLowerCase();
@@ -267,7 +266,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
       const catProds = JSON.parse(localStorage.getItem('mshoppy_cached_catalog_prods') || '[]');
       const foundCat = catProds.find(p => p.id === productId);
       if (foundCat) return foundCat;
-    } catch (_) { }
+    } catch { /* ignore */ }
     return null;
   });
   const [loading, setLoading] = useState(() => !product);
@@ -284,8 +283,6 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     return Array.isArray(product?.colors) && product.colors.length > 0 ? product.colors[0] : '';
   });
   const { cartCount, addItem } = useCart();
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
   const [addingToCart, setAddingToCart] = useState(false);
   const [showImageZoom, setShowImageZoom] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
@@ -317,15 +314,16 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
   }, [product?.originalPrice, product?.price, product?.discountPercentage, affiliateMargin, effectivePrice]);
 
   // Parse multi-variant matrix if available (must be at top level before any conditional returns)
+  const rawVariants = product?.variants;
   const variants = useMemo(() => {
-    if (!product?.variants) return [];
-    if (Array.isArray(product.variants)) return product.variants;
+    if (!rawVariants) return [];
+    if (Array.isArray(rawVariants)) return rawVariants;
     try {
-      return JSON.parse(product.variants);
+      return JSON.parse(rawVariants);
     } catch {
       return [];
     }
-  }, [product?.variants]);
+  }, [rawVariants]);
 
   // Match active variant based on selected color and size
   const activeVariant = useMemo(() => {
@@ -360,7 +358,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     }
     if (product.attributes && typeof product.attributes === 'object' && !Array.isArray(product.attributes)) {
       const customEntries = Object.entries(product.attributes)
-        .filter(([k, v]) => Boolean(v))
+        .filter(([, v]) => Boolean(v))
         .map(([k, v]) => ({ label: k, value: String(v) }));
       if (customEntries.length > 0) return customEntries;
     }
@@ -577,7 +575,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
         setShowBackInStockModal(false);
         setStockNotifySubmitted(false);
       }, 2500);
-    } catch (_) {
+    } catch {
       triggerToast('Alert saved successfully!');
       setShowBackInStockModal(false);
     } finally {
@@ -591,7 +589,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
       if (affApp?.referralCode) return affApp.referralCode;
       const cust = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
       if (cust?.fullName) return (cust.fullName.slice(0, 5).toUpperCase() + 'AFF');
-    } catch (e) { }
+    } catch { /* ignore */ }
     return 'MSHOPPYAFF';
   };
 
@@ -606,7 +604,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
 
   const handleShareToWhatsApp = (mode = shareMode) => {
     if (!product) return;
-    let msg = '';
+    let msg;
     const shareUrl = window.location.href;
     if (isResellerMode) {
       if (mode === 'images-only') {
@@ -645,7 +643,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
           return String(parsed.pincode).trim();
         }
       }
-    } catch (e) { }
+    } catch { /* ignore */ }
     return '';
   });
 
@@ -666,7 +664,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
       if (pin) {
         return `Available for ${pin}`;
       }
-    } catch (e) { }
+    } catch { /* ignore */ }
     return null;
   });
 
@@ -676,7 +674,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
   // ── INLINE RATINGS & REVIEWS STATE ───────────────────────────
   const [productReviews, setProductReviews] = useState([]);
   const [reviewsBreakdown, setReviewsBreakdown] = useState({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
-  const [customerReviewPhotos, setCustomerReviewPhotos] = useState([]);
+  const [, setCustomerReviewPhotos] = useState([]);
   const [visibleReviewsCount, setVisibleReviewsCount] = useState(3);
   const [reviewFilter, setReviewFilter] = useState('All');
   const [helpfulClicked, setHelpfulClicked] = useState(new Set());
@@ -696,7 +694,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     ];
     try {
       navigator.clipboard?.writeText(lines.join('\n'));
-    } catch (_) { }
+    } catch { /* ignore */ }
     setCopiedHighlights(true);
     setTimeout(() => setCopiedHighlights(false), 2500);
   };
@@ -743,7 +741,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     setDeliveryEstimate(`Available for ${cleanPin}`);
     try {
       localStorage.setItem('mshoppy_user_pincode', cleanPin);
-    } catch (err) { }
+    } catch { /* ignore */ }
     triggerToast(`✓ Delivery available for pincode ${cleanPin}! Free Delivery & COD active.`);
   };
 
@@ -787,7 +785,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
                 setIsWishlisted(true);
               }
             }
-          } catch (e) { }
+          } catch { /* ignore */ }
 
           getWishlist().then(wish => {
             if (isMounted && Array.isArray(wish)) {
@@ -868,7 +866,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
             };
             const newHistory = [currentEntry, ...validHistory].slice(0, 12);
             localStorage.setItem('mshoppy_recently_viewed', JSON.stringify(newHistory));
-          } catch (err) { }
+          } catch { /* ignore */ }
         }
       } catch (err) {
         console.error("Error loading product detail:", err);
@@ -925,7 +923,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
       const token = localStorage.getItem('mshoppy_customer_token');
       if (token && raw) return true;
       return false;
-    } catch (e) {
+    } catch {
       return false;
     }
   };
@@ -991,11 +989,6 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     }
   };
 
-  const handleShareProduct = () => {
-    if (!product) return;
-    setShowShareModal(true);
-  };
-
   const handleWishlistToggle = async () => {
     if (!product) return;
     const nextState = !isWishlisted;
@@ -1003,7 +996,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     try {
       await toggleWishlist(product.id, product);
       triggerToast(nextState ? 'Saved to Wishlist ❤️' : 'Removed from Wishlist');
-    } catch (e) {
+    } catch {
       triggerToast(nextState ? 'Saved to Wishlist ❤️' : 'Removed from Wishlist');
     }
   };
@@ -1058,12 +1051,6 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
     : [];
 
   // Size chart is only relevant for wearable apparel/footwear with true sizing
-  const showSizeChartBtn = Boolean(
-    catMeta.hasSizeChart &&
-    sizes.length > 0 &&
-    !sizes.every((s) => s.toLowerCase().includes('pack') || s.toLowerCase().includes('ml'))
-  );
-
   const isProductUnavailable = Boolean(
     product && (product.isDeleted === true || product.isActive === false)
   );
@@ -1117,20 +1104,20 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
 
     // Realistic proportional distribution matching total ratings & rating score (exact Meesho behavior)
     const r = rawRating;
-    let p5, p4, p3, p2, p1;
+    let p5, p4, p3, p2;
     if (r >= 4.7) {
-      p5 = 0.74; p4 = 0.18; p3 = 0.05; p2 = 0.02; p1 = 0.01;
+      p5 = 0.74; p4 = 0.18; p3 = 0.05; p2 = 0.02;
     } else if (r >= 4.4) {
-      p5 = 0.60; p4 = 0.26; p3 = 0.09; p2 = 0.03; p1 = 0.02;
+      p5 = 0.60; p4 = 0.26; p3 = 0.09; p2 = 0.03;
     } else if (r >= 4.0) {
-      p5 = 0.46; p4 = 0.32; p3 = 0.13; p2 = 0.05; p1 = 0.04;
+      p5 = 0.46; p4 = 0.32; p3 = 0.13; p2 = 0.05;
     } else if (r >= 3.7) {
       // Exactly like Meesho reference: 3.7★ with 2570 ratings (~39.3% 5★, ~23.1% 4★, ~18.5% 3★, ~6.8% 2★, ~12.3% 1★)
-      p5 = 0.393; p4 = 0.231; p3 = 0.185; p2 = 0.068; p1 = 0.123;
+      p5 = 0.393; p4 = 0.231; p3 = 0.185; p2 = 0.068;
     } else if (r >= 3.5) {
-      p5 = 0.30; p4 = 0.28; p3 = 0.22; p2 = 0.11; p1 = 0.09;
+      p5 = 0.30; p4 = 0.28; p3 = 0.22; p2 = 0.11;
     } else {
-      p5 = 0.20; p4 = 0.20; p3 = 0.25; p2 = 0.20; p1 = 0.15;
+      p5 = 0.20; p4 = 0.20; p3 = 0.25; p2 = 0.20;
     }
 
     const c5 = Math.round(total * p5);
@@ -1709,7 +1696,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
                       try {
                         const u = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
                         if (u?.email && !u.email.endsWith('@customer.meesho')) setStockNotifyEmail(u.email);
-                      } catch (_) {}
+                      } catch { /* ignore */ }
                       setShowBackInStockModal(true);
                     }}
                     className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-xs shrink-0 cursor-pointer transition-colors flex items-center gap-1.5"
@@ -2504,7 +2491,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
                     try {
                       localStorage.removeItem('mshoppy_recently_viewed');
                       setRecentSearches([]);
-                    } catch (_) { }
+                    } catch { /* ignore */ }
                   }}
                   className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer font-medium"
                 >
@@ -2608,7 +2595,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
                 try {
                   const u = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
                   if (u?.email && !u.email.endsWith('@customer.meesho')) setStockNotifyEmail(u.email);
-                } catch (_) {}
+                } catch { /* ignore */ }
                 setShowBackInStockModal(true);
               }}
               className="px-3.5 py-3.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-2xl shadow-md shrink-0 cursor-pointer flex items-center gap-1 transition-colors"
@@ -3160,7 +3147,7 @@ export default function ProductDetail({ onNavigate = () => { }, onBack }) {
 
             <div className="flex items-center gap-3 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200/60">
               <img
-                src={mainImage || (product?.images && product.images[0])}
+                src={images[selectedImageIndex] || images[0] || (product?.images && product.images[0])}
                 alt={product?.title}
                 className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
               />

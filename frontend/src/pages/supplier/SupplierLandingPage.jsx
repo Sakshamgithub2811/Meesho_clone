@@ -1,30 +1,18 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Sparkles,
   ShieldCheck,
   CheckCircle2,
   ArrowRight,
-  TrendingUp,
-  IndianRupee,
-  Truck,
   RotateCcw,
   Clock,
-  Layers,
   Store,
-  Phone,
-  HelpCircle,
-  PackageCheck,
-  BarChart3,
   Award,
-  Zap,
   ChevronDown,
   ChevronUp,
   Percent,
-  Calculator,
-  Building2,
-  Lock,
-  ExternalLink
+  Calculator
 } from 'lucide-react';
 
 const CATEGORY_MARGIN_DATA = {
@@ -94,7 +82,7 @@ export default function SupplierLandingPage({ onNavigate }) {
     if (cleanPhone) {
       try {
         sessionStorage.setItem('mshoppy_supplier_prefill_phone', cleanPhone);
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
     handleNav('/supplier/auth/register');
   };

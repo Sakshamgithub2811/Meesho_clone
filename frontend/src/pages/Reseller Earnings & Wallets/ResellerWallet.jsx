@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -13,11 +13,11 @@ export default function ResellerWallet() {
   const [balance, setBalance] = useState(0);
   const [pendingAmount, setPendingAmount] = useState(0);
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'pending' | 'paid'
-  const [activeNav, setActiveNav] = useState('earnings');
-  const [toastMessage, setToastMessage] = useState('');
   const [resellerUser, setResellerUser] = useState(null);
   const [orders, setOrders] = useState([]);
   const [deliveredCount, setDeliveredCount] = useState(0);
+  // 2. Transactions Data (Dynamic from live database orders)
+  const [transactions, setTransactions] = useState([]);
 
   // Dynamic Next Payout Date (Upcoming Wednesday)
   const getNextPayoutDate = () => {
@@ -33,11 +33,13 @@ export default function ResellerWallet() {
     // 1. Load from storage immediately
     const session = getStoredReseller();
     if (session) {
-      if (session.user) setResellerUser(session.user);
-      if (session.wallet) {
-        if (typeof session.wallet.balance === 'number') setBalance(session.wallet.balance);
-        if (typeof session.wallet.pendingAmount === 'number') setPendingAmount(session.wallet.pendingAmount);
-      }
+      Promise.resolve().then(() => {
+        if (session.user) setResellerUser(session.user);
+        if (session.wallet) {
+          if (typeof session.wallet.balance === 'number') setBalance(session.wallet.balance);
+          if (typeof session.wallet.pendingAmount === 'number') setPendingAmount(session.wallet.pendingAmount);
+        }
+      });
     }
 
     // 2. Fetch fresh from backend
@@ -92,9 +94,6 @@ export default function ResellerWallet() {
     }).catch(() => {});
   }, []);
 
-  // 2. Transactions Data (Dynamic from live database orders)
-  const [transactions, setTransactions] = useState([]);
-
   // 3. Dynamic Filter Logic
   const filteredTransactions = transactions.filter((tx) => {
     if (activeTab === 'pending') return tx.status === 'Pending';
@@ -102,11 +101,6 @@ export default function ResellerWallet() {
     if (activeTab === 'reversals') return tx.status === 'Reversed';
     return true;
   });
-
-  const showToast = (msg) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(''), 3000);
-  };
 
   // 📥 Real Monthly Report Download
   const handleDownloadReport = () => {

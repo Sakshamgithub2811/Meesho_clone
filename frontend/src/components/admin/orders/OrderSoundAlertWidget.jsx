@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
-import { Volume2, VolumeX, Bell, ShoppingBag, Sparkles, ChevronRight, X } from 'lucide-react';
+import { Volume2, VolumeX, ShoppingBag, Sparkles, ChevronRight, X } from 'lucide-react';
 import { playNewOrderChime } from '../../../utils/webAudioChime';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -109,14 +109,14 @@ export default function OrderSoundAlertWidget({ onNavigateToOrders }) {
           });
         }
       }
-    } catch (err) {
+    } catch {
       // Silent catch to prevent spamming errors on network blips
     }
   };
 
   useEffect(() => {
     // Initial fetch to set baseline
-    pollForNewOrders();
+    Promise.resolve().then(() => pollForNewOrders());
 
     // 12-second heartbeat poll
     timerRef.current = setInterval(pollForNewOrders, 12000);

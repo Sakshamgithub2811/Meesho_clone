@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -71,7 +71,7 @@ export default function AdminCmsManagement() {
 
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
-      fetchPages();
+      Promise.resolve().then(() => fetchPages());
     }
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, Globe, Eye, Code, Sparkles, Check, AlertCircle } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { X, Globe, Eye, Code, Sparkles, Check } from 'lucide-react';
 
 export default function CmsPageModal({
   isOpen,
@@ -21,28 +21,30 @@ export default function CmsPageModal({
   const [autoSlug, setAutoSlug] = useState(true);
 
   useEffect(() => {
-    if (editingPage) {
-      setFormData({
-        title: editingPage.title || '',
-        slug: editingPage.slug || '',
-        content: editingPage.content || '',
-        status: editingPage.status || 'PUBLISHED',
-        metaTitle: editingPage.metaTitle || '',
-        metaDescription: editingPage.metaDescription || '',
-      });
-      setAutoSlug(false);
-    } else {
-      setFormData({
-        title: '',
-        slug: '',
-        content: `<h1>New Page Title</h1>\n<p>Add your clear policy terms or company information here...</p>`,
-        status: 'PUBLISHED',
-        metaTitle: '',
-        metaDescription: '',
-      });
-      setAutoSlug(true);
-    }
-    setActiveTab('editor');
+    Promise.resolve().then(() => {
+      if (editingPage) {
+        setFormData({
+          title: editingPage.title || '',
+          slug: editingPage.slug || '',
+          content: editingPage.content || '',
+          status: editingPage.status || 'PUBLISHED',
+          metaTitle: editingPage.metaTitle || '',
+          metaDescription: editingPage.metaDescription || '',
+        });
+        setAutoSlug(false);
+      } else {
+        setFormData({
+          title: '',
+          slug: '',
+          content: `<h1>New Page Title</h1>\n<p>Add your clear policy terms or company information here...</p>`,
+          status: 'PUBLISHED',
+          metaTitle: '',
+          metaDescription: '',
+        });
+        setAutoSlug(true);
+      }
+      setActiveTab('editor');
+    });
   }, [editingPage, isOpen]);
 
   if (!isOpen) return null;

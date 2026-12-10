@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import { getProductById, submitReview, checkCanReview } from '../../services/ecommerceService';
@@ -15,7 +15,7 @@ export default function WriteAReview({ onNavigate = () => {}, onBack }) {
   const [productData, setProductData] = useState(null);
   const [canReview, setCanReview] = useState(true);
   const [eligibilityChecked, setEligibilityChecked] = useState(false);
-  const [existingReview, setExistingReview] = useState(null);
+  const [, setExistingReview] = useState(null);
 
   // Starts unfilled (0 stars / unselected)
   const [rating, setRating] = useState(0);
@@ -29,8 +29,8 @@ export default function WriteAReview({ onNavigate = () => {}, onBack }) {
   const [reviewTitle, setReviewTitle] = useState('');
   const [reviewText, setReviewText] = useState('');
   const [uploadedPhotos, setUploadedPhotos] = useState([]);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const triggerToast = (msg) => {

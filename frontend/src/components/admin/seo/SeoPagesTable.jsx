@@ -1,4 +1,3 @@
-import React from 'react';
 import { Globe, FileText, ExternalLink } from 'lucide-react';
 import FilterBar from '../../common/FilterBar';
 import DataTable from '../../common/DataTable';

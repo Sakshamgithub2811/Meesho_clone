@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_BASE } from '../../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -87,7 +87,7 @@ export default function AdminCategoriesManagement() {
 
   useEffect(() => {
     if (auth.currentUser || currentUser?.id) {
-      fetchCategories();
+      Promise.resolve().then(() => fetchCategories());
     }
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {
@@ -279,7 +279,7 @@ export default function AdminCategoriesManagement() {
     if (activeTab === 'pending' && cat.status !== 'PENDING') return false;
     if (activeTab === 'approved' && cat.status !== 'APPROVED') return false;
     if (activeTab === 'main' && Boolean(cat.parentId)) return false;
-    if (activeTab === 'sub' && !Boolean(cat.parentId)) return false;
+    if (activeTab === 'sub' && !cat.parentId) return false;
 
     const q = searchTerm.toLowerCase().trim();
     if (!q) return true;

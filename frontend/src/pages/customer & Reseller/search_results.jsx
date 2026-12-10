@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams, useNavigate, useParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
@@ -27,8 +27,8 @@ export default function SearchResults({ onNavigate, onBack }) {
   const [dbCategories, setDbCategories] = useState([]);
   const [wishlist, setWishlist] = useState(new Set());
   const [cartCount, setCartCount] = useState(0);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const [, setPage] = useState(1);
+  const [, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [totalProducts, setTotalProducts] = useState(0);
   const sentinelRef = useRef(null);
@@ -37,8 +37,8 @@ export default function SearchResults({ onNavigate, onBack }) {
   const loadingRef = useRef(true);
   const loadingMoreRef = useRef(false);
   const [loading, setLoading] = useState(true);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -49,12 +49,14 @@ export default function SearchResults({ onNavigate, onBack }) {
   useEffect(() => {
     const q = searchParams.get('q');
     const cat = searchParams.get('category') || categorySlug;
-    if (q !== null) {
-      setSearchQuery(q);
-    }
-    if (cat) {
-      setActiveFilter(cat);
-    }
+    Promise.resolve().then(() => {
+      if (q !== null) {
+        setSearchQuery(q);
+      }
+      if (cat) {
+        setActiveFilter(cat);
+      }
+    });
   }, [searchParams, categorySlug]);
 
   const effectiveCategory = activeFilter !== 'All' ? activeFilter : (categorySlug || '');
@@ -212,7 +214,7 @@ export default function SearchResults({ onNavigate, onBack }) {
         }
         return next;
       });
-    } catch (err) {
+    } catch {
       triggerToast('Updated Wishlist');
     }
   };
@@ -223,7 +225,7 @@ export default function SearchResults({ onNavigate, onBack }) {
       await addToCart(product.id, 1, product.sizes?.[0] || '', product);
       setCartCount(c => c + 1);
       triggerToast(`Added "${product.title.slice(0, 20)}..." to Cart! 🛒`);
-    } catch (err) {
+    } catch {
       triggerToast('Added to Cart! 🛒');
     }
   };

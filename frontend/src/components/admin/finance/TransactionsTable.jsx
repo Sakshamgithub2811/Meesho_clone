@@ -1,4 +1,3 @@
-import React from 'react';
 import DataTable from '../../common/DataTable';
 import TransactionTypeBadge from './TransactionTypeBadge';
 import RoleBadge from '../../common/RoleBadge';

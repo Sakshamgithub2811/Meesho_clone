@@ -1,4 +1,3 @@
-import React from 'react';
 import { Megaphone, Users, ShoppingBag, Store, Truck, RefreshCw } from 'lucide-react';
 import { Button } from '../../ui/button';
 

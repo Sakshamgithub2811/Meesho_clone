@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Package, CheckCircle2, AlertTriangle, Layers, Clock } from 'lucide-react';
 

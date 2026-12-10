@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '../../utils/firebase';
@@ -19,13 +19,15 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
 
   // Sync state if defaultTab prop or location changes
   useEffect(() => {
-    if (defaultTab) {
-      setActiveTab(defaultTab);
-    } else if (location?.pathname?.includes('register')) {
-      setActiveTab('register');
-    } else if (location?.pathname?.includes('login')) {
-      setActiveTab('login');
-    }
+    Promise.resolve().then(() => {
+      if (defaultTab) {
+        setActiveTab(defaultTab);
+      } else if (location?.pathname?.includes('register')) {
+        setActiveTab('register');
+      } else if (location?.pathname?.includes('login')) {
+        setActiveTab('login');
+      }
+    });
   }, [defaultTab, location?.pathname]);
 
   const handleNav = (path) => {
@@ -120,7 +122,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
           if (authErr.code === 'auth/user-not-found' || authErr.code === 'auth/invalid-credential') {
             try {
               userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-            } catch (_) {
+            } catch {
               throw authErr;
             }
           } else {
@@ -196,7 +198,7 @@ export default function SupplierLogin({ onNavigate, onBack, defaultTab }) {
     let prefillPhone = '';
     try {
       prefillPhone = sessionStorage.getItem('mshoppy_supplier_prefill_phone') || '';
-    } catch (_) {}
+    } catch { /* ignore */ }
     return {
       fullName: '',
       phone: prefillPhone,

@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
-import React, { useState } from 'react';
+import { API_V1_BASE } from '../../config/apiConfig';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { loginSuccess, logout } from '../../redux/userSlice';

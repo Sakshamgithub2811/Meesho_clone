@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { History, Bell, ExternalLink, Send } from 'lucide-react';
+import { useState } from 'react';
+import { History, Bell, ExternalLink } from 'lucide-react';
 import FilterBar from '../../common/FilterBar';
 import DataTable from '../../common/DataTable';
 import { exportToCsv } from '../../../utils/csvExporter';

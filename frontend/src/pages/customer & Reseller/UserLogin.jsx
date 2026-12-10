@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { loginSuccess } from '../../redux/userSlice';
@@ -24,7 +24,6 @@ import {
   CheckCircle2,
   RefreshCw,
   AlertCircle,
-  Inbox,
   Eye,
   EyeOff
 } from 'lucide-react';

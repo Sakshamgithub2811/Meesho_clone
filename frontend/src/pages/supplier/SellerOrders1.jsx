@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -11,31 +11,22 @@ import {
   SUPPLIER_ROLES,
   getStoredSupplierSubRole,
   getSupplierMenuForRole,
-  isTabAllowedForRole,
+  isTabAllowedForRole
 } from './supplierNavConfig';
 import {
   ShoppingCart,
   Search,
   RefreshCw,
-  Clock,
   CheckCircle2,
   Truck,
-  XCircle,
   Package,
   Eye,
-  IndianRupee,
-  Filter,
   X,
-  User,
-  MapPin,
-  Calendar,
-  AlertCircle,
   Printer,
   Volume2,
   VolumeX,
   Radio,
   Sparkles,
-  BellRing,
   Download,
   FileSpreadsheet
 } from 'lucide-react';
@@ -48,7 +39,7 @@ import {
   stopOrderChime,
   isSoundAlertEnabled,
   setSoundAlertEnabled,
-  subscribeChimeState,
+  subscribeChimeState
 } from '../../utils/orderSoundChime';
 import { exportOrdersToCsv } from '../../utils/csvExport';
 
@@ -199,7 +190,7 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
   }, []);
 
   useEffect(() => {
-    loadOrders();
+    Promise.resolve().then(() => loadOrders());
   }, [loadOrders]);
 
   // Real-Time Background Radar Polling (Every 8 seconds)
@@ -227,12 +218,12 @@ export default function SellerOrders1({ onNavigate, embedded = false, onNavigate
           }
         };
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
 
     return () => {
       try {
         if (bc) bc.close();
-      } catch (_) {}
+      } catch { /* ignore */ }
     };
   }, [loadOrders]);
 

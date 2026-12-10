@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { loginSuccess, logout } from '../../redux/userSlice';
@@ -21,8 +21,10 @@ export default function RiderPortalAuth() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    setTab(location.pathname.includes('/register') ? 'register' : 'login');
-    setError('');
+    Promise.resolve().then(() => {
+      setTab(location.pathname.includes('/register') ? 'register' : 'login');
+      setError('');
+    });
   }, [location.pathname]);
 
   // Login state

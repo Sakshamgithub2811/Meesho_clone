@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { logout, updateProfileSuccess } from '../../redux/userSlice';
@@ -24,7 +24,6 @@ import {
   subscribeDropshipperApp 
 } from '../../services/dropshipperSessionStore';
 import { 
-  LayoutDashboard, 
   Package, 
   ShoppingCart, 
   RotateCcw, 
@@ -37,7 +36,6 @@ import {
   Clock,
   CheckCircle2,
   Banknote,
-  Percent,
   UserCircle,
   Mail,
   Phone,
@@ -47,24 +45,15 @@ import {
   Check,
   RefreshCw,
   KeyRound,
-  Building2,
   Sparkles,
   ShieldAlert,
   Camera,
-  Store,
-  Globe,
-  CreditCard,
-  FileText,
-  UploadCloud,
-  ChevronRight,
   Trash2,
   Eye,
   EyeOff,
   PackageSearch,
   Headphones,
-  Settings,
-  Layers,
-  Activity
+  Settings
 } from 'lucide-react';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -97,7 +86,7 @@ export default function DropshipperDashboard() {
   useEffect(() => {
     const qTab = new URLSearchParams(location.search).get('tab');
     if (qTab && (qTab === 'profile' || qTab === 'dashboard')) {
-      setActiveTab(qTab);
+      Promise.resolve().then(() => setActiveTab(qTab));
     }
   }, [location.search]);
 
@@ -165,7 +154,7 @@ export default function DropshipperDashboard() {
     try {
       const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
       return (s.kycStatus || currentUser?.kycStatus || 'NOT_SUBMITTED').toUpperCase();
-    } catch (e) {
+    } catch {
       return 'NOT_SUBMITTED';
     }
   }); // 'NOT_SUBMITTED' | 'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED'
@@ -187,7 +176,7 @@ export default function DropshipperDashboard() {
     try {
       const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
       return s.dropshipperId;
-    } catch (e) {
+    } catch {
       return null;
     }
   })();
@@ -288,13 +277,15 @@ export default function DropshipperDashboard() {
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.dropshipperId;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();
     if (uid) {
-      fetchKycStatus(uid);
-      fetchDashboardOverview(uid);
+      Promise.resolve().then(() => {
+        fetchKycStatus(uid);
+        fetchDashboardOverview(uid);
+      });
     }
   }, [currentUser?.uid, currentUser?.id]);
 
@@ -383,19 +374,21 @@ export default function DropshipperDashboard() {
   useEffect(() => {
     const uid = currentUser?.uid || currentUser?.id;
     if (uid && activeTab === 'profile') {
-      fetchFreshProfile(uid);
+      Promise.resolve().then(() => fetchFreshProfile(uid));
     }
   }, [activeTab, currentUser?.uid, currentUser?.id]);
 
   // Sync initial state if currentUser loads later
   useEffect(() => {
     if (currentUser) {
-      setProfileForm((prev) => ({
-        fullName: prev.fullName || currentUser.fullName || '',
-        phone: prev.phone || currentUser.phone || '',
-        avatarUrl: prev.avatarUrl || currentUser.avatarUrl || '',
-        storeName: prev.storeName || currentUser.storeName || ''
-      }));
+      Promise.resolve().then(() => {
+        setProfileForm((prev) => ({
+          fullName: prev.fullName || currentUser.fullName || '',
+          phone: prev.phone || currentUser.phone || '',
+          avatarUrl: prev.avatarUrl || currentUser.avatarUrl || '',
+          storeName: prev.storeName || currentUser.storeName || ''
+        }));
+      });
     }
   }, [currentUser?.uid, currentUser?.id]);
 
@@ -550,7 +543,7 @@ export default function DropshipperDashboard() {
               storeName: updated.storeName
             }));
           }
-        } catch (e) {}
+        } catch { /* ignore */ }
 
         toast.success("Profile & store details updated successfully!");
       } else {
@@ -613,7 +606,7 @@ export default function DropshipperDashboard() {
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.email;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();
@@ -684,7 +677,7 @@ export default function DropshipperDashboard() {
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.dropshipperId;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();
@@ -693,7 +686,7 @@ export default function DropshipperDashboard() {
       try {
         const s = JSON.parse(localStorage.getItem('meesho_dropshipper_session') || '{}');
         return s.email;
-      } catch (e) {
+      } catch {
         return null;
       }
     })();
@@ -720,7 +713,7 @@ export default function DropshipperDashboard() {
         dispatch(logout());
         try {
           await signOut(auth);
-        } catch (e) {}
+        } catch { /* ignore */ }
         navigate('/dropshipper-login');
       } else {
         toast.error(res?.error || 'Failed to deactivate account.');

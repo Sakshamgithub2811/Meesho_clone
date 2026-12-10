@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
@@ -12,27 +12,19 @@ import {
   RefreshCw,
   Search,
   CheckCircle2,
-  AlertTriangle,
   Package,
   ShieldCheck,
-  Percent,
-  Clock,
   ArrowRight,
   X,
   FileCheck2,
   Eye,
   Camera,
   ShieldAlert,
-  ExternalLink,
   Image as ImageIcon,
   User,
-  MapPin,
   Truck,
   Download,
-  UploadCloud,
-  FileText,
-  AlertCircle,
-  Sparkles
+  UploadCloud
 } from 'lucide-react';
 import { exportReturnsToCsv } from '../../utils/csvExport';
 
@@ -117,7 +109,7 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
   }, []);
 
   useEffect(() => {
-    loadReturnsData();
+    Promise.resolve().then(() => loadReturnsData());
   }, [loadReturnsData]);
 
   // Load SPF Claims from PostgreSQL store_spf_claims
@@ -137,7 +129,7 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
   }, []);
 
   useEffect(() => {
-    loadSpfClaims();
+    Promise.resolve().then(() => loadSpfClaims());
   }, [loadSpfClaims]);
 
   const handleTabChange = (tabId) => {
@@ -174,7 +166,7 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
         setSelectedClaim((prev) => (prev ? { ...prev, rtoStatus: 'REFUNDED', orderStatus: 'RETURNED' } : null));
       }
       toast.success('Return accepted and item marked as received in warehouse');
-    } catch (err) {
+    } catch {
       toast.error('Failed to update return status');
     } finally {
       setActionLoadingId(null);
@@ -488,11 +480,11 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
                         <td className="py-4 px-5">
                           <p className="font-mono font-bold text-slate-900">#{displayId}</p>
                           <span className="text-[11px] text-slate-400">
-                            {new Date(ord.createdAt || Date.now()).toLocaleDateString('en-IN', {
+                            {ord.createdAt ? new Date(ord.createdAt).toLocaleDateString('en-IN', {
                               day: 'numeric',
                               month: 'short',
                               year: 'numeric'
-                            })}
+                            }) : '—'}
                           </span>
                         </td>
 
@@ -908,11 +900,11 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
                     Claim #{String(selectedClaim.orderId || selectedClaim.id || '').slice(-8).toUpperCase()}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Logged on {new Date(selectedClaim.createdAt || Date.now()).toLocaleDateString('en-IN', {
+                    Logged on {selectedClaim.createdAt ? new Date(selectedClaim.createdAt).toLocaleDateString('en-IN', {
                       day: 'numeric',
                       month: 'long',
                       year: 'numeric'
-                    })} • Status: <span className="font-bold text-slate-800">{selectedClaim.rtoStatus || selectedClaim.orderStatus}</span>
+                    }) : '—'} • Status: <span className="font-bold text-slate-800">{selectedClaim.rtoStatus || selectedClaim.orderStatus}</span>
                   </p>
                 </div>
                 <button

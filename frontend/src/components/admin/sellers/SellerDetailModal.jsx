@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   X,
   Store,
-  Mail,
-  Phone,
   Building2,
   CreditCard,
   Package,
@@ -12,7 +10,6 @@ import {
   Calendar,
   Sparkles,
   RefreshCw,
-  ExternalLink,
   ShieldCheck
 } from 'lucide-react';
 import SellerStatusBadge from './SellerStatusBadge';
@@ -26,9 +23,9 @@ export default function SellerDetailModal({
   actionLoading,
   formatCurrency
 }) {
-  if (!seller) return null;
+  const [selectedTier, setSelectedTier] = useState(seller?.tier || 'Silver');
 
-  const [selectedTier, setSelectedTier] = useState(seller.tier || 'Silver');
+  if (!seller) return null;
 
   const bank = seller.bankDetails || {};
   const products = seller.recentProducts || [];

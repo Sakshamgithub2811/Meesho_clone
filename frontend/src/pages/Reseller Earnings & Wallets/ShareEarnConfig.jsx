@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -85,7 +85,7 @@ export default function ShareEarnConfig() {
       if (affApp?.referralCode) return affApp.referralCode;
       const cust = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
       if (cust?.fullName) return (cust.fullName.slice(0, 5).toUpperCase() + 'AFF');
-    } catch (e) {}
+    } catch { /* ignore */ }
     return 'MSHOPPYAFF';
   };
 
@@ -97,7 +97,7 @@ export default function ShareEarnConfig() {
   });
 
   const handleShareToWhatsApp = () => {
-    let msg = '';
+    let msg;
     if (shareMode === 'images') {
       msg = `📸 *${activeProduct.title}*!\n\n✨ Premium Quality Fabric with Exquisite Craftsmanship.\n👉 Direct Online Booking: ${orderLink}\n\nReply directly with your address to book!`;
     } else if (shareMode === 'desc') {

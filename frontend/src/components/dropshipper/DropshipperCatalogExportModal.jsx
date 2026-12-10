@@ -2,19 +2,9 @@ import { useState, useMemo } from 'react';
 import {
   X,
   Download,
-  Store,
-  Layers,
-  Sparkles,
-  Percent,
-  CheckCircle2,
   HelpCircle,
-  ExternalLink,
   ChevronRight,
-  TrendingUp,
-  FileSpreadsheet,
-  Package,
-  ShoppingBag,
-  ArrowRight
+  Package
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -40,7 +30,7 @@ export default function DropshipperCatalogExportModal({
   const [customFixed, setCustomFixed] = useState('250');
   const [roundTo99, setRoundTo99] = useState(true);
   const [includeMrpDiscount, setIncludeMrpDiscount] = useState(true);
-  const [mrpMarkupPct, setMrpMarkupPct] = useState('40');
+  const [mrpMarkupPct] = useState('40');
   const [showGuide, setShowGuide] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 

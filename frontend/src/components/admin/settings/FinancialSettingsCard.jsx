@@ -1,4 +1,3 @@
-import React from 'react';
 import { Percent, Wallet, Info } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../ui/card';
 import { Input } from '../../ui/input';

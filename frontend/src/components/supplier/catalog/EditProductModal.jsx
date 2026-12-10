@@ -1,4 +1,3 @@
-import React from 'react';
 import { X, UploadCloud, IndianRupee } from 'lucide-react';
 
 export default function EditProductModal({

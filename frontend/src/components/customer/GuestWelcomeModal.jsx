@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { LogIn, ShoppingBag, ArrowRight, X, Sparkles, Tag, Truck, ShieldCheck } from 'lucide-react';
 
 /**

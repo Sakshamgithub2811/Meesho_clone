@@ -1,5 +1,5 @@
-import { API_BASE, API_V1_BASE } from '../../../config/apiConfig';
-import React, { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../../config/apiConfig';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
 import { useSelector } from 'react-redux';
@@ -184,11 +184,13 @@ export default function AdminFinanceManagement() {
 
   // Trigger loads on filter change
   useEffect(() => {
-    if (activeView === 'withdrawals') {
-      fetchWithdrawalsQueue();
-    } else {
-      fetchFinanceOverview();
-    }
+    Promise.resolve().then(() => {
+      if (activeView === 'withdrawals') {
+        fetchWithdrawalsQueue();
+      } else {
+        fetchFinanceOverview();
+      }
+    });
   }, [activeView, statusFilter, roleFilter, typeFilter]);
 
   // Auth listener

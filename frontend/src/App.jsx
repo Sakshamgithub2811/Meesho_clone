@@ -55,22 +55,9 @@ import InviteLanding from './pages/customer & Reseller/InviteLanding';
 import PolicyPage from './pages/customer & Reseller/PolicyPage';
 import { getAffiliateMarginFromParams } from './utils/affiliateLinkHelper';
 
-// Delivery & Driver Logistics Pages
-import DriverDashboardMobile from './pages/delivery & driver logistics/driver_dashboard_mobile';
-import AvailableTasks from './pages/delivery & driver logistics/available_tasks';
-import OrderDetailsDriver from './pages/delivery & driver logistics/order_details_driver';
-import ActiveDeliveryMobile from './pages/delivery & driver logistics/active_delivery_mobile';
-import DeliveryHistoryMobile from './pages/delivery & driver logistics/delivery_history_mobile';
-import DriverEarningsMobile from './pages/delivery & driver logistics/driver_earnings_mobile';
-import RiderExpressDashboard from './pages/delivery & driver logistics/rider_express_dashboard';
-import MeeshoVelocity from './pages/delivery & driver logistics/meesho_velocity';
-import SwiftRoute from './pages/delivery & driver logistics/swiftroute';
-import DriverReversePickup from './pages/delivery & driver logistics/driver_reverse_pickup';
-
 // Supplier Hub Pages
 // Seller & Supplier Portal Pages (Mehak Branch)
 import SellerWebDashboard1 from './pages/supplier/seller-web-dashboard1';
-import CustomerOrderSupplierFulfilment from './pages/supplier/CustomerOrderSupplierFulfilment';
 import SupplierLogin from './pages/supplier/SupplierLogin';
 import SupplierLandingPage from './pages/supplier/SupplierLandingPage';
 
@@ -92,14 +79,6 @@ import PublicTrackingPage from './pages/logistics/PublicTrackingPage';
 // Support & Ticketing Pages
 import SupportCenter from './pages/Community_Social_Chat_&_Customer_Support/support_center';
 import RaiseATicket from './pages/Community_Social_Chat_&_Customer_Support/raise_a_ticket';
-
-// Design Ecosystem & Theme Variations
-import TheDigitalCuratorEcosystem from './pages/Design_Ecosystem_&_Theme_Variations/the_digital_curator_ecosystem';
-import PetalCollective from './pages/Design_Ecosystem_&_Theme_Variations/petal_collective';
-import GildedPulse from './pages/Design_Ecosystem_&_Theme_Variations/gilded_pulse';
-import SocialCommerceLuxe from './pages/Design_Ecosystem_&_Theme_Variations/social_commerce_luxe';
-import SignalCore from './pages/Design_Ecosystem_&_Theme_Variations/signal_core';
-import StructureFlow from './pages/Design_Ecosystem_&_Theme_Variations/structure_flow';
 
 // Screen Catalog for Floating Navigator
 const screenCatalog = [
@@ -163,19 +142,8 @@ const screenCatalog = [
   { path: '/rider', name: 'Courier Boy / Rider App', icon: '🛵', group: 'Logistics' },
   { path: '/rider/register', name: 'Rider Self-Onboarding', icon: '🪪', group: 'Logistics' },
   { path: '/track', name: 'Live AWB Tracking', icon: '📍', group: 'Logistics' },
-  { path: '/driver-dashboard', name: 'Driver Dashboard', icon: '🛵', group: 'Logistics' },
-  { path: '/available-tasks', name: 'Available Tasks', icon: '📦', group: 'Logistics' },
-  { path: '/order-driver', name: 'Order Details Driver', icon: '📋', group: 'Logistics' },
-  { path: '/active-delivery', name: 'Active Delivery Map', icon: '🗺️', group: 'Logistics' },
-  { path: '/delivery-history', name: 'Delivery History', icon: '📜', group: 'Logistics' },
-  { path: '/driver-earnings', name: 'Driver Earnings', icon: '💰', group: 'Logistics' },
-  { path: '/rider-express', name: 'Rider Express', icon: '⚡', group: 'Logistics' },
-  { path: '/meesho-velocity', name: 'MShoppy Velocity', icon: '🚀', group: 'Logistics' },
-  { path: '/swiftroute', name: 'SwiftRoute AI', icon: '🧭', group: 'Logistics' },
-  { path: '/driver-reverse-pickup', name: 'Reverse Pickup QC', icon: '🔄', group: 'Logistics' },
 
   // 5. Supplier Hub
-  { path: '/structure-flow', name: 'Structure Flow Hub', icon: '🏬', group: 'Supplier' },
   { path: '/supplier-dashboard-2', name: 'Supplier Dashboard 2', icon: '📈', group: 'Supplier' },
   { path: '/supplier-dashboard-1', name: 'Supplier Dashboard 1', icon: '📉', group: 'Supplier' },
   { path: '/supplier-inventory', name: 'Inventory Management', icon: '📦', group: 'Supplier' },
@@ -197,7 +165,6 @@ const screenCatalog = [
   { path: '/seller-dashboard', name: 'Seller Web Dashboard', icon: '💻', group: 'Supplier' },
   { path: '/supplier-returns', name: 'Returns, RTO & Claims Hub', icon: '🔄', group: 'Supplier' },
   { path: '/supplier-rot-ledger', name: 'Supplier ROT & Freight Ledger', icon: '🧾', group: 'Supplier' },
-  { path: '/dropship-fulfilment', name: 'Customer Order & Supplier Fulfilment', icon: '📦🔄', group: 'Supplier' },
   { path: '/supplier', name: 'Become a Supplier (Landing)', icon: '🏬', group: 'Supplier' },
   { path: '/supplier-login', name: 'Supplier Login', icon: '🔐', group: 'Supplier' },
   { path: '/supplier-register', name: 'Supplier Registration', icon: '📝', group: 'Supplier' },
@@ -206,13 +173,6 @@ const screenCatalog = [
   { path: '/admin-panel', name: 'Admin Web Panel', icon: '🛡️', group: 'Admin' },
   { path: '/support-center', name: 'Support Center', icon: '🎧', group: 'Support' },
   { path: '/raise-ticket', name: 'Raise A Ticket', icon: '🎫', group: 'Support' },
-
-  // 7. Themes & Design Ecosystem
-  { path: '/digital-curator', name: 'Digital Curator', icon: '🎨', group: 'Themes' },
-  { path: '/petal-collective', name: 'Petal Collective', icon: '🌸', group: 'Themes' },
-  { path: '/gilded-pulse', name: 'Gilded Pulse', icon: '👑', group: 'Themes' },
-  { path: '/social-commerce-luxe', name: 'Social Commerce Luxe', icon: '💎', group: 'Themes' },
-  { path: '/signal-core', name: 'Signal Core', icon: '⚡', group: 'Themes' },
 ];
 
 function FloatingNavigator() {
@@ -222,7 +182,7 @@ function FloatingNavigator() {
   const searchInputRef = React.useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const groups = ['All', 'Dropshipper', 'Reseller & Shop', 'Shopping', 'Logistics', 'Supplier', 'Admin', 'Themes'];
+  const groups = ['All', 'Dropshipper', 'Reseller & Shop', 'Shopping', 'Logistics', 'Supplier', 'Admin'];
 
   const closeNavigator = React.useCallback(() => {
     setIsOpen(false);
@@ -569,6 +529,7 @@ function AppRoutes() {
       '/user-profile': '/user-dashboard1?tab=profile',
       userProfile: '/user-dashboard1?tab=profile',
       user_profile: '/user-dashboard1?tab=profile',
+      profile: '/user-dashboard1?tab=profile',
       '/profile': '/user-dashboard1?tab=profile',
       'account-profile': '/user-dashboard1?tab=profile',
       '/account-profile': '/user-dashboard1?tab=profile',
@@ -577,7 +538,9 @@ function AppRoutes() {
       'user-wallet': '/user-dashboard1?tab=wallet',
       '/user-wallet': '/user-dashboard1?tab=wallet',
       userWallet: '/user-dashboard1?tab=wallet',
+      orders: '/orders',
       'my-orders': '/orders',
+      returns: '/return-request',
       return_request: '/return-request',
       'return-request': '/return-request',
 
@@ -631,27 +594,16 @@ function AppRoutes() {
       'affiliate-panel': '/affiliate-panel',
 
       // Logistics
-      driver_dashboard: '/driver-dashboard',
-      available_tasks: '/available-tasks',
-      order_driver: '/order-driver',
-      active_delivery: '/active-delivery',
-      delivery_history: '/delivery-history',
-      driver_earnings: '/driver-earnings',
-      rider_express: '/rider-express',
-      meesho_velocity: '/meesho-velocity',
-      swiftroute: '/swiftroute',
-      driver_reverse_pickup: '/driver-reverse-pickup',
-      'driver-reverse-pickup': '/driver-reverse-pickup',
+      logistics: '/logistics',
+      rider: '/rider',
+      track: '/track',
 
       // Supplier
-      structureFlow: '/structure-flow',
       dashboard2: '/supplier-dashboard-2',
       dashboard1: '/supplier-dashboard-1',
       inventory: '/supplier-inventory',
-      orders: '/supplier-orders',
       addProduct: '/add-product',
       addCategory: '/add-category',
-      profile: '/supplier-profile',
       webDashboard: '/seller-dashboard',
       'seller-web-dashboard1': '/seller-web-dashboard1',
       '/seller-web-dashboard1': '/seller-web-dashboard1',
@@ -709,7 +661,6 @@ function AppRoutes() {
       supplier: '/supplier',
       'become-supplier': '/supplier',
       'supplier-landing': '/supplier',
-      returns: '/supplier-returns',
 
       // Admin & Community
       adminPanel: '/admin-panel',
@@ -758,13 +709,6 @@ function AppRoutes() {
       affiliateKycStatus: '/affiliate-kyc-status',
       'affiliate-kyc-status': '/affiliate-kyc-status',
       'affiliate-status': '/affiliate-kyc-status',
-
-      // Themes
-      digitalCurator: '/digital-curator',
-      petalCollective: '/petal-collective',
-      gildedPulse: '/gilded-pulse',
-      socialCommerceLuxe: '/social-commerce-luxe',
-      signalCore: '/signal-core',
     };
 
     const target = routeMap[pathOrId] || pathOrId;
@@ -1056,39 +1000,6 @@ function AppRoutes() {
         <Route path="/raise-a-ticket" element={<RaiseATicket onNavigate={handleNav} onBack={handleBack} />} />
         <Route path="/raise-ticket" element={<Navigate to="/raise-a-ticket" replace />} />
 
-        {/* Logistics & Driver Fleet Routes (Protected) */}
-        <Route
-          element={
-            <ProtectedRoute
-              allowedRoles={['DRIVER', 'RIDER', 'ADMIN', 'SUPER_ADMIN', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER']}
-              redirectTo="/rider/login"
-            />
-          }
-        >
-          <Route path="/driver-dashboard" element={<DriverDashboardMobile onNavigate={handleNav} />} />
-          <Route path="/available-tasks" element={<AvailableTasks onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/order-driver" element={<OrderDetailsDriver onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/active-delivery" element={<ActiveDeliveryMobile onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/delivery-history" element={<DeliveryHistoryMobile onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/driver-earnings" element={<DriverEarningsMobile onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/rider-express" element={<RiderExpressDashboard onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/meesho-velocity" element={<MeeshoVelocity onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/swiftroute" element={<SwiftRoute onNavigate={handleNav} onBack={handleBack} />} />
-          <Route path="/driver-reverse-pickup" element={<DriverReversePickup onNavigate={handleNav} onBack={handleBack} />} />
-        </Route>
-
-        {/* Supplier Hub Routes */}
-        <Route
-          path="/structure-flow"
-          element={
-            <StructureFlow
-              onNavigate={handleNav}
-              onAddNewProduct={() => handleNav('/add-product')}
-              onViewInventory={() => handleNav('/supplier-inventory')}
-              onViewOrders={() => handleNav('/supplier-orders')}
-            />
-          }
-        />
         {/* ======================================================== */}
         {/* ── CLEAN SUPPLIER PORTAL ROUTES (PROTECTED) ──────────── */}
         {/* ======================================================== */}
@@ -1184,14 +1095,7 @@ function AppRoutes() {
           <Route path="/supplier-profile1" element={<Navigate to="/supplier/profile" replace />} />
           <Route path="/seller-profile1" element={<Navigate to="/supplier/profile" replace />} />
           <Route path="/supplier-rot-ledger" element={<Navigate to="/supplier/returns" replace />} />
-          <Route
-            path="/dropship-fulfilment"
-            element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}
-          />
-          <Route
-            path="/customer-order-supplier-fulfilment"
-            element={<CustomerOrderSupplierFulfilment onNavigate={handleNav} onBack={handleBack} />}
-          />
+          <Route path="/dropship-fulfilment" element={<Navigate to="/supplier/dropship" replace />} />
         </Route>
         <Route
           path="/dropshipper"
@@ -1265,13 +1169,6 @@ function AppRoutes() {
           <Route path="/analytics" element={<Navigate to="/admin" replace />} />
         </Route>
 
-        {/* Theme Variations Routes */}
-        <Route path="/digital-curator" element={<TheDigitalCuratorEcosystem onNavigate={handleNav} />} />
-        <Route path="/petal-collective" element={<PetalCollective onNavigate={handleNav} onLoginSuccess={() => handleNav('/digital-curator')} />}
-        />
-        <Route path="/gilded-pulse" element={<GildedPulse onNavigate={handleNav} />} />
-        <Route path="/social-commerce-luxe" element={<SocialCommerceLuxe onNavigate={handleNav} />} />
-        <Route path="/signal-core" element={<SignalCore onNavigate={handleNav} />} />
         {/* Customer Policy & Legal Pages (Unified, Production-Grade Document Viewer) */}
         <Route path="/terms-and-conditions" element={<PolicyPage />} />
         <Route path="/terms" element={<PolicyPage />} />

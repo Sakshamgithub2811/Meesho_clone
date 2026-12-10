@@ -1,4 +1,3 @@
-import React from 'react';
 import SectionCard from '../../common/SectionCard';
 import DataTable from '../../common/DataTable';
 import { ShoppingCart } from 'lucide-react';

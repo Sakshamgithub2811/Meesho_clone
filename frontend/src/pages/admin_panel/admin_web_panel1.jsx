@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import axios from 'axios';
 import { auth } from '../../utils/firebase';
@@ -32,7 +32,7 @@ import DashboardLayout from '../../components/layout/DashboardLayout';
 import {
   LayoutDashboard, ShieldCheck, Truck, Users,
   Package, ShoppingCart, RotateCcw, LineChart,
-  Wallet, Banknote, Store, Headphones, Layers, Ticket, Image, FileText, Globe, Star, Zap, Sliders, Megaphone,
+  Banknote, Store, Headphones, Layers, Ticket, Image, FileText, Globe, Star, Zap, Sliders, Megaphone,
   UserCheck, FileClock, Clock
 } from 'lucide-react';
 // Categorized Nested Admin Master Menu
@@ -149,7 +149,7 @@ export default function AdminWebPanel() {
             setStaffInfo(currentStaff);
           }
         }
-      } catch (e) {
+      } catch {
         // Silently default to super admin
       }
     };
@@ -246,10 +246,11 @@ export default function AdminWebPanel() {
         return { title: "Business Intelligence & Analytics", subtitle: "Analyze sales trends, order progression, catalog distribution, and top suppliers" };
       case 'support':
         return { title: "Customer & Partner Support Desk", subtitle: "Arbitrate disputes, manage support tickets, and resolve buyer or seller inquiries" };
-      default:
+      default: {
         // Fallback: Menu se title nikal lo
         const item = ADMIN_MENU.find(m => m.id === activeTab) || ADMIN_MENU.flatMap(m => m.children || []).find(c => c.id === activeTab);
         return { title: item?.label || "Admin Panel", subtitle: "" };
+      }
     }
   };
 

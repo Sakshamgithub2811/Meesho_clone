@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { X, MessageSquare, ShieldCheck, AlertCircle } from 'lucide-react';
 import { Button } from '../../ui/button';
 

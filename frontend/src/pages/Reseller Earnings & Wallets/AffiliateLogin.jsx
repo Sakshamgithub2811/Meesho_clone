@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { loginSuccess } from '../../redux/userSlice';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '../../utils/firebase';
 import { loginAffiliate } from '../../services/affiliateAuthService';
-import { getAffiliateApp, saveAffiliateApp } from '../../services/affiliateSessionStore';
+import { getAffiliateApp } from '../../services/affiliateSessionStore';
 import axios from 'axios';
 import AuthLayout from '../../components/layout/AuthLayout';
 import { Button } from "@/components/ui/button";

@@ -1,5 +1,4 @@
-import React from 'react';
-import { Crown, Award, Shield, CheckCircle2 } from 'lucide-react';
+import { Crown, Award, Shield } from 'lucide-react';
 
 export default function SellerStatusBadge({ tier = 'Silver', showLabel = true, className = '' }) {
   const normalizedTier = (tier || 'Silver').toLowerCase();

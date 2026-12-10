@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { UploadCloud, Image as ImageIcon, Link as LinkIcon, X, Loader2, CheckCircle2, AlertCircle, Clock } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { UploadCloud, Link as LinkIcon, X, Loader2, CheckCircle2, AlertCircle, Clock } from 'lucide-react';
 import { uploadImageToSupabase } from '../../services/uploadService';
 
 /**

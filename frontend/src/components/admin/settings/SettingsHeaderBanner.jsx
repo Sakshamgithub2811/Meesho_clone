@@ -1,4 +1,3 @@
-import React from 'react';
 import { Sliders, Save, RotateCcw, Clock } from 'lucide-react';
 import { Button } from '../../ui/button';
 

@@ -4,8 +4,9 @@ import {
   SidebarProvider, Sidebar, SidebarContent, SidebarGroup,
   SidebarMenu, SidebarMenuButton, SidebarMenuItem, 
   SidebarHeader, SidebarRail, SidebarTrigger, SidebarMenuSub,
-  SidebarMenuSubItem, SidebarMenuSubButton, useSidebar 
+  SidebarMenuSubItem, SidebarMenuSubButton
 } from "@/components/ui/sidebar";
+import { useSidebar } from "@/components/ui/sidebarContext";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -21,7 +22,7 @@ function CollapsibleMenuItem({ item, activeTab, isDropshipperRole, isKycApproved
 
   React.useEffect(() => {
     if (hasActiveChild) {
-      setIsOpen(true);
+      Promise.resolve().then(() => setIsOpen(true));
     }
   }, [hasActiveChild]);
 

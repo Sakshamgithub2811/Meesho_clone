@@ -1,5 +1,4 @@
-import React from 'react';
-import { Headphones, Mail, Phone, Info } from 'lucide-react';
+import { Headphones, Mail, Phone } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../ui/card';
 import { Input } from '../../ui/input';
 

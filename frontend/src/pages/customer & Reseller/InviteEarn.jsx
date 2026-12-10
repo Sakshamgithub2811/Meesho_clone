@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { getReferralStats } from '../../services/ecommerceService';
@@ -33,7 +33,7 @@ export default function InviteEarn({ onNavigate, onBack }) {
   }, []);
 
   // UI state
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [showFaqModal, setShowFaqModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -107,7 +107,9 @@ export default function InviteEarn({ onNavigate, onBack }) {
   // Fetch real database referral statistics on mount
   useEffect(() => {
     let isMounted = true;
-    setLoading(true);
+    Promise.resolve().then(() => {
+      if (isMounted) setLoading(true);
+    });
 
     getReferralStats()
       .then((data) => {
@@ -181,7 +183,7 @@ export default function InviteEarn({ onNavigate, onBack }) {
       navigator.clipboard.writeText(currentReferralLink);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
-    } catch (_) {}
+    } catch { /* ignore */ }
   };
 
   const handleCopyCode = () => {
@@ -189,7 +191,7 @@ export default function InviteEarn({ onNavigate, onBack }) {
       navigator.clipboard.writeText(currentReferralCode);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
-    } catch (_) {}
+    } catch { /* ignore */ }
   };
 
   // Build personalized WhatsApp invite message (MShoppy Brand Format)

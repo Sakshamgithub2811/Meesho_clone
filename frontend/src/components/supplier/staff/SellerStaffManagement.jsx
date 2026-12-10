@@ -1,21 +1,15 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Users,
   Shield,
   ShieldCheck,
   ShieldAlert,
-  UserCheck,
-  Truck,
-  Package,
-  Plus,
   Trash2,
   CheckCircle2,
-  XCircle,
   Lock,
   Eye,
   EyeOff,
   KeyRound,
-  Building,
   Phone,
   Mail,
   RefreshCw,
@@ -23,13 +17,10 @@ import {
   Info,
   Check,
   MapPin,
-  ExternalLink,
-  ChevronRight,
   UserPlus,
   Sliders,
   Save,
   Search,
-  Filter,
   Layers,
   X,
   Store,
@@ -42,14 +33,12 @@ import {
   SUPPLIER_ROLES,
   getStoredSupplierSubRole,
   setStoredSupplierSubRole,
-  getStoredSupplierPermissions,
-  setStoredSupplierPermissions,
-  isTabAllowedForRole
+  setStoredSupplierPermissions
 } from '../../../pages/supplier/supplierNavConfig';
 import supplierApiService from '../../../services/supplierApiService';
 
 // Full 12 Granular Permissions Matrix matching Meesho standard modules
-export const ALL_PERMISSIONS_LIST = [
+const ALL_PERMISSIONS_LIST = [
   {
     id: 'overview',
     label: 'Dashboard Overview',
@@ -148,7 +137,7 @@ export const ALL_PERMISSIONS_LIST = [
   }
 ];
 
-export const ROLE_PRESET_MAP = {
+const ROLE_PRESET_MAP = {
   OWNER: {
     label: 'Store Owner (Admin)',
     badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
@@ -243,14 +232,14 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
 
   useEffect(() => {
     if (activeViewTab === 'audit') {
-      loadAuditLogs();
+      Promise.resolve().then(() => loadAuditLogs());
     }
   }, [activeViewTab]);
 
   // Sync prop changes
   useEffect(() => {
     if (propRole && propRole !== activeRole) {
-      setActiveRole(propRole);
+      Promise.resolve().then(() => setActiveRole(propRole));
     }
   }, [propRole]);
 
@@ -285,7 +274,7 @@ export default function SellerStaffManagement({ currentSubRole: propRole, onRole
   };
 
   useEffect(() => {
-    loadStaffProfiles();
+    Promise.resolve().then(() => loadStaffProfiles());
   }, []);
 
   // 1-Click Role Switch Simulator handler

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -19,7 +19,6 @@ export default function ResellAndEarn({ onBack }) {
 
   const supplierPrice = activeProduct.price || 480;
   const [customerPrice, setCustomerPrice] = useState(600);
-  const [activeNav, setActiveNav] = useState('orders');
 
   useEffect(() => {
     getProducts({ all: true }).then((prods) => {

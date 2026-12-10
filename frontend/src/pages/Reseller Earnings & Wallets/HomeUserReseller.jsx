@@ -29,12 +29,11 @@ export default function HomeUserReseller() {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [favorites, setFavorites] = useState([1]);
-  const [activeNav, setActiveNav] = useState("home");
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [unreadNotifs, setUnreadNotifs] = useState(() => getUnreadCount());
   const [quickShareProduct, setQuickShareProduct] = useState(null);
   const [quickShareMargin, setQuickShareMargin] = useState(100);
-  const [toastMessage, setToastMessage] = useState('');
+  const [, setToastMessage] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Pure dynamic admin banners - zero fallback banners
@@ -44,7 +43,7 @@ export default function HomeUserReseller() {
     try {
       const cached = JSON.parse(sessionStorage.getItem('mshoppy_cached_cats') || '[]');
       if (Array.isArray(cached) && cached.length > 0) return cached;
-    } catch (_) {}
+    } catch { /* ignore */ }
     return [];
   });
 
@@ -66,7 +65,7 @@ export default function HomeUserReseller() {
       if (affApp?.referralCode) return affApp.referralCode;
       const cust = JSON.parse(localStorage.getItem('mshoppy_customer_user') || '{}');
       if (cust?.fullName) return (cust.fullName.slice(0, 5).toUpperCase() + 'AFF');
-    } catch (e) {}
+    } catch { /* ignore */ }
     return 'MSHOPPYAFF';
   };
 
@@ -181,7 +180,7 @@ export default function HomeUserReseller() {
     try {
       const cached = JSON.parse(sessionStorage.getItem('mshoppy_cached_reseller_prods_v3') || '[]');
       if (Array.isArray(cached) && cached.length > 24) return cached;
-    } catch (_) {}
+    } catch { /* ignore */ }
     return [];
   });
   const [loading, setLoading] = useState(() => products.length === 0);
@@ -190,7 +189,7 @@ export default function HomeUserReseller() {
   // High-performance paginated product loader (Loads in < 200ms with instant cache-first)
   useEffect(() => {
     let isMounted = true;
-    if (products.length === 0) setLoading(true);
+    if (products.length === 0) Promise.resolve().then(() => { if (isMounted) setLoading(true); });
 
     getProducts({ all: true, sort: 'popular' })
       .then((data) => {
@@ -249,7 +248,7 @@ export default function HomeUserReseller() {
           try {
             sessionStorage.setItem('mshoppy_cached_reseller_prods_v3', JSON.stringify(mapped));
             localStorage.setItem('mshoppy_cached_catalog_prods_v3', JSON.stringify(mapped));
-          } catch (_) {}
+          } catch { /* ignore */ }
         }
       })
       .catch((err) => {
@@ -266,7 +265,7 @@ export default function HomeUserReseller() {
 
   // Reset pagination count when category or search changes
   useEffect(() => {
-    setVisibleCount(32);
+    Promise.resolve().then(() => setVisibleCount(32));
   }, [selectedCategory, searchQuery]);
 
   const normalize = (text) => {

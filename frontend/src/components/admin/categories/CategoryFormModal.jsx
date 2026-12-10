@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, Image as ImageIcon, Sparkles, Loader2, Check, FolderTree, GitBranch } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { X, Loader2, Check, FolderTree, GitBranch } from 'lucide-react';
 import ImageUploadDropzone from '../../common/ImageUploadDropzone';
 import { uploadImageToSupabase } from '../../../services/uploadService';
 

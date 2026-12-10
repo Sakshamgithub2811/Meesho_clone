@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
@@ -26,7 +26,6 @@ export default function AffiliateProgramPanel() {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedBanner, setCopiedBanner] = useState(null);
-  const [activeTab, setActiveTab] = useState('overview');
 
   // Affiliate Authentication State
   const [affiliateSession, setAffiliateSession] = useState(() => getStoredAffiliate());
@@ -205,11 +204,6 @@ export default function AffiliateProgramPanel() {
   const currentAffiliate = affiliateSession?.user;
   const affiliateStats = affiliateSession?.stats || getAffiliateStats();
 
-  const rawAffComm = Number(affiliateStats?.totalCommission || 0);
-  const cleanAffComm = rawAffComm < 3000 ? rawAffComm : 0;
-  const rawAffOrders = Number(affiliateStats?.convertedOrders || 0);
-  const cleanAffOrders = rawAffOrders < 4 ? rawAffOrders : 0;
-
   const effectiveCommission = walletStats?.commission !== undefined
     ? walletStats.commission
     : (Number(affiliateStats?.totalCommission) || 0);
@@ -263,10 +257,12 @@ export default function AffiliateProgramPanel() {
         role: 'AFFILIATE',
       };
       localStorage.setItem('mshoppy_affiliate_user', JSON.stringify(updatedUser));
-      setAffiliateSession((prev) => ({
-        ...(prev || {}),
-        user: updatedUser,
-      }));
+      Promise.resolve().then(() => {
+        setAffiliateSession((prev) => ({
+          ...(prev || {}),
+          user: updatedUser,
+        }));
+      });
     }
   }, [partnerName, referralCode]);
 

@@ -1,9 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
 import BankAutocompleteSelect from '../../components/BankAutocompleteSelect';
-import { getAffiliateApp } from '../../services/affiliateSessionStore';
 import { resolveClientAuthToken } from '../../services/customerAuthService';
 import { API_V1_BASE } from '../../config/apiConfig';
 
@@ -20,7 +19,7 @@ export default function PayoutSettings() {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [bankDetails, setBankDetails] = useState(null);
   const [upiList, setUpiList] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
 
   // Load authoritative bank & payout settings from backend PostgreSQL
   useEffect(() => {

@@ -27,7 +27,7 @@ function getCurrentUserIdentifier() {
         };
       }
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -65,7 +65,7 @@ export function getAffiliateApp() {
         return inMemoryApp;
       }
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
 
   inMemoryApp = null;
   return null;
@@ -94,12 +94,12 @@ export function saveAffiliateApp(app) {
       sessionStorage.removeItem('current_session_affiliate_app');
       localStorage.removeItem('affiliate_kyc_application');
     }
-  } catch (e) {}
+  } catch { /* ignore */ }
 
   listeners.forEach((listener) => {
     try {
       listener(inMemoryApp);
-    } catch (e) {}
+    } catch { /* ignore */ }
   });
 }
 
@@ -114,12 +114,12 @@ export function clearAffiliateApp() {
     }
     sessionStorage.removeItem('current_session_affiliate_app');
     localStorage.removeItem('affiliate_kyc_application');
-  } catch (e) {}
+  } catch { /* ignore */ }
 
   listeners.forEach((listener) => {
     try {
       listener(null);
-    } catch (e) {}
+    } catch { /* ignore */ }
   });
 }
 

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Layers, X } from 'lucide-react';
 
 export default function VariantMatrixViewModal({ product, onClose, resolveColorHex }) {

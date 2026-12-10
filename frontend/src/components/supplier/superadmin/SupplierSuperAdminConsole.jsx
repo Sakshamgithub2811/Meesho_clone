@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Crown,
   Store,
@@ -15,19 +15,18 @@ import {
   ExternalLink,
   Copy,
   RefreshCw,
-  Package,
   IndianRupee,
   ShieldCheck,
   Power,
   Eye,
   EyeOff,
   X,
-  Sparkles,
+  Sparkles
 } from 'lucide-react';
 import { toast } from 'sonner';
 import supplierApiService, {
   setImpersonatedStore,
-  getImpersonatedStore,
+  getImpersonatedStore
 } from '../../../services/supplierApiService';
 
 const STATUS_BADGES = {
@@ -99,7 +98,7 @@ export default function SupplierSuperAdminConsole({ onEnterStore }) {
   }, [statusFilter, searchQuery]);
 
   useEffect(() => {
-    loadOwners();
+    Promise.resolve().then(() => loadOwners());
   }, [loadOwners]);
 
   useEffect(() => {

@@ -11,7 +11,7 @@ const listeners = new Set();
 function notifyListeners() {
   const current = getStoredReseller();
   listeners.forEach(fn => {
-    try { fn(current); } catch (e) {}
+    try { fn(current); } catch { /* ignore */ }
   });
 }
 
@@ -52,7 +52,7 @@ export async function loginReseller({ phone, fullName, otp, idToken, token }) {
     return data;
   } catch (error) {
     console.error('Reseller login API error:', error);
-    throw new Error(error.message || 'Reseller login failed. Please check your credentials or network connection.');
+    throw new Error(error.message || 'Reseller login failed. Please check your credentials or network connection.', { cause: error });
   }
 }
 
@@ -72,7 +72,7 @@ export function getStoredReseller() {
       wallet: walletStr ? JSON.parse(walletStr) : null,
       token,
     };
-  } catch (e) {
+  } catch {
     return null;
   }
 }

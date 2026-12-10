@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getAddresses, saveAddress } from '../../services/ecommerceService';
 import INDIAN_STATES from '../../utils/indianStates';
@@ -15,8 +15,8 @@ export default function CheckoutAddressSelection({ onNavigate, onBack }) {
   const [showAddAddressModal, setShowAddAddressModal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const [newAddress, setNewAddress] = useState({
     fullName: '',
@@ -52,7 +52,7 @@ export default function CheckoutAddressSelection({ onNavigate, onBack }) {
           try {
             const parsed = JSON.parse(storedAddr);
             selected = data.find(a => a.id === parsed.id || a.phone === parsed.phone);
-          } catch (e) { }
+          } catch { /* ignore */ }
         }
         if (!selected) {
           selected = data.find(a => a.isDefault) || data[0];
@@ -75,7 +75,7 @@ export default function CheckoutAddressSelection({ onNavigate, onBack }) {
   };
 
   useEffect(() => {
-    loadAddresses();
+    Promise.resolve().then(() => loadAddresses());
   }, []);
 
   const handlePincodeChange = async (pinValue) => {

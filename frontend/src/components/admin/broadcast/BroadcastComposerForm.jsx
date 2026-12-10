@@ -1,5 +1,4 @@
-import React from 'react';
-import { Send, Users, Sparkles, AlertCircle, Link as LinkIcon, Bell } from 'lucide-react';
+import { Send, Users, Sparkles, Link as LinkIcon, Bell } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../ui/card';
 import { Input } from '../../ui/input';
 import { Button } from '../../ui/button';

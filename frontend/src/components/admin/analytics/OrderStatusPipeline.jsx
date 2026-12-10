@@ -1,4 +1,3 @@
-import React from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '../../ui/card';
 import { ShoppingCart, CheckCircle2, Truck, Package, XCircle } from 'lucide-react';
 

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -6,13 +6,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   X,
-  FileText,
-  Layers,
-  ArrowRight,
   PackageCheck,
   Search,
   Trash2,
-  RefreshCw,
+  RefreshCw
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { downloadBulkProductTemplateCsv, parseProductsCsv } from '../../../utils/csvExport';

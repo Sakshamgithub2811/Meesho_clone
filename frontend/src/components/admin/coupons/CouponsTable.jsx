@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import DataTable from '../../common/DataTable';
 import {
   Ticket,

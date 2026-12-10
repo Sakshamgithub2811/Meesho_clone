@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getProductReviews, checkCanReview, toggleReviewHelpful } from '../../services/ecommerceService';
 
@@ -12,18 +12,14 @@ export default function RatingsReviews({ onNavigate = () => {}, onBack }) {
   const [reviewsCount, setReviewsCount] = useState(0);
   const [breakdown, setBreakdown] = useState({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
   const [customerPhotos, setCustomerPhotos] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
   const [canReview, setCanReview] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState('All');
   const [helpfulCounts, setHelpfulCounts] = useState({});
   const [helpfulClicked, setHelpfulClicked] = useState(new Set());
-  const [showReviewModal, setShowReviewModal] = useState(false);
-  const [newRating, setNewRating] = useState(5);
-  const [newComment, setNewComment] = useState('');
-  const [newName, setNewName] = useState('');
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -76,7 +72,7 @@ export default function RatingsReviews({ onNavigate = () => {}, onBack }) {
         if (elig && elig.canReview && !elig.hasReviewed) {
           setCanReview(true);
         }
-      } catch (e) {}
+      } catch { /* ignore */ }
 
     };
 
@@ -104,7 +100,7 @@ export default function RatingsReviews({ onNavigate = () => {}, onBack }) {
       if (res?.helpfulCount !== undefined) {
         setHelpfulCounts((prev) => ({ ...prev, [id]: res.helpfulCount }));
       }
-    } catch (e) {
+    } catch {
       // optimistic UI handles fallback
     }
   };
@@ -367,81 +363,6 @@ export default function RatingsReviews({ onNavigate = () => {}, onBack }) {
           )}
         </section>
       </main>
-
-      {/* Floating Write Review Modal */}
-      {showReviewModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-100 animate-in fade-in zoom-in duration-200">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="font-extrabold text-lg text-[#191c1e]">Write a Review</h3>
-              <button
-                onClick={() => setShowReviewModal(false)}
-                className="text-slate-400 hover:text-slate-600 p-1"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitReview} className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-slate-600 block mb-1">Your Rating</label>
-                <div className="flex gap-2">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      type="button"
-                      key={star}
-                      onClick={() => setNewRating(star)}
-                      className={`text-2xl cursor-pointer ${
-                        star <= newRating ? 'text-amber-400' : 'text-slate-300'
-                      }`}
-                    >
-                      ★
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-600 block mb-1">Your Name</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Priya Sharma"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="w-full bg-[#f8f9fb] border border-slate-200 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-600 block mb-1">Your Feedback</label>
-                <textarea
-                  rows={4}
-                  placeholder="Share details of your experience regarding fabric quality, fit, and customer satisfaction..."
-                  value={newComment}
-                  onChange={(e) => setNewComment(e.target.value)}
-                  className="w-full bg-[#f8f9fb] border border-slate-200 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
-                />
-              </div>
-
-              <div className="flex gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowReviewModal(false)}
-                  className="flex-1 py-3 rounded-xl border border-slate-200 font-bold text-xs text-slate-600 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-3 rounded-xl bg-[#FF3F6C] hover:bg-[#e02659] text-white font-bold text-xs shadow-md shadow-pink-500/25 cursor-pointer"
-                >
-                  Submit Review
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Bottom Sticky Action - ONLY SHOWN IF PRODUCT IS DELIVERED TO USER */}
       {canReview && (

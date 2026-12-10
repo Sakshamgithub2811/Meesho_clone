@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import { getOrders, getAuthHeaders } from '../../services/ecommerceService';
@@ -82,14 +82,16 @@ const BOT_CONTENT = {
   }
 };
 
-export function SupportCenter({ onNavigate, onOpenChat }) {
+const makeChatMsgId = (prefix) => `${prefix}-${Date.now()}`;
+
+export function SupportCenter({ onNavigate }) {
   const [searchParams] = useSearchParams();
   const orderIdParam = searchParams.get('orderId');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(orderIdParam ? 'orders' : null);
   const [expandedFaqId, setExpandedFaqId] = useState(null);
-  const [toastMessage, setToastMessage] = useState(null);
+  const [, setToastMessage] = useState(null);
 
   // Modals state
   const [isOrderHelpOpen, setIsOrderHelpOpen] = useState(false);
@@ -103,6 +105,18 @@ export function SupportCenter({ onNavigate, onOpenChat }) {
   const [ticketDesc, setTicketDesc] = useState('');
   const [userOrders, setUserOrders] = useState([]);
   const [selectedOrder, setSelectedOrder] = useState(null);
+
+  // Smart Live Chat state (English only)
+  const [isBotTyping, setIsBotTyping] = useState(false);
+  const [chatMessages, setChatMessages] = useState([
+    {
+      id: '1',
+      sender: 'agent',
+      text: BOT_CONTENT.greeting,
+      showChips: true
+    },
+  ]);
+  const [chatInput, setChatInput] = useState('');
 
   useEffect(() => {
     getOrders().then(orders => {
@@ -135,19 +149,6 @@ export function SupportCenter({ onNavigate, onOpenChat }) {
       }
     }).catch(() => {});
   }, [orderIdParam]);
-
-
-  // Smart Live Chat state (English only)
-  const [isBotTyping, setIsBotTyping] = useState(false);
-  const [chatMessages, setChatMessages] = useState([
-    {
-      id: '1',
-      sender: 'agent',
-      text: BOT_CONTENT.greeting,
-      showChips: true
-    },
-  ]);
-  const [chatInput, setChatInput] = useState('');
 
   const getCleanOrderTitle = (order) => {
     if (!order) return 'Catalog Item';
@@ -288,7 +289,7 @@ export function SupportCenter({ onNavigate, onOpenChat }) {
   const executeSend = (textToSend, intentKey = null) => {
     if (!textToSend.trim()) return;
 
-    const userMsg = { id: `m-${Date.now()}`, sender: 'user', text: textToSend.trim() };
+    const userMsg = { id: makeChatMsgId('m'), sender: 'user', text: textToSend.trim() };
     setChatMessages((prev) => [...prev, userMsg]);
     setChatInput('');
     setIsBotTyping(true);

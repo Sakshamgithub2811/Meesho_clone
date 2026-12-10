@@ -1,15 +1,9 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { 
   X, 
   Printer, 
   FileText, 
   Tag, 
-  Truck, 
-  Building2, 
-  MapPin, 
-  Phone, 
-  CheckCircle2, 
-  AlertCircle,
   Download
 } from 'lucide-react';
 import { Button } from '../../ui/button';

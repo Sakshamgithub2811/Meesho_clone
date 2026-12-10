@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Wallet, Clock, Banknote, TrendingUp } from 'lucide-react';
 

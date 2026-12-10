@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { PackageCheck, Truck, CheckCircle2, AlertTriangle, Warehouse, IndianRupee } from 'lucide-react';
 

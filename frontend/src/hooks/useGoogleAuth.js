@@ -6,7 +6,7 @@ import { auth, googleProvider } from '../utils/firebase';
 import { loginSuccess } from '../redux/userSlice';
 import { loginCustomer } from '../services/customerAuthService';
 import { loginAffiliate } from '../services/affiliateAuthService';
-import { getAffiliateApp, saveAffiliateApp } from '../services/affiliateSessionStore';
+import { getAffiliateApp } from '../services/affiliateSessionStore';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { API_V1_BASE } from '../config/apiConfig';

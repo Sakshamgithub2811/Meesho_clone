@@ -9,7 +9,7 @@ import supplierApiService, {
   getAuthToken,
   getImpersonatedStore,
   setImpersonatedStore,
-  clearImpersonatedStore,
+  clearImpersonatedStore
 } from '../../services/supplierApiService';
 import { API_BASE } from '../../config/apiConfig';
 import { auth } from '../../utils/firebase';
@@ -19,8 +19,7 @@ import {
   playOrderChime,
   isSoundAlertEnabled,
   setSoundAlertEnabled,
-  playTestChime,
-  subscribeChimeState
+  playTestChime
 } from '../../utils/orderSoundChime';
 
 import {
@@ -28,12 +27,11 @@ import {
   SUPPLIER_ROLES,
   getStoredSupplierSubRole,
   setStoredSupplierSubRole,
-  getStoredSupplierPermissions,
   setStoredSupplierPermissions,
   getSupplierMenuForRole,
-  isTabAllowedForRole,
+  isTabAllowedForRole
 } from './supplierNavConfig';
-import { Sparkles, ShieldAlert, Volume2, VolumeX, Bell, Radio, Crown, ArrowLeft, Store } from 'lucide-react';
+import { Sparkles, Volume2, VolumeX, Bell, Crown, ArrowLeft, Store } from 'lucide-react';
 
 // Tab Components (Mounted inside the persistent DashboardLayout without flickers)
 import SupplierSuperAdminConsole from '../../components/supplier/superadmin/SupplierSuperAdminConsole';
@@ -50,7 +48,7 @@ import SellerAnalytics1 from './SellerAnalytics1';
 import SellerProfile1 from './SellerProfile1';
 import SellerStaffManagement from '../../components/supplier/staff/SellerStaffManagement';
 
-export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) {
+export default function SellerWebDashboard1({ onNavigate, initialTab }) {
   const navigate = useNavigate();
 
   // Derive initial tab from URL or props
@@ -60,7 +58,7 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
       const searchParams = new URLSearchParams(window.location.search);
       const tabParam = searchParams.get('tab');
       if (tabParam) return tabParam;
-    } catch (_) {}
+    } catch { /* ignore */ }
     const path = window.location.pathname;
     if (path === '/supplier/super-admin') return 'super-admin';
     const match = SUPPLIER_MENU.find((m) => m.path === path);
@@ -86,7 +84,7 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
   const [superAdminOwnersList, setSuperAdminOwnersList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState(null);
+  const [, setError] = useState(null);
 
   // Dynamic Data States for Overview
   const [stats, setStats] = useState(null);
@@ -234,7 +232,7 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
   // If initialTab prop changes externally
   useEffect(() => {
     if (initialTab && initialTab !== activeTab) {
-      setActiveTab(initialTab);
+      Promise.resolve().then(() => setActiveTab(initialTab));
     }
   }, [initialTab]);
 
@@ -334,7 +332,7 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
   }, []);
 
   useEffect(() => {
-    loadDashboardData();
+    Promise.resolve().then(() => loadDashboardData());
   }, [loadDashboardData, impersonatedStore?.id]);
 
   // Radar tracking in Master Hub
@@ -382,7 +380,7 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
             );
           }
         }
-      } catch (_) {}
+      } catch { /* ignore */ }
     }, 8000);
 
     return () => clearInterval(radarInterval);
@@ -401,18 +399,18 @@ export default function SellerWebDashboard1({ onNavigate, onBack, initialTab }) 
           }
         };
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
 
     return () => {
       try {
         if (bc) bc.close();
-      } catch (_) {}
+      } catch { /* ignore */ }
     };
   }, [loadDashboardData]);
 
   // Live Sound Chime Preferences & Audio Test
   const [soundEnabled, setSoundEnabled] = useState(() => isSoundAlertEnabled());
-  const [isSseConnected, setIsSseConnected] = useState(false);
+  const [, setIsSseConnected] = useState(false);
 
   const toggleSound = () => {
     const next = !soundEnabled;

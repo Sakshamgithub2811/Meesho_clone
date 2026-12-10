@@ -47,7 +47,7 @@ export function clearImpersonatedStore() {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('supplier-impersonation-changed', { detail: null }));
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 function getActiveImpersonateId() {
@@ -221,7 +221,7 @@ async function request(endpoint, options = {}) {
   } catch (error) {
     console.warn(`[SupplierAPI] Request to ${endpoint} failed:`, error.message);
     if (error.name === 'TypeError' && (error.message.includes('fetch') || error.message.includes('NetworkError'))) {
-      throw new Error(`Backend server is offline or unreachable at ${API_BASE_URL}.`);
+      throw new Error(`Backend server is offline or unreachable at ${API_BASE_URL}.`, { cause: error });
     }
     throw error;
   }
@@ -278,7 +278,7 @@ export async function logoutSupplier() {
   clearAuthSession();
   try {
     await request('/supplier/auth/logout', { method: 'POST' });
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 /**

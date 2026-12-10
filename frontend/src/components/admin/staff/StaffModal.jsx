@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, Shield, Lock, Mail, User, Check, AlertCircle, Clock, Sparkles, ShieldCheck } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { X, Shield, Clock, Sparkles, ShieldCheck } from 'lucide-react';
 import { Input } from '../../ui/input';
 import { Button } from '../../ui/button';
 
@@ -46,24 +46,26 @@ export default function StaffModal({
   const isPendingRegistration = editingStaff?.role === 'PENDING' || editingStaff?.status === 'PENDING_APPROVAL';
 
   useEffect(() => {
-    if (editingStaff) {
-      setFullName(editingStaff.fullName || '');
-      setEmail(editingStaff.email || '');
-      setPassword('');
-      const assignedRole = (!editingStaff.role || editingStaff.role === 'PENDING') ? 'SUPPORT_AGENT' : editingStaff.role;
-      setRole(assignedRole);
-      setCustomPermissions(
-        Array.isArray(editingStaff.permissions) && editingStaff.permissions.length > 0 && !editingStaff.permissions.includes('ALL')
-          ? editingStaff.permissions
-          : ['orders', 'returns', 'support']
-      );
-    } else {
-      setFullName('');
-      setEmail('');
-      setPassword('');
-      setRole('SUPPORT_AGENT');
-      setCustomPermissions(['orders', 'returns', 'support']);
-    }
+    Promise.resolve().then(() => {
+      if (editingStaff) {
+        setFullName(editingStaff.fullName || '');
+        setEmail(editingStaff.email || '');
+        setPassword('');
+        const assignedRole = (!editingStaff.role || editingStaff.role === 'PENDING') ? 'SUPPORT_AGENT' : editingStaff.role;
+        setRole(assignedRole);
+        setCustomPermissions(
+          Array.isArray(editingStaff.permissions) && editingStaff.permissions.length > 0 && !editingStaff.permissions.includes('ALL')
+            ? editingStaff.permissions
+            : ['orders', 'returns', 'support']
+        );
+      } else {
+        setFullName('');
+        setEmail('');
+        setPassword('');
+        setRole('SUPPORT_AGENT');
+        setCustomPermissions(['orders', 'returns', 'support']);
+      }
+    });
   }, [editingStaff, isOpen]);
 
   if (!isOpen) return null;

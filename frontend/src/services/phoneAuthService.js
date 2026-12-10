@@ -54,7 +54,7 @@ export async function requestPhoneOtp(phone, containerId = 'recaptcha-container'
     };
   } catch (firebaseErr) {
     console.error('[Firebase Phone Auth] Live SMS error:', firebaseErr.code || firebaseErr.message);
-    throw new Error(firebaseErr.message || 'Failed to send verification SMS to your mobile. Please verify the number and try again.');
+    throw new Error(firebaseErr.message || 'Failed to send verification SMS to your mobile. Please verify the number and try again.', { cause: firebaseErr });
   }
 }
 
@@ -76,8 +76,8 @@ export async function confirmOtpAndLogin({ phone, otp, confirmationResult, fullN
   }
 
   const cleanDigits = phone.toString().replace(/\D/g, '').slice(-10);
-  let firebaseUid = null;
-  let idToken = '';
+  let firebaseUid;
+  let idToken;
 
   try {
     const firebaseUser = await verifyPhoneOtp(confirmationResult, otp);
@@ -86,7 +86,7 @@ export async function confirmOtpAndLogin({ phone, otp, confirmationResult, fullN
     console.log(`[Firebase Phone Auth] Successfully verified phone user UID: ${firebaseUid}`);
   } catch (confErr) {
     console.error('[Firebase Phone Auth] Code verification failed:', confErr);
-    throw new Error('Invalid verification code! Please check the code sent to your phone.');
+    throw new Error('Invalid verification code! Please check the code sent to your phone.', { cause: confErr });
   }
 
   // Authenticate / Sync customer profile with database

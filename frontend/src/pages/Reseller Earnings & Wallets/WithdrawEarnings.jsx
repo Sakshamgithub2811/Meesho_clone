@@ -1,25 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import NavDrawer from '../../components/NavDrawer';
-import { getAffiliateApp } from '../../services/affiliateSessionStore';
 import { addNotification } from '../../services/notificationService';
 import { getWalletDetails, requestWalletWithdrawal } from '../../services/ecommerceService';
 
-// Initial clean slate - live records loaded directly from PostgreSQL database
-const INITIAL_WITHDRAWALS = [];
-
 export default function WithdrawEarnings() {
   const navigate = useNavigate();
-  const { currentUser } = useSelector((state) => state.user || {});
+  useSelector((state) => state.user || {});
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
+  const [, setIsSubmitting] = useState(false);
 
   // Dynamic States from PostgreSQL Database
   const [withdrawableBalance, setWithdrawableBalance] = useState(0);
   const [withdrawals, setWithdrawals] = useState([]);
-  const [loadingWallet, setLoadingWallet] = useState(true);
+  const [, setLoadingWallet] = useState(true);
 
   const [linkedBank, setLinkedBank] = useState(null);
   const [linkedUpi, setLinkedUpi] = useState(null);

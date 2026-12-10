@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, Package, Truck, Zap, CheckCircle2, Sparkles, Loader2 } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { X, Package, Sparkles, Loader2 } from 'lucide-react';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { logisticsApi } from '../../../services/logisticsApiService';
@@ -24,7 +24,7 @@ export default function FulfillmentModal({ order, warehouses = [], partners = []
 
   useEffect(() => {
     if (!warehouseId && activeWarehouses.length > 0) {
-      setWarehouseId(activeWarehouses[0].id);
+      Promise.resolve().then(() => setWarehouseId(activeWarehouses[0].id));
     }
   }, [activeWarehouses, warehouseId]);
 

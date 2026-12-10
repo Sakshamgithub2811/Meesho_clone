@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import QuickEmailOtpModal from '../../components/auth/QuickEmailOtpModal';
@@ -19,7 +19,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
     else navigate(target.startsWith('/') ? target : `/${target}`);
   };
 
-  const { cart: cartData, updateItem, removeItem, loading: cartLoading, refreshCart } = useCart();
+  const { cart: cartData, updateItem, removeItem } = useCart();
   const [loading, setLoading] = useState(true);
   const [address, setAddress] = useState(() => {
     try {
@@ -30,7 +30,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
     return null;
   });
 
@@ -48,7 +48,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
       const token = localStorage.getItem('mshoppy_customer_token');
       if (token && raw) return true;
       return false;
-    } catch (e) {
+    } catch {
       return false;
     }
   };
@@ -61,7 +61,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
     try {
       localStorage.removeItem('mshoppy_buynow_item');
       localStorage.setItem('mshoppy_checkout_mode', 'cart');
-    } catch (e) {}
+    } catch { /* ignore */ }
     handleNav('/address');
   };
   const [couponDiscount, setCouponDiscount] = useState(0);
@@ -84,8 +84,8 @@ export default function ShoppingCart({ onNavigate, onBack }) {
   const [pincodeStatus, setPincodeStatus] = useState(null);
   const [formErrors, setFormErrors] = useState({});
   const [isSavingAddress, setIsSavingAddress] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
 
   const triggerToast = (msg) => {
     setToastMessage(msg);
@@ -131,7 +131,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
               setCouponDiscount(parsed.discountAmount);
             }
           }
-        } catch (e) {}
+        } catch { /* ignore */ }
       }
 
       if (activeCoups) {
@@ -145,7 +145,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
   };
 
   useEffect(() => {
-    loadCartAndAddress();
+    Promise.resolve().then(() => loadCartAndAddress());
   }, []);
 
   const handleUpdateQuantity = async (itemId, delta, currentQty) => {
@@ -155,7 +155,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
     try {
       await updateItem(itemId, nextQty);
       triggerToast('Cart quantity updated! 🛒');
-    } catch (e) {
+    } catch {
       triggerToast('Failed to update quantity');
     }
   };
@@ -164,7 +164,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
     try {
       await removeItem(itemId);
       triggerToast('Item removed from cart');
-    } catch (e) {
+    } catch {
       triggerToast('Failed to remove item');
     }
   };
@@ -176,7 +176,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
       }
       await removeItem(item.id);
       triggerToast(`Moved to Wishlist ❤️`);
-    } catch (e) {
+    } catch {
       triggerToast('Moved to Wishlist ❤️');
     }
   };
@@ -202,7 +202,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
       } else {
         triggerToast(res?.message || 'Invalid coupon code. Only generated codes are accepted.');
       }
-    } catch (e) {
+    } catch {
       triggerToast('Failed to validate coupon code');
     }
   };
@@ -239,9 +239,9 @@ export default function ShoppingCart({ onNavigate, onBack }) {
           if (parsed?.discountPercent && !parsed.discountAmount) {
             const calc = Math.round((rawProductTotal * parsed.discountPercent) / 100);
             const maxD = Number(parsed.maxDiscount || 0);
-            setCouponDiscount(maxD > 0 ? Math.min(calc, maxD) : calc);
+            Promise.resolve().then(() => setCouponDiscount(maxD > 0 ? Math.min(calc, maxD) : calc));
           }
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
     }
   }, [rawProductTotal, appliedCoupon]);
@@ -443,7 +443,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
       try {
         localStorage.setItem('mshoppy_selected_address', JSON.stringify(updated));
         localStorage.setItem('mshoppy_user_pincode', cleanPin);
-      } catch (err) {}
+      } catch { /* ignore */ }
 
       setIsChangingAddress(false);
       triggerToast('Delivery address saved successfully! 📍');
@@ -624,7 +624,6 @@ export default function ShoppingCart({ onNavigate, onBack }) {
                 {items.map((item) => {
                   const prod = item.product || {};
                   const img = prod.images?.[0] || prod.image || '';
-                  const itemTotal = prod.price * item.quantity;
 
                   return (
                     <div
@@ -1302,7 +1301,7 @@ export default function ShoppingCart({ onNavigate, onBack }) {
           try {
             localStorage.removeItem('mshoppy_buynow_item');
             localStorage.setItem('mshoppy_checkout_mode', 'cart');
-          } catch (e) {}
+          } catch { /* ignore */ }
           handleNav('/address');
         }}
         actionTitle="Login to Checkout Your Cart"

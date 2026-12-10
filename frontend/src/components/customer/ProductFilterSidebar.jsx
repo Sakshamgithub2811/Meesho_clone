@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 
 const FILTER_CATEGORIES = [
   'Women Tshirts',
@@ -33,10 +33,8 @@ const COLOR_OPTIONS = [
   { name: 'Yellow', hex: '#eab308' },
 ];
 
-const FABRIC_OPTIONS = ['Cotton', 'Silk', 'Georgette', 'Denim', 'Rayon', 'Polyester'];
 const APPAREL_SIZES = ['S', 'M', 'L', 'XL', 'XXL', 'Free Size'];
 const FOOTWEAR_SIZES = ['IND-6', 'IND-7', 'IND-8', 'IND-9', 'IND-10'];
-const SIZE_OPTIONS = [...APPAREL_SIZES, ...FOOTWEAR_SIZES];
 const PRICE_RANGES = [
   { label: 'Under ₹299', max: 299 },
   { label: '₹300 - ₹499', min: 300, max: 499 },

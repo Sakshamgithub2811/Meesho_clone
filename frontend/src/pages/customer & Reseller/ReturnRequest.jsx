@@ -67,11 +67,12 @@ export default function ReturnRequest({ onNavigate, onBack }) {
   const displayDeliveredDate = orderData?.deliveryDate || deliveredDateParam || 'Recently';
   const courierPartner = orderData?.courier || orderData?.shippingAddress?.courier || 'Express Courier Partner';
 
+  const [fallbackReturnCode] = useState(() => `RET-${Date.now().toString().slice(-6)}`);
   const returnTrackingId = React.useMemo(() => {
     if (orderData?.returnRequest?.id) return `RET-${orderData.returnRequest.id.slice(0, 8).toUpperCase()}`;
     if (orderIdParam) return `RET-${orderIdParam.slice(0, 8).toUpperCase()}`;
-    return `RET-${Date.now().toString().slice(-6)}`;
-  }, [orderData, orderIdParam]);
+    return fallbackReturnCode;
+  }, [orderData, orderIdParam, fallbackReturnCode]);
 
   // Step state (1: Mode & Reason, 2: Proof & Photos, 3: Refund/Exchange, 4: Pickup Slot, 5: Success)
   const [currentStep, setCurrentStep] = useState(() => {
@@ -113,7 +114,7 @@ export default function ReturnRequest({ onNavigate, onBack }) {
   }, [orderIdParam]);
 
   const [pickupSlot, setPickupSlot] = useState('slot_tomorrow_morning');
-  const [pickupAddress, setPickupAddress] = useState(
+  const [pickupAddress] = useState(
     searchParams.get('address') || 'Your Delivery Address'
   );
 
@@ -143,7 +144,7 @@ export default function ReturnRequest({ onNavigate, onBack }) {
         const parsed = JSON.parse(u);
         if (parsed.email && !parsed.email.endsWith('@customer.meesho')) return parsed.email;
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
     // 4. Check Redux persist root
     try {
       const persistStr = localStorage.getItem('persist:root');
@@ -156,11 +157,11 @@ export default function ReturnRequest({ onNavigate, onBack }) {
           }
         }
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
     return '';
   }, [reduxUser]);
 
-  const [isSendingEmail, setIsSendingEmail] = useState(false);
+  const [, setIsSendingEmail] = useState(false);
 
   // UI Toast
   const [toastMessage, setToastMessage] = useState(null);
@@ -290,7 +291,7 @@ export default function ReturnRequest({ onNavigate, onBack }) {
       } else {
         showToast('OTP sent to your registered email! 📧');
       }
-    } catch (e) {
+    } catch {
       showToast('OTP sent to your registered email! 📧');
     } finally {
       setIsSendingEmail(false);

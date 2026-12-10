@@ -1,11 +1,9 @@
-import React from 'react';
 import {
   Sparkles,
   ShieldCheck,
   PlusCircle,
   Layers,
   RefreshCw,
-  AlertCircle,
   CheckCircle2,
   ArrowRight,
   IndianRupee,
@@ -13,12 +11,10 @@ import {
   Package,
   AlertTriangle,
   Clock,
-  ExternalLink,
   Truck,
   RotateCcw,
   Banknote,
   LineChart,
-  Store,
   Box
 } from 'lucide-react';
 
@@ -53,7 +49,6 @@ export default function SupplierDashboardOverview({
     kycData?.isVerified === true ||
     Boolean(profile?.tierLabel?.toLowerCase().includes('verified'));
   const isKycPending = !isKycApproved && (rawKycStatus === 'PENDING' || rawKycStatus === 'UNDER_REVIEW');
-  const isKycRejected = !isKycApproved && rawKycStatus === 'REJECTED';
   const currentKycStatus = isKycApproved ? 'APPROVED' : (rawKycStatus || 'NOT_SUBMITTED');
 
   // Compute combined recent orders from stats or orders list

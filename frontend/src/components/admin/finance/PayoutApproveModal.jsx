@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, CheckCircle2, Building2, AlertTriangle, RefreshCw, Hash, FileText } from 'lucide-react';
+import { useState } from 'react';
+import { X, CheckCircle2, RefreshCw, Hash, FileText } from 'lucide-react';
 import { Button } from '../../ui/button';
 
 export default function PayoutApproveModal({

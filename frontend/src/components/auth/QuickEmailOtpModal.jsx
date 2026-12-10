@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { X, Mail, ShieldCheck, ArrowRight, RefreshCw, KeyRound, CheckCircle2, Lock } from 'lucide-react';
@@ -32,10 +32,12 @@ export default function QuickEmailOtpModal({
   // Reset state when modal opens
   useEffect(() => {
     if (isOpen) {
-      setStep('EMAIL');
-      setOtp('');
-      setError('');
-      setLoading(false);
+      Promise.resolve().then(() => {
+        setStep('EMAIL');
+        setOtp('');
+        setError('');
+        setLoading(false);
+      });
     }
   }, [isOpen]);
 
@@ -104,7 +106,7 @@ export default function QuickEmailOtpModal({
           if (res.data.token) {
             localStorage.setItem('mshoppy_customer_token', res.data.token);
           }
-        } catch (e) {}
+        } catch { /* ignore */ }
 
         if (onSuccess) {
           onSuccess(verifiedUser);

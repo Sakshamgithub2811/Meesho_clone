@@ -1,5 +1,4 @@
-import React from 'react';
-import { X, User, MapPin, Printer, ShieldCheck, Truck, Clock } from 'lucide-react';
+import { X, User, MapPin, Printer, ShieldCheck } from 'lucide-react';
 
 export default function OrderDetailModal({
   order,
@@ -11,7 +10,7 @@ export default function OrderDetailModal({
   if (!order) return null;
 
   const shippingObj = typeof order.shippingAddress === 'string'
-    ? (() => { try { return JSON.parse(order.shippingAddress); } catch (_) { return {}; } })()
+    ? (() => { try { return JSON.parse(order.shippingAddress); } catch { return {}; } })()
     : (order.shippingAddress || {});
 
   return (

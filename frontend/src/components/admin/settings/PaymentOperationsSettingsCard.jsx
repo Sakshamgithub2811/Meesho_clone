@@ -1,5 +1,4 @@
-import React from 'react';
-import { Banknote, AlertTriangle, ShieldCheck, Power } from 'lucide-react';
+import { Banknote, AlertTriangle, Power } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../ui/card';
 
 export default function PaymentOperationsSettingsCard({

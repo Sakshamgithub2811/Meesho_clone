@@ -3,7 +3,7 @@ import { signOut } from 'firebase/auth';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { logout } from '../redux/userSlice';
-// import { toast } from 'sonner';
+import { toast } from 'sonner';
 
 export const useLogout = (redirectPath = '/') => {
   const navigate = useNavigate();
@@ -17,7 +17,7 @@ export const useLogout = (redirectPath = '/') => {
       // 2. Redux state reset (purges currentUser and isAuthenticated)
       try {
         dispatch(logout());
-      } catch (_) {}
+      } catch { /* ignore */ }
 
       // 3. Complete auth session & user cache cleanup
       const authKeysToRemove = [
@@ -49,11 +49,11 @@ export const useLogout = (redirectPath = '/') => {
       authKeysToRemove.forEach((key) => {
         try {
           localStorage.removeItem(key);
-        } catch (_) {}
+        } catch { /* ignore */ }
       });
       try {
         sessionStorage.clear();
-      } catch (_) {}
+      } catch { /* ignore */ }
 
       // 3. User ko seedha login page par bhej dena
       navigate(redirectPath);

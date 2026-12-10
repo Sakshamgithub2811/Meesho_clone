@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   X,
   User,
@@ -10,8 +10,7 @@ import {
   EyeOff,
   Loader2,
   Check,
-  AlertCircle,
-  Activity,
+  Activity
 } from 'lucide-react';
 import RoleBadge from '../../common/RoleBadge';
 
@@ -45,16 +44,18 @@ export default function EditUserModal({
 
   useEffect(() => {
     if (user) {
-      setFormData({
-        fullName: user.fullName || '',
-        email: user.email || '',
-        phone: user.phone || '',
-        role: user.role || 'CUSTOMER',
-        password: '', // Clear password field on open
-        isActive: user.isActive !== false,
+      Promise.resolve().then(() => {
+        setFormData({
+          fullName: user.fullName || '',
+          email: user.email || '',
+          phone: user.phone || '',
+          role: user.role || 'CUSTOMER',
+          password: '', // Clear password field on open
+          isActive: user.isActive !== false,
+        });
+        setShowPassword(false);
+        setErrors({});
       });
-      setShowPassword(false);
-      setErrors({});
     }
   }, [user, isOpen]);
 

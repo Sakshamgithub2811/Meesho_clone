@@ -1,4 +1,3 @@
-import React from 'react';
 import StatCard from '../../common/StatCard';
 import { Headphones, AlertCircle, Clock, CheckCircle2 } from 'lucide-react';
 

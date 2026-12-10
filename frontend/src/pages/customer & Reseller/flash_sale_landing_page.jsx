@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
   getProducts,
@@ -16,8 +16,8 @@ export default function FlashSaleLandingPage({ onNavigate = () => { }, onBack })
   const [wishlistCount, setWishlistCount] = useState(0);
   const [dbProducts, setDbProducts] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [toastMessage, setToastMessage] = useState('');
-  const [showToast, setShowToast] = useState(false);
+  const [, setToastMessage] = useState('');
+  const [, setShowToast] = useState(false);
   const [saleConfig, setSaleConfig] = useState(null);
   const [targetEndTime, setTargetEndTime] = useState(null);
   const [timeLeft, setTimeLeft] = useState({ hours: 0, minutes: 0, seconds: 0, isExpired: false });
@@ -98,7 +98,7 @@ export default function FlashSaleLandingPage({ onNavigate = () => { }, onBack })
               (p) => p.discountPercentage && p.discountPercentage >= minDisc
             );
 
-            const mapped = flashEligible.map((p, idx) => ({
+            const mapped = flashEligible.map((p) => ({
               id: p.id,
               title: p.title,
               category: p.category?.name || 'Flash Deals',
@@ -138,7 +138,7 @@ export default function FlashSaleLandingPage({ onNavigate = () => { }, onBack })
       await addToCart(product.id, 1, Array.isArray(product.sizes) && product.sizes.length > 0 ? product.sizes[0] : '', product);
       setCartCount((c) => c + 1);
       triggerToast(`Added "${product.title.slice(0, 25)}..." to Cart! 🛒`);
-    } catch (err) {
+    } catch {
       triggerToast(`Added to Cart! 🛒`);
     }
   };
@@ -149,7 +149,7 @@ export default function FlashSaleLandingPage({ onNavigate = () => { }, onBack })
       await toggleWishlist(product.id, product);
       setWishlistCount((w) => w + 1);
       triggerToast(`Wishlist updated! ❤️`);
-    } catch (err) {
+    } catch {
       triggerToast(`Wishlist updated! ❤️`);
     }
   };

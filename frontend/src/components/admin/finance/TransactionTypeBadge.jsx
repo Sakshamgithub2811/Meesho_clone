@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowDownLeft, ArrowUpRight, RefreshCw } from 'lucide-react';
 
 export default function TransactionTypeBadge({ type = 'credit', className = '' }) {

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Truck, PackageCheck, Info } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../ui/card';
 import { Input } from '../../ui/input';
