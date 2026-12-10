@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import AffiliateLogin from './pages/Reseller Earnings & Wallets/AffiliateLogin';
+import UserLogin from './pages/customer & Reseller/UserLogin';
+import React, { lazy, Suspense, useState } from 'react';
 import { BrowserRouter, Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/common/ErrorBoundary';
@@ -6,79 +8,79 @@ import { recordAffiliateClick } from './services/affiliateAuthService';
 
 // Reseller & Fintech Pages (Shruti Branch)
 import HomeUserReseller from './pages/Reseller Earnings & Wallets/HomeUserReseller';
-import ShareEarnConfig from './pages/Reseller Earnings & Wallets/ShareEarnConfig';
-import AffiliateProgram from './pages/Reseller Earnings & Wallets/AffiliateProgram';
-import AffiliateProgramPanel from './pages/Reseller Earnings & Wallets/AffiliateProgramPanel';
-import PayoutSettings from './pages/Reseller Earnings & Wallets/PayoutSettings';
-import NotificationCenter from './pages/Reseller Earnings & Wallets/NotificationCenter';
 import LoginSignup from './pages/Reseller Earnings & Wallets/LoginSignup';
-import EarningsDashboard1 from './pages/Reseller Earnings & Wallets/EarningsDashboard1';
-import ResellerWallet from './pages/Reseller Earnings & Wallets/ResellerWallet';
-import WithdrawEarnings from './pages/Reseller Earnings & Wallets/WithdrawEarnings';
-import ResellerReturnsLedger from './pages/Reseller Earnings & Wallets/ResellerReturnsLedger';
-import SupplierProductAccess from './pages/Reseller Earnings & Wallets/SupplierProductAccess';
 
 // Dropshipper Hub Pages
-import DropshipperLogin from './pages/dropshipper/DropshipperLogin';
-import DropshipperDashboard from './pages/dropshipper/DropshipperDashboard';
-import DropshipperProfileView from './pages/dropshipper/DropshipperProfileView';
-import DropshipperKYCRegister from './pages/dropshipper/DropshipperKYCRegister';
-import DropshipperSettlementTracking from './pages/dropshipper/DropshipperSettlementTracking';
-import DropshipperRotManager from './pages/dropshipper/DropshipperRotManager';
-import DropshipperMarginConfig from './pages/dropshipper/DropshipperMarginConfig';
-import DropshipperSupportDesk from './pages/dropshipper/DropshipperSupportDesk';
-import DropshipperOrdersPush from './pages/dropshipper/DropshipperOrdersPush';
-import DropshipperIntegrations from './pages/dropshipper/DropshipperIntegrations';
-import DropshipperWholesaleCatalog from './pages/dropshipper/DropshipperWholesaleCatalog';
-import DropshipperLandingPage from './pages/dropshipper/DropshipperLandingPage';
 
 // Customer & Reseller Shopping Pages
 import HomeUserCustomer from './pages/customer & Reseller/HomeUserCustomer';
-import SearchCategoriesExplorer from './pages/customer & Reseller/search_categories_explorer';
-import SearchResults from './pages/customer & Reseller/search_results';
-import SareesCategoryListing from './pages/customer & Reseller/sarees_category_listing';
-import WomenWesternCategory from './pages/customer & Reseller/women_western_category';
-import ProductDetail from './pages/customer & Reseller/product_detail';
-import RatingsReviews from './pages/customer & Reseller/ratings_reviews';
-import WriteAReview from './pages/customer & Reseller/write_a_review';
-import UserWishlist from './pages/customer & Reseller/user_wishlist';
-import ShoppingCart from './pages/customer & Reseller/shopping_cart';
-import CheckoutAddressSelection from './pages/customer & Reseller/checkout_address_selection';
-import CheckoutPayment from './pages/customer & Reseller/checkout_payment';
-import UserWebDashboard1 from './pages/customer & Reseller/user_web_dashboard1';
-import CustomerOrders from './pages/customer & Reseller/CustomerOrders';
-import ReturnRequest from './pages/customer & Reseller/ReturnRequest';
-import AffiliateKYC from './pages/customer & Reseller/AffiliateKYC';
-import AffiliateKycStatus from './pages/customer & Reseller/AffiliateKycStatus';
-import InviteEarn from './pages/customer & Reseller/InviteEarn';
-import InviteLanding from './pages/customer & Reseller/InviteLanding';
-import PolicyPage from './pages/customer & Reseller/PolicyPage';
 import { getAffiliateMarginFromParams } from './utils/affiliateLinkHelper';
 
 // Supplier Hub Pages
 // Seller & Supplier Portal Pages (Mehak Branch)
-import SellerWebDashboard1 from './pages/supplier/seller-web-dashboard1';
-import SupplierLogin from './pages/supplier/SupplierLogin';
-import SupplierLandingPage from './pages/supplier/SupplierLandingPage';
 
 // Admin Panel & Auth Pages
-import ForgotPassword from './pages/auth/ForgotPassword';
-import AdminLogin from './pages/admin_panel/adminLogin';
-import UserLogin from './pages/customer & Reseller/UserLogin';
-import AffiliateLogin from './pages/Reseller Earnings & Wallets/AffiliateLogin';
 import { LogoutPage, SupplierLogoutPage } from './pages/auth/logout';
-import AdminWebPanel from './pages/admin_panel/admin_web_panel1';
 
 // Standalone Logistics Hub, Courier Rider PWA & Public Tracking Portals
-import LogisticsPortalLogin from './pages/logistics/LogisticsPortalLogin';
-import StandaloneLogisticsPanel from './pages/logistics/StandaloneLogisticsPanel';
-import RiderPortalAuth from './pages/logistics/RiderPortalAuth';
-import RiderAppDashboard from './pages/logistics/RiderAppDashboard';
-import PublicTrackingPage from './pages/logistics/PublicTrackingPage';
 
 // Support & Ticketing Pages
-import SupportCenter from './pages/Community_Social_Chat_&_Customer_Support/support_center';
-import RaiseATicket from './pages/Community_Social_Chat_&_Customer_Support/raise_a_ticket';
+
+const ShareEarnConfig = lazy(() => import('./pages/Reseller Earnings & Wallets/ShareEarnConfig'));
+const AffiliateProgram = lazy(() => import('./pages/Reseller Earnings & Wallets/AffiliateProgram'));
+const AffiliateProgramPanel = lazy(() => import('./pages/Reseller Earnings & Wallets/AffiliateProgramPanel'));
+const PayoutSettings = lazy(() => import('./pages/Reseller Earnings & Wallets/PayoutSettings'));
+const NotificationCenter = lazy(() => import('./pages/Reseller Earnings & Wallets/NotificationCenter'));
+const EarningsDashboard1 = lazy(() => import('./pages/Reseller Earnings & Wallets/EarningsDashboard1'));
+const ResellerWallet = lazy(() => import('./pages/Reseller Earnings & Wallets/ResellerWallet'));
+const WithdrawEarnings = lazy(() => import('./pages/Reseller Earnings & Wallets/WithdrawEarnings'));
+const ResellerReturnsLedger = lazy(() => import('./pages/Reseller Earnings & Wallets/ResellerReturnsLedger'));
+const SupplierProductAccess = lazy(() => import('./pages/Reseller Earnings & Wallets/SupplierProductAccess'));
+const DropshipperLogin = lazy(() => import('./pages/dropshipper/DropshipperLogin'));
+const DropshipperDashboard = lazy(() => import('./pages/dropshipper/DropshipperDashboard'));
+const DropshipperProfileView = lazy(() => import('./pages/dropshipper/DropshipperProfileView'));
+const DropshipperKYCRegister = lazy(() => import('./pages/dropshipper/DropshipperKYCRegister'));
+const DropshipperSettlementTracking = lazy(() => import('./pages/dropshipper/DropshipperSettlementTracking'));
+const DropshipperRotManager = lazy(() => import('./pages/dropshipper/DropshipperRotManager'));
+const DropshipperMarginConfig = lazy(() => import('./pages/dropshipper/DropshipperMarginConfig'));
+const DropshipperSupportDesk = lazy(() => import('./pages/dropshipper/DropshipperSupportDesk'));
+const DropshipperOrdersPush = lazy(() => import('./pages/dropshipper/DropshipperOrdersPush'));
+const DropshipperIntegrations = lazy(() => import('./pages/dropshipper/DropshipperIntegrations'));
+const DropshipperWholesaleCatalog = lazy(() => import('./pages/dropshipper/DropshipperWholesaleCatalog'));
+const DropshipperLandingPage = lazy(() => import('./pages/dropshipper/DropshipperLandingPage'));
+const SearchCategoriesExplorer = lazy(() => import('./pages/customer & Reseller/search_categories_explorer'));
+const SearchResults = lazy(() => import('./pages/customer & Reseller/search_results'));
+const SareesCategoryListing = lazy(() => import('./pages/customer & Reseller/sarees_category_listing'));
+const WomenWesternCategory = lazy(() => import('./pages/customer & Reseller/women_western_category'));
+const ProductDetail = lazy(() => import('./pages/customer & Reseller/product_detail'));
+const RatingsReviews = lazy(() => import('./pages/customer & Reseller/ratings_reviews'));
+const WriteAReview = lazy(() => import('./pages/customer & Reseller/write_a_review'));
+const UserWishlist = lazy(() => import('./pages/customer & Reseller/user_wishlist'));
+const ShoppingCart = lazy(() => import('./pages/customer & Reseller/shopping_cart'));
+const CheckoutAddressSelection = lazy(() => import('./pages/customer & Reseller/checkout_address_selection'));
+const CheckoutPayment = lazy(() => import('./pages/customer & Reseller/checkout_payment'));
+const UserWebDashboard1 = lazy(() => import('./pages/customer & Reseller/user_web_dashboard1'));
+const CustomerOrders = lazy(() => import('./pages/customer & Reseller/CustomerOrders'));
+const ReturnRequest = lazy(() => import('./pages/customer & Reseller/ReturnRequest'));
+const AffiliateKYC = lazy(() => import('./pages/customer & Reseller/AffiliateKYC'));
+const AffiliateKycStatus = lazy(() => import('./pages/customer & Reseller/AffiliateKycStatus'));
+const InviteEarn = lazy(() => import('./pages/customer & Reseller/InviteEarn'));
+const InviteLanding = lazy(() => import('./pages/customer & Reseller/InviteLanding'));
+const PolicyPage = lazy(() => import('./pages/customer & Reseller/PolicyPage'));
+const SellerWebDashboard1 = lazy(() => import('./pages/supplier/seller-web-dashboard1'));
+const SupplierLogin = lazy(() => import('./pages/supplier/SupplierLogin'));
+const SupplierLandingPage = lazy(() => import('./pages/supplier/SupplierLandingPage'));
+const ForgotPassword = lazy(() => import('./pages/auth/ForgotPassword'));
+const AdminLogin = lazy(() => import('./pages/admin_panel/adminLogin'));
+const AdminWebPanel = lazy(() => import('./pages/admin_panel/admin_web_panel1'));
+const LogisticsPortalLogin = lazy(() => import('./pages/logistics/LogisticsPortalLogin'));
+const StandaloneLogisticsPanel = lazy(() => import('./pages/logistics/StandaloneLogisticsPanel'));
+const RiderPortalAuth = lazy(() => import('./pages/logistics/RiderPortalAuth'));
+const RiderAppDashboard = lazy(() => import('./pages/logistics/RiderAppDashboard'));
+const PublicTrackingPage = lazy(() => import('./pages/logistics/PublicTrackingPage'));
+const SupportCenter = lazy(() => import('./pages/Community_Social_Chat_&_Customer_Support/support_center'));
+const RaiseATicket = lazy(() => import('./pages/Community_Social_Chat_&_Customer_Support/raise_a_ticket'));
+const PayoutConfirmation = lazy(() => import('./pages/Reseller Earnings & Wallets/PayoutConfirmation'));
 
 // Screen Catalog for Floating Navigator
 const screenCatalog = [
@@ -721,6 +723,7 @@ function AppRoutes() {
       <FloatingNavigator />
 
       <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
+      <Suspense fallback={<div role="status" className="p-6">Loading…</div>}>
       <Routes>
         {/* Reseller & Fintech Routes (Shruti Flow) */}
         <Route path="/reseller-home" element={<HomeUserReseller />} />
@@ -766,7 +769,7 @@ function AppRoutes() {
           <Route path="/reseller-returns" element={<ResellerReturnsLedger onNavigate={handleNav} onBack={handleBack} />} />
           <Route path="/withdraw-earnings" element={<WithdrawEarnings />} />
           <Route path="/payout-settings" element={<PayoutSettings />} />
-          <Route path="/payout-confirmation" element={<Navigate to="/reseller-wallet" replace />} />
+          <Route path="/payout-confirmation" element={<PayoutConfirmation />} />
         </Route>
         <Route 
           path="/dropshipper-settlements" 
@@ -1201,6 +1204,7 @@ function AppRoutes() {
         {/* Fallback Catch-all Route to prevent blank screens on unknown paths */}
         <Route path="*" element={<Navigate to="/user-home" replace />} />
       </Routes>
+      </Suspense>
       </ErrorBoundary>
     </div>
   );

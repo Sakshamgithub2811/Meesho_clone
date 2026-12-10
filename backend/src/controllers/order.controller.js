@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import prisma from '../config/prisma.js';
+import { restoreCatalogStockInTx } from '../utils/catalogStock.util.js';
 import transporter from '../config/emailTransporter.js';
 import { calculateCouponDiscount } from './coupon.controller.js';
+import { getReferralCouponDiscount, recordReferralCouponRedemption } from '../utils/referralCoupon.util.js';
 import {
   sendOrderConfirmationEmail,
   sendOrderDispatchedEmail,
@@ -31,6 +33,7 @@ import {
 import { isValidTransition } from '../services/logistics/trackingStateMachine.js';
 import { calculateServerShippingQuote } from '../services/logistics/rateEngine.service.js';
 import {
+  hasVerifiedOrderDelivery,
   pickPrimaryForwardShipment,
   resolveOrPersistForwardShipmentOtp,
 } from '../utils/shipmentOtp.util.js';
@@ -231,6 +234,9 @@ export async function cancelOrderShipmentsAndReleaseStockInTx(
     });
   }
 
+  if (typeof tx.orderItem?.findMany === 'function') {
+    await restoreCatalogStockInTx(tx, orderId);
+  }
   return forwardShipments;
 }
 
@@ -334,7 +340,7 @@ export const createOrder = async (req, res) => {
         });
       }
 
-      if (product.isDeleted || product.isActive === false) {
+      if (product.isDeleted || product.isActive === false || (product.approvalStatus && product.approvalStatus !== 'APPROVED')) {
         return res.status(400).json({
           success: false,
           message: `Product "${product.title}" has been deleted or discontinued by the supplier and cannot be ordered.`
@@ -361,6 +367,8 @@ export const createOrder = async (req, res) => {
         productId: product.id,
         quantity: qty,
         price: unitPrice,
+        supplierCostSnapshot: baseProductPrice,
+        marginAmountSnapshot: Math.max(0, unitPrice - baseProductPrice),
         size: item.size || 'Free Size'
       });
     }
@@ -368,12 +376,14 @@ export const createOrder = async (req, res) => {
     let finalOrderTotal = authoritativeTotal;
     const cleanCouponCode = typeof couponCode === 'string' && couponCode.trim() ? couponCode.trim().toUpperCase() : '';
     let dbCoupon = null;
+    let referralCouponDiscount = 0;
     if (cleanCouponCode) {
       if (prisma.coupon?.findUnique) {
         dbCoupon = await prisma.coupon.findUnique({ where: { code: cleanCouponCode } });
       }
-      const rawDiscount = Number(await calculateCouponDiscount(cleanCouponCode, catalogSubtotal)) || 0;
+      const rawDiscount = Number(await calculateCouponDiscount(cleanCouponCode, catalogSubtotal, { userId, client: prisma })) || 0;
       const discount = Math.min(catalogSubtotal, Math.max(0, rawDiscount));
+      if (!dbCoupon) referralCouponDiscount = discount;
       finalOrderTotal = Math.max(0, authoritativeTotal - discount);
     }
     const isDbCoupon = Boolean(dbCoupon) || Boolean(cleanCouponCode && !prisma.coupon?.findUnique);
@@ -495,6 +505,13 @@ export const createOrder = async (req, res) => {
         }
       }
 
+      if (referralCouponDiscount > 0) {
+        const discount = await getReferralCouponDiscount(tx, cleanCouponCode, catalogSubtotal, userId);
+        if (discount !== referralCouponDiscount) {
+          throw new HttpOrderError(409, 'This first-order referral discount is no longer available.');
+        }
+      }
+
       // 2. Atomic conditional coupon usage guard & increment
       if (cleanCouponCode && isDbCoupon && tx.coupon?.updateMany) {
         const now = new Date();
@@ -538,6 +555,9 @@ export const createOrder = async (req, res) => {
               productId: item.productId,
               quantity: item.quantity,
               price: item.price,
+              supplierCostSnapshot: item.supplierCostSnapshot,
+              marginAmountSnapshot: item.marginAmountSnapshot,
+              catalogStockDeducted: true,
               size: item.size,
               itemStatus: 'ORDERED'
             }))
@@ -552,6 +572,10 @@ export const createOrder = async (req, res) => {
           user: true
         }
       });
+
+      if (referralCouponDiscount > 0) {
+        await recordReferralCouponRedemption(tx, userId, newOrder.id, cleanCouponCode);
+      }
 
       if (walletPaid && debitedWalletId && tx.walletTransaction?.create) {
         await tx.walletTransaction.create({
@@ -795,6 +819,11 @@ export const cancelOrder = async (req, res) => {
         throw new HttpOrderError(400, 'Order is already cancelled');
       }
 
+      const shipping = typeof fresh.shippingAddress === 'string' ? JSON.parse(fresh.shippingAddress) : fresh.shippingAddress;
+      if (shipping?.wholesaleCost != null) {
+        throw new HttpOrderError(409, 'Use the dropshipper cancellation workflow');
+      }
+
       // Guard and cancel un-dispatched forward shipments, log tracking events, release reserved warehouse stock BEFORE mutating order
       const forwardShipments = await cancelOrderShipmentsAndReleaseStockInTx(tx, id, {
         reason,
@@ -936,8 +965,17 @@ export const updateOrderStatus = async (req, res) => {
       if (!currentOrder) {
         throw new HttpOrderError(404, 'Order not found');
       }
-      if (currentOrder.orderStatus === 'CANCELLED' && upperStatus === 'DELIVERED') {
-        throw new HttpOrderError(400, 'Cancelled order cannot be transitioned to DELIVERED');
+      if (upperStatus === 'DELIVERED' && currentOrder.orderStatus !== 'DELIVERED' &&
+          !(await hasVerifiedOrderDelivery(tx, id))) {
+        throw new HttpOrderError(409, 'Verified courier proof of delivery is required');
+      }
+      if (['REFUNDED', 'RETURNED'].includes(upperStatus) ||
+          ['CANCELLED', 'RETURNED', 'REFUNDED'].includes(currentOrder.orderStatus)) {
+        throw new HttpOrderError(409, 'Use the returns and refunds workflow for this order');
+      }
+
+      if (upperStatus === 'CANCELLED' && currentOrder.orderStatus !== 'CANCELLED') {
+        await cancelOrderShipmentsAndReleaseStockInTx(tx, id, { items: existing.items });
       }
 
       const updatedOrder = await tx.order.update({
@@ -1426,7 +1464,7 @@ export const sendCodOtp = async (req, res) => {
     let emailSent = false;
     if (targetEmail && !targetEmail.endsWith('@customer.meesho')) {
       try {
-        const sender = process.env.EMAIL_FROM || `"MShoppy Orders" <${process.env.SMTP_USER || 'pramodlodhi2003born@gmail.com'}>`;
+        const sender = process.env.EMAIL_FROM || `"MShoppy Orders" <${process.env.SMTP_USER}>`;
         await transporter.sendMail({
           from: sender,
           to: targetEmail,

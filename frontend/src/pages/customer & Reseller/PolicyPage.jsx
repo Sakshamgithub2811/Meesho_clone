@@ -1,3 +1,4 @@
+import CmsContent from '../../components/shared/CmsContent';
 import { useState, useMemo, useEffect } from 'react';
 import { useParams, useSearchParams, useLocation, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, ChevronRight } from 'lucide-react';
@@ -153,8 +154,9 @@ export default function PolicyPage() {
                   [&>ul]:list-disc [&>ul]:pl-5 [&>ul]:space-y-1.5 [&>ul>li]:text-slate-300
                   [&>ol]:list-decimal [&>ol]:pl-5 [&>ol]:space-y-1.5 [&>ol>li]:text-slate-300
                   [&>a]:text-pink-400 hover:[&>a]:underline"
-                dangerouslySetInnerHTML={{ __html: page.content }}
-              />
+              >
+                <CmsContent content={page.content} />
+              </div>
             ) : (
               <div className="text-slate-500 text-sm py-12 text-center">
                 {/* Blank until Admin publishes content via Admin CMS */}

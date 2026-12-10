@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { describeWithdrawal } from '../../utils/walletWithdrawal.util.js';
 import prisma from '../../config/prisma.js';
 import { sendSupportTicketActivityEmail } from '../../services/dropshipperEmail.service.js';
 import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
@@ -45,6 +45,7 @@ async function syncSettledDropshipperMargins(tx, userId, wallet, nowMs = Date.no
       userId,
       isDeleted: false,
       orderStatus: 'DELIVERED',
+      returnRequest: null,
     },
   });
 
@@ -60,8 +61,7 @@ async function syncSettledDropshipperMargins(tx, userId, wallet, nowMs = Date.no
 
   let currentWallet = wallet;
   for (const order of deliveredOrders) {
-    const isCodOrder = String(order.paymentMethod || '').toUpperCase() === 'COD';
-    if (!isCodOrder && order.paymentStatus !== 'PAID') continue;
+    if (order.paymentStatus !== 'PAID') continue;
 
     const { addr, daysSinceCreation, normalMargin } = computeDropshipperOrderMargin(order, nowMs);
     if (daysSinceCreation < 7) continue;
@@ -148,32 +148,6 @@ export const getDropshipperSettlements = async (req, res) => {
     if (!user) {
       return res.status(404).json({ success: false, message: 'Dropshipper profile not found in database' });
     }
-
-    await prisma.$transaction(async (tx) => {
-      let wallet = await tx.wallet.findUnique({ where: { userId: firebaseUid } });
-      if (!wallet) {
-        wallet = await tx.wallet.create({
-          data: { userId: firebaseUid, balance: 0, pending: 0 }
-        });
-      }
-      await syncSettledDropshipperMargins(tx, firebaseUid, wallet);
-    }, { isolationLevel: 'Serializable' });
-
-    user = await prisma.profile.findUnique({
-      where: { id: firebaseUid },
-      include: {
-        wallet: {
-          include: {
-            transactions: {
-              orderBy: { createdAt: 'desc' }
-            }
-          }
-        },
-        supportTickets: {
-          where: { category: 'DISPUTE_CLAIM' }
-        }
-      }
-    });
 
     // 2. Fetch Orders for Dropshipper from Database
     const rawOrders = await prisma.order.findMany({
@@ -365,23 +339,22 @@ export const getDropshipperSettlements = async (req, res) => {
 
     // 5. Format Past Bank Cashout & Payout Ledger
     const cashouts = (user.wallet?.transactions || [])
-      .filter((t) => t.type === 'debit')
-      .map((t) => {
-        const utrMatch = t.description?.match(/UTR:\s*([A-Za-z0-9-_]+)/i);
-        const utrNumber = utrMatch ? utrMatch[1] : `UTR-CMS-${t.id.slice(0, 8).toUpperCase()}`;
-        return {
+      .flatMap((t) => {
+        const withdrawal = describeWithdrawal(t);
+        if (!withdrawal) return [];
+        return [{
           id: `CSH-${t.id.slice(0, 8).toUpperCase()}`,
           dbId: t.id,
           amount: Number(t.amount || 0),
           type: t.type,
           description: t.description || 'Instant Bank Cashout',
-          utrNumber,
+          utrNumber: withdrawal.utr,
           bankAccount: bankAccountStr,
           beneficiary: user.bankDetails && typeof user.bankDetails === 'object' && user.bankDetails.accountHolderName
             ? user.bankDetails.accountHolderName
             : (user.fullName || 'Verified Partner'),
           transferMode: 'IMPS 24x7',
-          status: 'SUCCESS',
+          status: withdrawal.status === 'PAID' ? 'SUCCESS' : withdrawal.status,
           date: new Date(t.createdAt).toLocaleString('en-IN', {
             day: '2-digit',
             month: 'short',
@@ -389,17 +362,28 @@ export const getDropshipperSettlements = async (req, res) => {
             hour: '2-digit',
             minute: '2-digit'
           })
-        };
+        }];
       });
 
-    const totalCashoutPaid = cashouts.reduce((sum, c) => sum + c.amount, 0);
+    const totalCashoutPaid = cashouts.filter((cashout) => cashout.status === 'SUCCESS').reduce((sum, cashout) => sum + cashout.amount, 0);
 
     // ₹5,000 Auto-Accumulating RTO Security Cushion Calculation
     const effectiveWalletBalance = Number(user.wallet?.balance || 0);
-    const reservedBalance = Math.min(effectiveWalletBalance, SECURITY_RESERVE_TARGET);
-    const withdrawableBalance = Math.max(0, effectiveWalletBalance - SECURITY_RESERVE_TARGET);
-    const reserveProgress = Math.min(100, Math.round((effectiveWalletBalance / SECURITY_RESERVE_TARGET) * 100));
-    const isReserveFulfilled = effectiveWalletBalance >= SECURITY_RESERVE_TARGET;
+    const credits = (user.wallet?.transactions || []).filter((entry) => entry.type === 'credit');
+    const eligibleUnpostedMargin = rawOrders.reduce((total, order) => {
+      if (order.orderStatus !== 'DELIVERED' || order.paymentStatus !== 'PAID' || order.returnRequest) return total;
+      const { addr, daysSinceCreation, normalMargin } = computeDropshipperOrderMargin(order, now);
+      const shortCode = `DSP-${order.id.slice(0, 8).toUpperCase()}`;
+      const posted = addr.isMarginSettled === true || credits.some((entry) =>
+        entry.orderId === order.id || (entry.description || '').toUpperCase().includes(shortCode)
+      );
+      return !posted && daysSinceCreation >= 7 ? total + normalMargin : total;
+    }, 0);
+    const eligibleBalance = effectiveWalletBalance + eligibleUnpostedMargin;
+    const reservedBalance = Math.min(eligibleBalance, SECURITY_RESERVE_TARGET);
+    const withdrawableBalance = Math.max(0, eligibleBalance - SECURITY_RESERVE_TARGET);
+    const reserveProgress = Math.min(100, Math.round((eligibleBalance / SECURITY_RESERVE_TARGET) * 100));
+    const isReserveFulfilled = eligibleBalance >= SECURITY_RESERVE_TARGET;
 
     const metrics = {
       totalGov,
@@ -540,9 +524,8 @@ export const requestDropshipperWithdrawal = async (req, res) => {
       });
     }
 
-    const utrNumber = `UTR-CMS-${Date.now()}-${crypto.randomInt(1000, 10000)}`;
     const maskedAcc = `****${String(bank.accountNumber).slice(-4)}`;
-    const bankDesc = `Instant Bank Payout to ${bank.bankName || 'Bank'} (${maskedAcc}) - UTR: ${utrNumber}`;
+    const bankDesc = `Withdrawal Request: PENDING | Method: BANK | Dest: ${bank.bankName || 'Bank'} (${maskedAcc})`;
 
     // 2. Atomic ledger settlement sync + conditional wallet decrement inside $transaction
     const result = await prisma.$transaction(async (tx) => {
@@ -569,7 +552,7 @@ export const requestDropshipperWithdrawal = async (req, res) => {
             balance: { gte: requiredBalance }
           },
           data: {
-            balance: { decrement: withdrawAmount }
+            balance: { decrement: withdrawAmount }, pending: { increment: withdrawAmount }
           }
         });
 
@@ -601,7 +584,7 @@ export const requestDropshipperWithdrawal = async (req, res) => {
         }
         updatedWallet = await tx.wallet.update({
           where: { id: wallet.id },
-          data: { balance: { decrement: withdrawAmount } }
+          data: { balance: { decrement: withdrawAmount }, pending: { increment: withdrawAmount } }
         });
       }
 
@@ -610,6 +593,8 @@ export const requestDropshipperWithdrawal = async (req, res) => {
           walletId: wallet.id,
           amount: withdrawAmount,
           type: 'debit',
+          withdrawalStatus: 'PENDING',
+          withdrawalFromBalance: true,
           description: bankDesc
         }
       });
@@ -619,8 +604,9 @@ export const requestDropshipperWithdrawal = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `₹${withdrawAmount.toLocaleString('en-IN')} transferred successfully to ${bank.bankName || 'Bank'} (${maskedAcc})`,
-      utrNumber,
+      message: `Withdrawal requested for ₹${withdrawAmount.toLocaleString('en-IN')}`,
+      status: 'PENDING',
+      utrNumber: null,
       amount: withdrawAmount,
       newBalance: result.updatedWallet.balance,
       bankAccount: `${bank.bankName || 'Bank'} ${maskedAcc}`,

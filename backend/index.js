@@ -1,6 +1,6 @@
 import express from 'express';
-import cors from 'cors';
-import dotenv from 'dotenv';
+import { randomUUID } from 'node:crypto';
+import { validateProductionEnvironment } from './src/config/serverEnvironment.js';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -8,14 +8,11 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-dotenv.config({ path: path.resolve(__dirname, '.env') });
-dotenv.config();
-
 // Auto-reloaded for soft-delete & Prisma client sync
 
 // Initialize services
 import './src/config/firebaseAdmin.js';
-import './src/config/redisClient.js';
+import redisClient from './src/config/redisClient.js';
 import './src/config/supabaseClient.js';
 import './src/config/emailTransporter.js';
 import prisma from './src/config/prisma.js';
@@ -25,48 +22,57 @@ import apiRouter from './src/routes/api.routes.js';
 import seoRoutes from './src/routes/seo.routes.js';
 import { notFoundHandler, errorHandler } from './src/middlewares/errorHandler.js';
 
+import {
+  createCorsMiddleware,
+  createRequestLimiter,
+  setSecurityHeaders,
+} from './src/middlewares/requestSecurity.middleware.js';
+
+validateProductionEnvironment();
+
 const app = express();
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (Number.isSafeInteger(trustProxyHops) && trustProxyHops > 0) {
+  app.set('trust proxy', trustProxyHops);
+}
+app.disable('x-powered-by');
 const port = process.env.PORT || 5000;
 
 // Middleware
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true);
-    if (
-      origin.startsWith('http://localhost:') ||
-      origin.startsWith('http://127.0.0.1:') ||
-      origin === process.env.CLIENT_URL ||
-      origin === process.env.FRONTEND_URL
-    ) {
-      return callback(null, true);
-    }
-    return callback(null, true);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: [
-    'Content-Type',
-    'Authorization',
-    'x-user-id',
-    'x-customer-id',
-    'x-affiliate-id',
-    'x-reseller-id',
-    'x-user-phone',
-    'x-user-email',
-    'x-requested-with',
-    'x-impersonate-supplier-id',
-    'Accept',
-    'Origin'
-  ],
-}));
-app.use(express.json({
+if (process.env.NODE_ENV === 'production' || process.env.HTTP_ACCESS_LOGS === 'true') {
+  app.use((req, res, next) => {
+    const requestId = randomUUID();
+    const start = performance.now();
+    res.set('X-Request-ID', requestId);
+    res.once('finish', () => {
+      console.info(JSON.stringify({
+        event: 'http_request',
+        requestId,
+        method: req.method,
+        route: req.route?.path,
+        status: res.statusCode,
+        durationMs: Math.round(performance.now() - start),
+      }));
+    });
+    next();
+  });
+}
+app.use(setSecurityHeaders);
+app.use(createCorsMiddleware());
+app.use(createRequestLimiter({ redis: redisClient }));
+const razorpayWebhookPath = /^\/api(?:\/v1)?\/payment\/razorpay\/webhook\/?$/i;
+const parseJson = express.json({
   limit: '50mb',
   verify: (req, _res, buf) => {
     if (buf && buf.length) {
       req.rawBody = buf;
     }
   }
-}));
+});
+app.use((req, res, next) => {
+  if (req.method === 'POST' && razorpayWebhookPath.test(req.path)) return next();
+  return parseJson(req, res, next);
+});
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // Static uploads directory for product images & SPF proofs (supports local, cwd, & Vercel /tmp)

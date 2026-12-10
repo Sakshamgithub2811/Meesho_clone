@@ -2,6 +2,11 @@ import prisma from '../../config/prisma.js';
 import { getDirectSettings } from './adminSettings.controller.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import {
+  describeWithdrawal,
+  finalizeWithdrawal,
+  WithdrawalTransitionError,
+} from '../../utils/walletWithdrawal.util.js';
+import {
   roundPaise,
   summarizeAllSuppliersFinancials,
 } from '../../utils/supplierFinance.util.js';
@@ -356,35 +361,6 @@ export const adjustWalletBalance = async (req, res) => {
 /**
  * Helper to compute payout status, UTR, and destination from transaction description
  */
-const parseWithdrawalMetadata = (desc = '', type = '') => {
-  const d = desc.toLowerCase();
-  let status = 'PENDING';
-  let utr = null;
-  let destination = 'Bank Account';
-
-  if (d.includes('rejected') || type === 'reversed') {
-    status = 'REJECTED';
-  } else if (
-    d.includes('withdrawal paid') ||
-    d.includes('payout paid') ||
-    d.includes('status: paid') ||
-    (d.includes('paid') && d.includes('utr:')) ||
-    d.includes('completed')
-  ) {
-    status = 'PAID';
-  }
-
-  // Extract UTR if present (only when actually paid)
-  const utrMatch = desc.match(/UTR[:\s]+([A-Za-z0-9_-]+)/i);
-  if (utrMatch && status === 'PAID') utr = utrMatch[1];
-
-  // Extract Destination if present
-  const destMatch = desc.match(/(?:to|dest:)\s+([^|]+)/i);
-  if (destMatch) destination = destMatch[1].trim();
-
-  return { status, utr, destination };
-};
-
 /**
  * 3. GET WITHDRAWALS & PAYOUTS QUEUE
  * Query params: ?status=PENDING&role=ALL&search=Ramesh
@@ -394,12 +370,15 @@ export const getWithdrawalsQueue = async (req, res) => {
     const { status, role, search } = req.query;
 
     const whereClause = {
+      type: 'debit',
+      orderId: null,
       OR: [
-        { description: { contains: 'withdrawal', mode: 'insensitive' } },
-        { description: { contains: 'payout', mode: 'insensitive' } },
-        { description: { contains: 'settlement', mode: 'insensitive' } },
-        { type: 'reversed' }
-      ]
+        { withdrawalStatus: { not: null } },
+        ...['Payout Request to ', 'Withdrawal Request:', 'Withdrawal PAID', 'Payout PAID',
+          'Instant Bank Payout to ', 'Withdrawal REJECTED:'].map((prefix) => ({
+          description: { startsWith: prefix, mode: 'insensitive' },
+        })),
+      ],
     };
 
     if (role && role.toUpperCase() !== 'ALL') {
@@ -410,8 +389,7 @@ export const getWithdrawalsQueue = async (req, res) => {
 
     if (search && search.trim()) {
       const q = search.trim();
-      whereClause.OR = [
-        ...whereClause.OR,
+      whereClause.AND = [{ OR: [
         { id: { contains: q, mode: 'insensitive' } },
         {
           wallet: {
@@ -425,7 +403,7 @@ export const getWithdrawalsQueue = async (req, res) => {
             }
           }
         }
-      ];
+      ] }];
     }
 
     const rawTransactions = await prisma.walletTransaction.findMany({
@@ -453,9 +431,10 @@ export const getWithdrawalsQueue = async (req, res) => {
     });
 
     // Map each transaction into structured withdrawal item
-    const allWithdrawals = rawTransactions.map((tx) => {
-      const meta = parseWithdrawalMetadata(tx.description || '', tx.type);
-      return {
+    const allWithdrawals = rawTransactions.flatMap((tx) => {
+      const meta = describeWithdrawal(tx);
+      if (!meta) return [];
+      return [{
         id: tx.id,
         walletId: tx.walletId,
         amount: tx.amount,
@@ -466,7 +445,7 @@ export const getWithdrawalsQueue = async (req, res) => {
         utrNumber: meta.utr,
         destination: meta.destination,
         user: tx.wallet?.user || null
-      };
+      }];
     });
 
     // Compute stats
@@ -513,221 +492,98 @@ export const approveWithdrawal = async (req, res) => {
   try {
     const { id } = req.params;
     const { utrNumber, adminNotes } = req.body;
-
-    if (!utrNumber || !utrNumber.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Bank Reference / UTR Number is required for disbursement verification'
-      });
+    const reference = typeof utrNumber === 'string' ? utrNumber.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9_-]{1,80}$/.test(reference)) {
+      return res.status(400).json({ success: false, message: 'A valid bank reference (UTR) is required' });
     }
 
-    const cleanUtr = utrNumber.trim().toUpperCase();
-
-    const tx = await prisma.walletTransaction.findUnique({
-      where: { id },
-      include: {
-        wallet: {
-          include: {
-            user: true
-          }
-        }
-      }
+    const { transaction, updatedTx } = await finalizeWithdrawal(prisma, id, {
+      status: 'PAID', reference, notes: adminNotes,
     });
-
-    if (!tx) {
-      return res.status(404).json({
-        success: false,
-        message: 'Withdrawal transaction not found'
-      });
-    }
-
-    const meta = parseWithdrawalMetadata(tx.description || '', tx.type);
-    if (meta.status === 'PAID') {
-      return res.status(400).json({
-        success: false,
-        message: `This withdrawal has already been marked as PAID (UTR: ${meta.utr || 'Recorded'})`
-      });
-    }
-
-    // Atomic approval
-    const result = await prisma.$transaction(async (txPrisma) => {
-      // 1. Relieve pending balance from wallet
-      const pendingDeduction = Math.min(tx.wallet.pending || 0, tx.amount);
-      const updatedWallet = await txPrisma.wallet.update({
-        where: { id: tx.walletId },
-        data: {
-          pending: { decrement: pendingDeduction }
-        }
-      });
-
-      // 2. Update transaction description with UTR & PAID stamp
-      const destText = meta.destination || 'Bank Account';
-      const updatedTx = await txPrisma.walletTransaction.update({
-        where: { id },
-        data: {
-          description: `Withdrawal PAID (UTR: ${cleanUtr}) | Dest: ${destText} | Ref: ${adminNotes || 'Disbursed'}`
-        }
-      });
-
-      // 3. Notify user of successful bank disbursement
-      if (tx.wallet.userId) {
-        await txPrisma.notification.create({
-          data: {
-            userId: tx.wallet.userId,
-            title: 'Payout Disbursed to Bank! 🏦',
-            body: `Your payout of ₹${tx.amount.toLocaleString('en-IN')} has been transferred to your bank account. UTR: ${cleanUtr}.`,
-            type: 'earning',
-            data: {
-              txnId: tx.id,
-              amount: tx.amount,
-              utrNumber: cleanUtr
-            }
-          }
-        }).catch(() => {});
-      }
-
-      return { updatedWallet, updatedTx };
+    await notifyWithdrawal(transaction, {
+      title: 'Payout Disbursed to Bank',
+      body: `Your payout of ₹${transaction.amount.toLocaleString('en-IN')} was marked paid. UTR: ${reference}.`,
+      data: { utrNumber: reference },
     });
-
-    // Audit log
     await logAdminAction({
       adminEmail: req.user?.email || 'admin@meesho.com',
       adminName: req.user?.fullName || 'Super Admin',
       action: 'WITHDRAWAL_APPROVED',
       targetType: 'FINANCE',
       targetId: id,
-      details: `Approved payout of ₹${tx.amount} to ${tx.wallet?.user?.fullName || 'Partner'} (UTR: ${cleanUtr})`
+      details: `Approved payout of ₹${transaction.amount} (UTR: ${reference})`,
     });
 
     return res.status(200).json({
       success: true,
-      message: `Withdrawal successfully approved! UTR: ${cleanUtr}`,
-      transaction: result.updatedTx
+      message: `Withdrawal successfully approved! UTR: ${reference}`,
+      transaction: updatedTx,
     });
   } catch (error) {
-    console.error('Error approving withdrawal:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Failed to approve withdrawal',
-      error: error.message
-    });
+    return sendWithdrawalError(res, error);
   }
 };
 
-/**
- * 5. REJECT WITHDRAWAL & REFUND TO USER WALLET
- */
 export const rejectWithdrawal = async (req, res) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
-
-    if (!reason || !reason.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Rejection reason is mandatory'
-      });
+    const notes = typeof reason === 'string' ? reason.trim() : '';
+    if (!notes || notes.length > 1000) {
+      return res.status(400).json({ success: false, message: 'A rejection reason of up to 1,000 characters is required' });
     }
 
-    const cleanReason = reason.trim();
-
-    const tx = await prisma.walletTransaction.findUnique({
-      where: { id },
-      include: {
-        wallet: {
-          include: {
-            user: true
-          }
-        }
-      }
+    const { transaction, reversalTx, restoreBalance } = await finalizeWithdrawal(prisma, id, {
+      status: 'REJECTED', notes,
     });
-
-    if (!tx) {
-      return res.status(404).json({
-        success: false,
-        message: 'Withdrawal transaction not found'
-      });
-    }
-
-    const meta = parseWithdrawalMetadata(tx.description || '', tx.type);
-    if (meta.status === 'REJECTED') {
-      return res.status(400).json({
-        success: false,
-        message: 'This withdrawal has already been rejected.'
-      });
-    }
-
-    // Atomic Rejection & Reversal
-    const result = await prisma.$transaction(async (txPrisma) => {
-      // 1. Relieve pending and refund balance to wallet
-      const pendingDeduction = Math.min(tx.wallet.pending || 0, tx.amount);
-      const updatedWallet = await txPrisma.wallet.update({
-        where: { id: tx.walletId },
-        data: {
-          pending: { decrement: pendingDeduction },
-          balance: { increment: tx.amount }
-        }
-      });
-
-      // 2. Mark original transaction as rejected
-      await txPrisma.walletTransaction.update({
-        where: { id },
-        data: {
-          description: `Withdrawal REJECTED: ${cleanReason} | Original: ${tx.description}`
-        }
-      });
-
-      // 3. Create credit reversal transaction
-      const reversalTx = await txPrisma.walletTransaction.create({
-        data: {
-          walletId: tx.walletId,
-          amount: tx.amount,
-          type: 'reversed',
-          description: `Refund for Rejected Withdrawal: ${cleanReason} (Ref: ${tx.id.slice(0, 8)})`
-        }
-      });
-
-      // 4. Notify user of rejection and wallet refund
-      if (tx.wallet.userId) {
-        await txPrisma.notification.create({
-          data: {
-            userId: tx.wallet.userId,
-            title: 'Withdrawal Request Rejected ⚠️',
-            body: `Your withdrawal of ₹${tx.amount.toLocaleString('en-IN')} could not be processed. Reason: ${cleanReason}. Funds have been refunded to your wallet balance.`,
-            type: 'earning',
-            data: {
-              txnId: tx.id,
-              amount: tx.amount,
-              reason: cleanReason
-            }
-          }
-        }).catch(() => {});
-      }
-
-      return { updatedWallet, reversalTx };
+    const releaseMessage = restoreBalance ? 'Funds were restored to your wallet.' : 'The settlement reservation was released.';
+    await notifyWithdrawal(transaction, {
+      title: 'Withdrawal Request Rejected',
+      body: `Your withdrawal was rejected. Reason: ${notes}. ${releaseMessage}`,
+      data: { reason: notes },
     });
-
-    // Audit log
     await logAdminAction({
       adminEmail: req.user?.email || 'admin@meesho.com',
       adminName: req.user?.fullName || 'Super Admin',
       action: 'WITHDRAWAL_REJECTED',
       targetType: 'FINANCE',
       targetId: id,
-      details: `Rejected payout request of ₹${tx.amount} for ${tx.wallet?.user?.fullName || 'Partner'} - Reason: ${cleanReason}`
+      details: `Rejected payout request of ₹${transaction.amount}. Reason: ${notes}`,
     });
 
     return res.status(200).json({
       success: true,
-      message: `Withdrawal rejected and ₹${tx.amount.toLocaleString('en-IN')} refunded to partner wallet.`,
-      reversalTransaction: result.reversalTx
+      message: `Withdrawal rejected. ${releaseMessage}`,
+      reversalTransaction: reversalTx,
     });
   } catch (error) {
-    console.error('Error rejecting withdrawal:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Failed to reject withdrawal',
-      error: error.message
-    });
+    return sendWithdrawalError(res, error);
   }
 };
+
+async function notifyWithdrawal(transaction, { title, body, data }) {
+  try {
+    await prisma.notification.create({
+      data: {
+        userId: transaction.wallet.userId,
+        title,
+        body,
+        type: 'earning',
+        data: { ...data, txnId: transaction.id, amount: transaction.amount },
+      },
+    });
+  } catch (error) {
+    console.warn('Withdrawal notification could not be sent:', error.message);
+  }
+}
+
+function sendWithdrawalError(res, error) {
+  if (error instanceof WithdrawalTransitionError) {
+    return res.status(error.statusCode).json({ success: false, message: error.message });
+  }
+  if (error.code === 'P2002') {
+    return res.status(409).json({ success: false, message: 'The bank reference has already been recorded' });
+  }
+  console.error('Error finalizing withdrawal:', error);
+  return res.status(500).json({ success: false, message: 'Failed to process withdrawal' });
+}

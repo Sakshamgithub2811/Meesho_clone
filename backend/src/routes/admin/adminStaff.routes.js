@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { verifyAuth, authorizeRole } from '../../middlewares/auth.middleware.js';
+import { verifyAuth, authorizeRole, authorizeAdminPermission } from '../../middlewares/auth.middleware.js';
 import {
   getStaffList,
   createStaffMember,
@@ -13,10 +13,10 @@ const router = Router();
 router.use(verifyAuth, authorizeRole('ADMIN'));
 
 router.get('/', getStaffList);
-router.post('/', createStaffMember);
-router.patch('/:id', updateStaffMember);
-router.patch('/:id/verify', verifyStaffMember);
-router.delete('/:id', deleteStaffMember);
+router.post('/', authorizeAdminPermission('ALL'), createStaffMember);
+router.patch('/:id', authorizeAdminPermission('ALL'), updateStaffMember);
+router.patch('/:id/verify', authorizeAdminPermission('ALL'), verifyStaffMember);
+router.delete('/:id', authorizeAdminPermission('ALL'), deleteStaffMember);
 
 export default router;
 

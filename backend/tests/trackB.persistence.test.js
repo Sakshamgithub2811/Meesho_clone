@@ -59,7 +59,7 @@ function createInMemoryPersistenceEnv() {
         'admin_1',
         {
           id: 'admin_1',
-          email: 'sakshamshrivastava2811@gmail.com',
+          email: 'admin@example.test',
           fullName: 'Saksham Shrivastava',
           role: 'ADMIN',
           isActive: true,
@@ -711,8 +711,12 @@ function createInMemoryPersistenceEnv() {
 }
 
 async function withMockApp(fn) {
+  const prevNodeEnv = process.env.NODE_ENV;
   const prevJwtSecret = process.env.JWT_SECRET;
+  const prevOwner = process.env.PLATFORM_OWNER_EMAIL;
+  process.env.NODE_ENV = 'test';
   process.env.JWT_SECRET = TEST_JWT_SECRET;
+  process.env.PLATFORM_OWNER_EMAIL = 'admin@example.test';
 
   const { state, mockPrisma } = createInMemoryPersistenceEnv();
 
@@ -852,8 +856,12 @@ async function withMockApp(fn) {
     for (const key of modelKeys) {
       prisma[key] = savedPrisma[key];
     }
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
     if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = prevJwtSecret;
+    if (prevOwner === undefined) delete process.env.PLATFORM_OWNER_EMAIL;
+    else process.env.PLATFORM_OWNER_EMAIL = prevOwner;
   }
 }
 
@@ -958,12 +966,6 @@ test('configStore.util: idempotent DB upsert seeding, TTL caching, write invalid
   assert.equal(fsReset.featuredProductIds[0], 'prod_1');
   assert.ok(state.counters.flashUpsertCalls >= 1, 'Expired reset must persist to DB via upsert');
 
-  // 5. StaffRoleConfig seed helper is idempotent when empty
-  await configStore.seedDefaultStaffRoles(mockPrisma);
-  const countAfterFirstSeed = state.staffRoles.size;
-  assert.ok(countAfterFirstSeed >= 1);
-  await configStore.seedDefaultStaffRoles(mockPrisma);
-  assert.equal(state.staffRoles.size, countAfterFirstSeed);
 });
 
 test('adminSettings & wallet: enforces 0% commission default, validation, ADMIN auth, public read & async payout threshold', async () => {

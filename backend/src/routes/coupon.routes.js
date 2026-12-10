@@ -1,6 +1,6 @@
 // backend/src/routes/coupon.routes.js
 import { Router } from 'express';
-import { verifyAuth, authorizeRole } from '../middlewares/auth.middleware.js';
+import { attachOptionalAuth, verifyAuth, authorizeRole } from '../middlewares/auth.middleware.js';
 import {
   getActiveCoupons,
   validateCoupon,
@@ -21,7 +21,7 @@ const router = Router();
 router.get('/', getActiveCoupons);
 
 // POST /api/v1/coupons/validate - Validate a coupon code strictly
-router.post('/validate', validateCoupon);
+router.post('/validate', attachOptionalAuth, validateCoupon);
 
 
 // -------------------------------------------------------------

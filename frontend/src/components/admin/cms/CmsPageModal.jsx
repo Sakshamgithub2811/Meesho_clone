@@ -1,3 +1,4 @@
+import CmsContent from '../../shared/CmsContent';
 import { useState, useEffect } from 'react';
 import { X, Globe, Eye, Code, Sparkles, Check } from 'lucide-react';
 
@@ -303,8 +304,9 @@ export default function CmsPageModal({
                 </div>
                 <div
                   className="prose prose-purple max-w-none text-gray-800 text-sm leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: formData.content || '<p class="text-gray-400 italic">No content written yet.</p>' }}
-                />
+                >
+                  {formData.content ? <CmsContent content={formData.content} /> : <p className="text-gray-400 italic">No content written yet.</p>}
+                </div>
               </div>
             )}
 

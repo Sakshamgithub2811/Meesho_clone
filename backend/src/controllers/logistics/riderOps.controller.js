@@ -486,7 +486,6 @@ export const initiateMaskedBuyerCall = async (req, res) => {
 export const publicTrackByAwb = async (req, res) => {
   try {
     const { awb } = req.params;
-    const { phoneLast4 } = req.query;
 
     const shipment = await prisma.logisticsShipment.findFirst({
       where: {
@@ -513,10 +512,6 @@ export const publicTrackByAwb = async (req, res) => {
       ? shipment.shippingAddressSnapshot
       : {};
 
-    const cleanPhone = String(addr.phone || '').replace(/\D/g, '');
-    const actualLast4 = cleanPhone.slice(-4);
-    const isPhoneVerified = Boolean(phoneLast4 && actualLast4 && String(phoneLast4).trim() === actualLast4);
-
     return res.status(200).json({
       success: true,
       data: {
@@ -539,8 +534,8 @@ export const publicTrackByAwb = async (req, res) => {
           maskedPhone: maskPhoneNumber(addr.phone || ''),
         },
         otpRequiredOnDelivery: true,
-        otpUnlocked: isPhoneVerified,
-        deliveryOtp: isPhoneVerified && shipment.status === 'OUT_FOR_DELIVERY' ? shipment.deliveryOtp : null,
+        otpUnlocked: false,
+        deliveryOtp: null,
         items: shipment.items.map((it) => ({
           title: it.product?.title || 'Package Item',
           quantity: it.quantity,

@@ -196,7 +196,7 @@ export default function RunsheetsRidersTab({
               <Input required placeholder="Rider Full Name *" value={riderForm.fullName} onChange={(e) => setRiderForm({ ...riderForm, fullName: e.target.value })} className="h-9 text-xs bg-white rounded-xl" />
               <Input required type="email" placeholder="Login Email *" value={riderForm.email} onChange={(e) => setRiderForm({ ...riderForm, email: e.target.value })} className="h-9 text-xs bg-white rounded-xl" />
               <Input required placeholder="Mobile Number *" value={riderForm.phone} onChange={(e) => setRiderForm({ ...riderForm, phone: e.target.value })} className="h-9 text-xs bg-white rounded-xl" />
-              <Input placeholder="Password (default Rider@123)" value={riderForm.password} onChange={(e) => setRiderForm({ ...riderForm, password: e.target.value })} className="h-9 text-xs bg-white rounded-xl font-mono" />
+              <Input type="password" minLength={12} required placeholder="Initial password (12+ characters)" value={riderForm.password} onChange={(e) => setRiderForm({ ...riderForm, password: e.target.value })} className="h-9 text-xs bg-white rounded-xl font-mono" />
               <select
                 value={riderForm.assignedWarehouseId || warehouses[0]?.id || ''}
                 onChange={(e) => setRiderForm({ ...riderForm, assignedWarehouseId: e.target.value })}
@@ -436,7 +436,7 @@ export default function RunsheetsRidersTab({
                       Collected COD: <strong className="text-emerald-700">₹{rs.collectedCodAmount}</strong> / ₹{rs.expectedCodAmount}
                     </span>
                   </div>
-                  {rs.status !== 'CLOSED_SETTLED' && (
+                  {rs.status === 'PENDING_SETTLEMENT' && rs.pendingCount === 0 && (
                     <div className="flex justify-end pt-1">
                       <Button
                         type="button"

@@ -134,17 +134,18 @@ export const sendAuthOtp = async (req, res) => {
       });
     }
 
-    const issued = await issueStoredAuthOtp(prisma, {
-      email: cleanEmail || undefined,
-      phone: cleanPhone || undefined,
-    });
+    if (!cleanEmail) {
+      return res.status(400).json({ success: false, message: 'Verify your phone with Firebase SMS sign-in.' });
+    }
 
-    if (cleanEmail) {
-      await sendLoginOtpEmail({
-        email: cleanEmail,
-        name: fullName || cleanEmail.split('@')[0] || 'MShoppy User',
-        otp: issued.otp,
-      }).catch((err) => console.warn('sendAuthOtp email notice:', err.message));
+    const issued = await issueStoredAuthOtp(prisma, { email: cleanEmail });
+    const delivery = await sendLoginOtpEmail({
+      email: cleanEmail,
+      name: fullName || cleanEmail.split('@')[0] || 'MShoppy User',
+      otp: issued.otp,
+    });
+    if (!delivery?.success && process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ success: false, message: 'OTP email delivery is unavailable' });
     }
 
     return res.status(200).json({
@@ -206,67 +207,48 @@ export const resellerLogin = async (req, res) => {
     }
 
     if (!profile) {
-      if (!userId) {
-        return res.status(400).json({ success: false, message: 'Mobile number or verified token is required' });
-      }
-      profile = await prisma.profile.create({
-        data: {
-          id: userId,
-          phone: cleanPhone || null,
-          email: resolved.verifiedEmail || null,
-          fullName: fullName || (cleanPhone ? `Reseller +91 ${cleanPhone.slice(0, 2)}****${cleanPhone.slice(-4)}` : 'Reseller Partner'),
-          role: 'RESELLER',
-          avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-          wallet: {
-            create: {
-              balance: 0.0,
-              pending: 0.0
-            }
-          }
-        },
+      return res.status(403).json({
+        success: false,
+        message: 'Sign in as a customer and complete reseller KYC before accessing Reseller Hub.',
+      });
+    }
+    if (!assertConsumerPortalEligible(res, profile, 'Reseller Hub')) return;
+
+    const hasApprovedResellerKyc = Array.isArray(profile.kycApplications) &&
+      profile.kycApplications.some((kyc) => String(kyc.status || '').toUpperCase() === 'APPROVED');
+
+    if (!hasApprovedResellerKyc) {
+      return res.status(403).json({
+        success: false,
+        message: 'Reseller eligibility required: complete affiliate/reseller KYC approval before accessing Reseller Hub.',
+      });
+    }
+
+    const updateData = {};
+    if (profile.role !== 'RESELLER') {
+      updateData.role = 'RESELLER';
+    }
+    if (fullName && (!profile.fullName || profile.fullName.startsWith('Reseller +91'))) {
+      updateData.fullName = fullName;
+    }
+    if (Object.keys(updateData).length > 0) {
+      profile = await prisma.profile.update({
+        where: { id: profile.id },
+        data: updateData,
         include: resellerInclude
       });
-    } else {
-      if (!assertConsumerPortalEligible(res, profile, 'Reseller Hub')) return;
+    }
 
-      if (profile.role !== 'RESELLER') {
-        const hasApprovedResellerKyc = Array.isArray(profile.kycApplications) &&
-          profile.kycApplications.some((k) => String(k.status || '').toUpperCase() === 'APPROVED');
-
-        if (!hasApprovedResellerKyc) {
-          return res.status(403).json({
-            success: false,
-            message: 'Reseller eligibility required: complete affiliate/reseller KYC approval before accessing Reseller Hub.',
-          });
+    // Ensure wallet exists in PostgreSQL database
+    if (!profile.wallet) {
+      const wallet = await prisma.wallet.create({
+        data: {
+          userId: profile.id,
+          balance: 0.0,
+          pending: 0.0
         }
-      }
-
-      const updateData = {};
-      if (profile.role !== 'RESELLER') {
-        updateData.role = 'RESELLER';
-      }
-      if (fullName && (!profile.fullName || profile.fullName.startsWith('Reseller +91'))) {
-        updateData.fullName = fullName;
-      }
-      if (Object.keys(updateData).length > 0) {
-        profile = await prisma.profile.update({
-          where: { id: profile.id },
-          data: updateData,
-          include: resellerInclude
-        });
-      }
-
-      // Ensure wallet exists in PostgreSQL database
-      if (!profile.wallet) {
-        const wallet = await prisma.wallet.create({
-          data: {
-            userId: profile.id,
-            balance: 0.0,
-            pending: 0.0
-          }
-        }).catch(() => null);
-        profile.wallet = wallet;
-      }
+      }).catch(() => null);
+      profile.wallet = wallet;
     }
 
     const token = await generateFirebaseToken(profile.id, {

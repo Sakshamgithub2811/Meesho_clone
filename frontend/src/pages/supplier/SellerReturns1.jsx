@@ -154,18 +154,18 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
   const handleAcknowledgeReturn = async (returnId) => {
     setActionLoadingId(returnId);
     try {
-      await supplierApiService.updateReturnStatus(returnId, 'refunded');
+      await supplierApiService.updateReturnStatus(returnId, 'acknowledged');
       setReturnOrders((prev) =>
         prev.map((o) =>
           o.id === returnId || o.orderId === returnId || o.returnRequestId === returnId
-            ? { ...o, rtoStatus: 'REFUNDED', orderStatus: 'RETURNED' }
+            ? { ...o, supplierAcknowledged: true }
             : o
         )
       );
       if (selectedClaim && (selectedClaim.id === returnId || selectedClaim.orderId === returnId || selectedClaim.returnRequestId === returnId)) {
-        setSelectedClaim((prev) => (prev ? { ...prev, rtoStatus: 'REFUNDED', orderStatus: 'RETURNED' } : null));
+        setSelectedClaim((prev) => (prev ? { ...prev, supplierAcknowledged: true } : null));
       }
-      toast.success('Return accepted and item marked as received in warehouse');
+      toast.success('Hub receipt acknowledged');
     } catch {
       toast.error('Failed to update return status');
     } finally {
@@ -617,7 +617,7 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={actionLoadingId === targetId}
+                                  disabled={actionLoadingId === targetId || status !== 'RECEIVED_AT_HUB' || ord.supplierAcknowledged}
                                   onClick={() => handleAcknowledgeReturn(targetId)}
                                   className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition cursor-pointer disabled:opacity-50"
                                 >
@@ -1052,7 +1052,7 @@ export default function SellerReturns1({ onNavigate, embedded = false, onNavigat
 
                       <button
                         type="button"
-                        disabled={actionLoadingId === (selectedClaim.returnRequestId || selectedClaim.id || selectedClaim.orderId)}
+                        disabled={Boolean(actionLoadingId) || selectedClaim.rtoStatus !== 'RECEIVED_AT_HUB' || selectedClaim.supplierAcknowledged}
                         onClick={() => handleAcknowledgeReturn(selectedClaim.returnRequestId || selectedClaim.id || selectedClaim.orderId)}
                         className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition cursor-pointer disabled:opacity-50"
                       >

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import prisma from '../../config/prisma.js';
 import { isValidTransition, syncShipmentToParentOrder } from './trackingStateMachine.js';
 
@@ -216,14 +217,14 @@ export async function submitProofOfDelivery({
   receiverName,
   receiverRelation = 'SELF',
   receiverPhone,
-  otpVerified = true,
+  deliveryOtp,
   signatureImageUrl,
   deliveryPhotoUrl,
   deliveryLatitude,
   deliveryLongitude,
   remarks,
 }) {
-  if (!shipmentId || !receiverName) {
+  if (!shipmentId || typeof receiverName !== 'string' || !receiverName.trim()) {
     throw new Error('shipmentId and receiverName are required for Proof of Delivery.');
   }
 
@@ -242,13 +243,31 @@ export async function submitProofOfDelivery({
       throw new Error(`Shipment in status "${shipment.status}" cannot be marked DELIVERED directly.`);
     }
 
+    const supplied = typeof deliveryOtp === 'string' ? deliveryOtp.trim() : '';
+    const expected = shipment.deliveryOtp;
+    if (!/^\d{4}$/.test(supplied) || !/^\d{4}$/.test(expected || '') ||
+        !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+      throw new Error('A valid delivery OTP is required.');
+    }
+
+    const claimed = await tx.logisticsShipment.updateMany({
+      where: { id: shipmentId, status: shipment.status, deliveryOtp: expected },
+      data: {
+        status: 'DELIVERED',
+        actualDeliveryDate: new Date(),
+        actualShippingCost: shipment.estimatedShippingCost,
+        deliveryOtp: null,
+      },
+    });
+    if (claimed.count !== 1) throw new Error('Delivery was already processed.');
+
     const pod = await tx.proofOfDelivery.create({
       data: {
         shipmentId,
         receiverName: receiverName.trim(),
         receiverRelation,
         receiverPhone: receiverPhone || null,
-        otpVerified: Boolean(otpVerified),
+        otpVerified: true,
         signatureImageUrl: signatureImageUrl || null,
         deliveryPhotoUrl: deliveryPhotoUrl || null,
         deliveryLatitude: deliveryLatitude ? Number(deliveryLatitude) : null,
@@ -256,13 +275,8 @@ export async function submitProofOfDelivery({
       },
     });
 
-    const updatedShipment = await tx.logisticsShipment.update({
+    const updatedShipment = await tx.logisticsShipment.findUnique({
       where: { id: shipmentId },
-      data: {
-        status: 'DELIVERED',
-        actualDeliveryDate: new Date(),
-        actualShippingCost: shipment.estimatedShippingCost,
-      },
       include: { partner: true, warehouse: true, proofOfDelivery: true },
     });
 
@@ -273,7 +287,7 @@ export async function submitProofOfDelivery({
         eventName: 'DELIVERED',
         location: updatedShipment.shippingAddressSnapshot?.city || 'Customer Doorstep',
         description:
-          remarks || `Delivered to ${receiverName} (${receiverRelation}). ${otpVerified ? 'OTP Verified.' : ''}`.trim(),
+          remarks || `Delivered to ${receiverName} (${receiverRelation}). OTP Verified.`.trim(),
         source: 'DRIVER_APP',
       },
     });

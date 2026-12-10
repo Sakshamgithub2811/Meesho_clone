@@ -1,12 +1,11 @@
 import prisma from '../../config/prisma.js';
+import { isPlatformOwnerEmail } from '../../config/platformOwner.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import {
   signOptionalServerToken,
   authenticateLoginToken,
   resolveLoginProfileByVerifiedToken,
 } from '../../utils/tokenVerifier.util.js';
-
-export const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
 
 // 1. REGISTER ADMIN
 export const registerAdmin = async (req, res) => {
@@ -35,7 +34,7 @@ export const registerAdmin = async (req, res) => {
       return res.status(400).json({ error: 'User already registered with this email' });
     }
 
-    const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
+    const isMaster = isPlatformOwnerEmail(cleanEmail) && authCtx.verifiedEmail === cleanEmail;
 
     profile = await prisma.profile.create({
       data: {
@@ -125,7 +124,7 @@ export const loginAdmin = async (req, res) => {
     const cleanEmail = (profile.email || authCtx.verifiedEmail || '').trim().toLowerCase();
 
     // Exclusive Root Master Admin is permanently verified only with trusted email claim
-    const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
+    const isMaster = isPlatformOwnerEmail(cleanEmail) && authCtx.verifiedEmail === cleanEmail;
 
     if (!isMaster) {
       const staffMember = await prisma.staffRoleConfig?.findFirst?.({

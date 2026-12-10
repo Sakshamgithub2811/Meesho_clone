@@ -64,8 +64,8 @@ export async function generateShippingLabel(req, res) {
       fileUrl = uploadResult?.url;
       storagePath = uploadResult?.path || storagePath;
     } catch (uploadErr) {
-      console.warn('[DocumentController] Supabase upload failed, using in-memory data URL fallback:', uploadErr.message);
-      fileUrl = `data:application/pdf;base64,${pdfBuffer.toString('base64')}`;
+      console.warn('Shipping label storage unavailable:', uploadErr.message);
+      return res.status(503).json({ success: false, message: 'Storage is unavailable. Use the direct PDF download.' });
     }
 
     // Save record to LogisticsDocument table
@@ -159,28 +159,19 @@ export async function generateDispatchManifest(req, res) {
     const randSuffix = Math.floor(1000 + Math.random() * 9000);
     const manifestNumber = `MNF-${dateStr}-${randSuffix}`;
 
-    // Create Manifest Record
-    const manifest = await prisma.dispatchManifest.create({
-      data: {
-        manifestNumber,
-        warehouseId,
-        partnerId,
-        totalShipments: shipments.length,
-        totalWeightKg: Math.round(totalWeight * 100) / 100,
-        handoverPersonName: handoverPersonName || 'Warehouse Dispatch Manager',
-        courierDriverName: courierDriverName || null,
-        courierDriverPhone: courierDriverPhone || null,
-        vehicleNumber: vehicleNumber || null,
-        status: 'GENERATED',
-      },
-      include: {
-        warehouse: true,
-        partner: true,
-      },
-    });
-
-    // Generate PDF Buffer
-    const pdfBuffer = await generateDispatchManifestPdf(manifest, shipments);
+    const manifestData = {
+      manifestNumber,
+      warehouseId,
+      partnerId,
+      totalShipments: shipments.length,
+      totalWeightKg: Math.round(totalWeight * 100) / 100,
+      handoverPersonName: handoverPersonName || 'Warehouse Dispatch Manager',
+      courierDriverName: courierDriverName || null,
+      courierDriverPhone: courierDriverPhone || null,
+      vehicleNumber: vehicleNumber || null,
+      status: 'GENERATED',
+    };
+    const pdfBuffer = await generateDispatchManifestPdf({ ...manifestData, warehouse, partner }, shipments);
 
     // Upload to Supabase Storage
     const fileName = `manifest_${manifestNumber}.pdf`;
@@ -198,21 +189,27 @@ export async function generateDispatchManifest(req, res) {
       fileUrl = uploadResult?.url;
       storagePath = uploadResult?.path || storagePath;
     } catch (uploadErr) {
-      console.warn('[DocumentController] Supabase upload fallback for manifest:', uploadErr.message);
-      fileUrl = `data:application/pdf;base64,${pdfBuffer.toString('base64')}`;
+      console.warn('Manifest storage unavailable:', uploadErr.message);
+      return res.status(503).json({ success: false, message: 'Manifest storage is unavailable. Retry when storage is available.' });
     }
 
-    // Create LogisticsDocument record
-    const document = await prisma.logisticsDocument.create({
-      data: {
-        manifestId: manifest.id,
-        documentType: 'MANIFEST',
-        fileUrl,
-        bucketName: BUCKET_NAME,
-        storagePath,
-        fileSizeKb: Math.max(1, Math.round(pdfBuffer.length / 1024)),
-        createdBy: req.user?.uid || req.user?.id || 'SYSTEM',
-      },
+    const { manifest, document } = await prisma.$transaction(async (tx) => {
+      const manifest = await tx.dispatchManifest.create({
+        data: manifestData,
+        include: { warehouse: true, partner: true },
+      });
+      const document = await tx.logisticsDocument.create({
+        data: {
+          manifestId: manifest.id,
+          documentType: 'MANIFEST',
+          fileUrl,
+          bucketName: BUCKET_NAME,
+          storagePath,
+          fileSizeKb: Math.max(1, Math.round(pdfBuffer.length / 1024)),
+          createdBy: req.user?.uid || req.user?.id || 'SYSTEM',
+        },
+      });
+      return { manifest, document };
     });
 
     // Update shipments if in ORDER_CONFIRMED to READY_FOR_DISPATCH

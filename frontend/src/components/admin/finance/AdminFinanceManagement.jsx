@@ -2,7 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
-import { useSelector } from 'react-redux';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { toast } from 'sonner';
 import { exportToCsv } from '../../../utils/csvExporter';
 
@@ -37,7 +37,6 @@ const STATUS_OPTIONS = [
 ];
 
 export default function AdminFinanceManagement() {
-  const currentUser = useSelector((state) => state.user?.currentUser);
 
   const [wallets, setWallets] = useState([]);
   const [transactions, setTransactions] = useState([]);
@@ -96,7 +95,8 @@ export default function AdminFinanceManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
+      if (!token) return;
       const params = new URLSearchParams();
 
       if (roleFilter !== 'ALL') params.append('role', roleFilter);
@@ -133,7 +133,8 @@ export default function AdminFinanceManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
+      if (!token) return;
       const params = new URLSearchParams();
 
       if (statusFilter !== 'ALL') params.append('status', statusFilter);
@@ -195,12 +196,12 @@ export default function AdminFinanceManagement() {
 
   // Auth listener
   useEffect(() => {
-    const unsubscribe = auth.onAuthStateChanged((user) => {
+    const unsubscribe = auth?.onAuthStateChanged((user) => {
       if (user) {
         refreshAllData();
       }
     });
-    return () => unsubscribe();
+    return () => unsubscribe?.();
   }, []);
 
   // Debounced search
@@ -216,7 +217,8 @@ export default function AdminFinanceManagement() {
   const handleApprovePayout = async (txId, { utrNumber, adminNotes }) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
+      if (!token) return;
 
       const res = await axios.post(
         `${API_V1_BASE}/admin-finance/withdrawals/${txId}/approve`,
@@ -248,7 +250,8 @@ export default function AdminFinanceManagement() {
   const handleRejectPayout = async (txId, { reason }) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
+      if (!token) return;
 
       const res = await axios.post(
         `${API_V1_BASE}/admin-finance/withdrawals/${txId}/reject`,
@@ -281,7 +284,8 @@ export default function AdminFinanceManagement() {
   const handleAdjustWallet = async (walletId, payload) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken('admin');
+      if (!token) return;
 
       const res = await axios.post(
         `${API_V1_BASE}/admin-finance/wallets/${walletId}/adjust`,

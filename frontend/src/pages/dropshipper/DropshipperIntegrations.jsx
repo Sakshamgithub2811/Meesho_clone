@@ -1,3 +1,4 @@
+import { API_V1_BASE } from '../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
@@ -59,9 +60,24 @@ export default function DropshipperIntegrations() {
     consumerSecret: ''
   });
 
-  // Custom Inbound Webhook
-  const webhookUrl = `https://api.mshoppy.in/api/v1/dropshipper/webhook/orders/wh_live_${currentUser?.uid?.slice(0, 10) || 'dp9823a0f1'}`;
-  const webhookSecret = `whsec_${currentUser?.uid?.slice(0, 14) || '7fa82910ba981'}`;
+  const webhookUrl = userUid ? `${API_V1_BASE}/dropshipper/webhook/orders/wh_live_${encodeURIComponent(userUid)}` : '';
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [isSavingWebhook, setIsSavingWebhook] = useState(false);
+
+  const saveWebhookSecret = async () => {
+    setIsSavingWebhook(true);
+    try {
+      const result = await saveDropshipperIntegrationApi({
+        firebaseUid: userUid, platform: 'CUSTOM', isConnected: true, rotateWebhookSecret: Boolean(webhookSecret),
+      });
+      if (!result?.integration?.webhookSecret) throw new Error('Credential was not saved');
+      setWebhookSecret(result.integration.webhookSecret);
+    } catch (error) {
+      toast.error(error.response?.data?.error || error.message);
+    } finally {
+      setIsSavingWebhook(false);
+    }
+  };
 
   // Logs state (Loaded directly from PostgreSQL database)
   const [logs, setLogs] = useState([]);
@@ -88,6 +104,8 @@ export default function DropshipperIntegrations() {
       try {
         const res = await getDropshipperIntegrationsApi(userUid);
         if (res?.success && Array.isArray(res.integrations)) {
+          const custom = res.integrations.find((integration) => integration.platform === 'CUSTOM');
+          setWebhookSecret(custom?.webhookSecret || '');
           const shopify = res.integrations.find(i => i.platform === 'SHOPIFY');
           if (shopify) {
             setShopifyConfig({
@@ -592,39 +610,22 @@ export default function DropshipperIntegrations() {
               </div>
 
               <div>
-                <Label className="text-xs font-semibold text-gray-700">Webhook Secret Token</Label>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <Input
-                    readOnly
-                    value={webhookSecret}
-                    className="font-mono text-xs bg-gray-50 border-gray-200 text-gray-800 select-all"
-                  />
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    onClick={() => handleCopy(webhookSecret, 'secret')}
-                    className="shrink-0 rounded-xl border-gray-200 hover:bg-pink-50 text-[#b7004d] cursor-pointer"
-                  >
-                    {copiedSecret ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                <Label className="text-xs font-semibold text-gray-700">Webhook signing secret</Label>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <Input type="password" readOnly value={webhookSecret} aria-label="Webhook signing secret" />
+                  <Button type="button" variant="outline" disabled={!webhookSecret} onClick={() => handleCopy(webhookSecret, 'secret')}>
+                    {copiedSecret ? 'Copied' : 'Copy secret'}
+                  </Button>
+                  <Button type="button" disabled={isSavingWebhook || !userUid} onClick={saveWebhookSecret}>
+                    {webhookSecret ? 'Rotate secret' : 'Generate secret'}
                   </Button>
                 </div>
               </div>
             </div>
-
-            {/* Quick cURL sample */}
-            <div className="p-4 rounded-2xl bg-gray-900 text-gray-200 font-mono text-[11px] leading-relaxed overflow-x-auto relative shadow-inner">
-              <span className="text-[10px] text-pink-400 font-bold block mb-1">SAMPLE INBOUND cURL DISPATCH:</span>
-              <pre>{`curl -X POST ${webhookUrl} \\
-  -H "Content-Type: application/json" \\
-  -H "X-MShoppy-Signature: ${webhookSecret}" \\
-  -d '{
-    "customer": { "name": "Rohan", "phone": "9812345678", "pin": "400001" },
-    "sku": "SKU-BAN-01",
-    "customer_price": 1299,
-    "payment_mode": "COD"
-  }'`}</pre>
-            </div>
-
+            <p className="text-sm text-gray-600">
+              Include a unique external order ID and an approved catalog SKU. Sign the raw JSON body
+              with HMAC-SHA256 and send its hex digest in the X-MShoppy-Signature header.
+            </p>
           </div>
         </div>
 

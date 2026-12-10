@@ -978,7 +978,7 @@ export async function validateCoupon(code, cartTotal) {
   try {
     const res = await fetch(`${API_BASE_URL}/coupons/validate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await resolveAuthHeaders(),
       body: JSON.stringify({ code, cartTotal }),
     });
     return await res.json();

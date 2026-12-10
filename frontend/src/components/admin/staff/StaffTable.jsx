@@ -139,8 +139,7 @@ export default function StaffTable({
         }
         emptyIcon={UserCheck}
         renderRow={(member) => {
-          const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
-          const isRootMaster = member.email?.toLowerCase() === ROOT_MASTER_EMAIL;
+          const isRootMaster = member.isPlatformOwner === true;
           const isPending =
             !isRootMaster &&
             (!member.isVerified ||

@@ -156,10 +156,14 @@ export async function resolveOrderAffiliateSettlement(tx, orderOrId) {
   }
   if (!order || ['CANCELLED', 'RETURNED', 'REFUNDED'].includes(order.orderStatus)) return;
   const addr = order.shippingAddress && typeof order.shippingAddress === 'object' ? order.shippingAddress : {};
-  const itemMargin = (order.items || []).reduce((acc, it) => {
-    const baseP = Number(it.product?.price || 0);
-    const diff = baseP > 0 ? Math.max(0, Number(it.price || 0) - baseP) : 0;
-    return acc + diff * Number(it.quantity || 1);
+  if (addr.wholesaleCost != null) return;
+  const itemMargin = (order.items || []).reduce((acc, item) => {
+    if (Number.isFinite(item.marginAmountSnapshot)) {
+      return acc + item.marginAmountSnapshot * Number(item.quantity || 1);
+    }
+    const basePrice = Number(item.product?.price || 0);
+    const difference = basePrice > 0 ? Math.max(0, Number(item.price || 0) - basePrice) : 0;
+    return acc + difference * Number(item.quantity || 1);
   }, 0);
   const savedMargin = Number(addr.resellerMargin ?? addr.marginAmount ?? 0);
   const commissionAmount = Math.round(Math.max(0, Number.isFinite(savedMargin) ? savedMargin : 0, itemMargin));

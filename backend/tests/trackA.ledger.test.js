@@ -145,6 +145,7 @@ async function withMockLedgerEnv(fn) {
     referral: prisma.referral,
     notification: prisma.notification,
     deliveryTask: prisma.deliveryTask,
+    logisticsShipment: prisma.logisticsShipment,
     codOtpVerification: prisma.codOtpVerification,
     storeIntegration: prisma.storeIntegration,
     supportTicket: prisma.supportTicket,
@@ -398,6 +399,13 @@ async function withMockLedgerEnv(fn) {
     },
   };
 
+  for (const product of state.products.values()) product.approvalStatus = 'APPROVED';
+  state.products.get('prod_1').sku = 'TEST-SKU-1';
+  prisma.logisticsShipment = {
+    findMany: async ({ select } = {}) => select?.proofOfDelivery
+      ? [{ status: 'DELIVERED', proofOfDelivery: { otpVerified: true } }]
+      : [],
+  };
   prisma.product = {
     findMany: async ({ where } = {}) =>
       Array.from(state.products.values()).filter((p) => matchesWhere(p, where)),
@@ -424,7 +432,7 @@ async function withMockLedgerEnv(fn) {
   prisma.order = {
     findMany: async ({ where } = {}) =>
       Array.from(state.orders.values())
-        .filter((o) => matchesWhere(o, where))
+        .filter((o) => matchesWhere({ ...o, returnRequest: null }, where))
         .map(hydrateOrder),
     findFirst: async ({ where } = {}) => {
       for (const o of state.orders.values()) {
@@ -432,12 +440,16 @@ async function withMockLedgerEnv(fn) {
       }
       return null;
     },
-    findUnique: async ({ where }) => hydrateOrder(state.orders.get(where.id) || null),
+    findUnique: async ({ where }) => hydrateOrder(where.externalOrderKey
+      ? Array.from(state.orders.values()).find((order) => order.externalOrderKey === where.externalOrderKey)
+      : state.orders.get(where.id)),
+
     create: async ({ data }) => {
       const id = data.id || crypto.randomUUID();
       const created = {
         id,
         userId: data.userId,
+        externalOrderKey: data.externalOrderKey,
         totalAmount: data.totalAmount,
         shippingAddress: data.shippingAddress || {},
         paymentMethod: data.paymentMethod || 'COD',
@@ -459,6 +471,7 @@ async function withMockLedgerEnv(fn) {
           id: it.id || `oi_${id}_${idx}`,
           orderId: id,
           itemStatus: it.itemStatus || created.orderStatus,
+          catalogRestockedQuantity: 0,
           ...it,
         });
       });
@@ -496,7 +509,7 @@ async function withMockLedgerEnv(fn) {
       let count = 0;
       for (const it of state.orderItems) {
         if (matchesWhere(it, where)) {
-          Object.assign(it, data);
+          applyNumericOps(it, data, ['catalogRestockedQuantity']);
           count += 1;
         }
       }
@@ -738,6 +751,7 @@ async function withMockLedgerEnv(fn) {
     referral: prisma.referral,
     notification: prisma.notification,
     deliveryTask: prisma.deliveryTask,
+    logisticsShipment: prisma.logisticsShipment,
     codOtpVerification: prisma.codOtpVerification,
     storeIntegration: prisma.storeIntegration,
   };
@@ -1318,16 +1332,23 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
     assert.equal(paidStatusCancelRes.statusCode, 201);
     assert.equal(state.wallets.get('aff_1').balance, 120);
 
-    // Admin transitions via updateOrderStatus to RETURNED -> must claw back 120
+    // A direct status update cannot bypass the return workflow.
     const statusReturnRes = createMockRes();
     await orderController.updateOrderStatus(
       { user: { id: 'admin_1', role: 'ADMIN' }, params: { id: paidStatusCancelRes.body.data.id }, headers: {}, body: { status: 'RETURNED' } },
       statusReturnRes
     );
-    assert.equal(statusReturnRes.statusCode, 200);
-    assert.equal(state.wallets.get('aff_1').balance, 0, 'order.controller:updateOrderStatus RETURNED/CANCELLED must claw back affiliate margin');
+    assert.equal(statusReturnRes.statusCode, 409);
+    assert.equal(state.wallets.get('aff_1').balance, 120);
+    const statusRefund = createMockRes();
+    await orderController.cancelOrder({
+      user: { id: 'buyer_2', role: 'CUSTOMER' },
+      params: { id: paidStatusCancelRes.body.data.id }, body: { reason: 'Test cancellation' },
+    }, statusRefund);
+    assert.equal(statusRefund.statusCode, 200);
+    assert.equal(state.wallets.get('aff_1').balance, 0);
 
-    // Supplier marks a COD order DELIVERED via supplier.controller:updateOrderStatus -> settles affiliate margin + Refer & Earn
+    // Verified delivery, mediated by logistics, settles COD margin and referral credit.
     state.profiles.set('buyer_4', {
       id: 'buyer_4',
       email: 'buyer4@example.com',
@@ -1381,11 +1402,18 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
         throw err;
       }
     );
-    assert.equal(supDelivRes.statusCode, 200);
+    assert.equal(supDelivRes.statusCode, 400);
+    assert.equal(state.wallets.get('aff_1').balance, 0);
+    const verifiedDelivery = createMockRes();
+    await orderController.updateOrderStatus({
+      user: { id: 'admin_1', role: 'ADMIN' },
+      params: { id: b4Order.body.data.id }, body: { status: 'DELIVERED' }, headers: {},
+    }, verifiedDelivery);
+    assert.equal(verifiedDelivery.statusCode, 200);
     assert.equal(
       state.wallets.get('aff_1').balance,
       273,
-      'supplier.controller:updateOrderStatus DELIVERED must settle 150 margin + 123 Refer & Earn'
+      'Verified COD delivery must settle 150 margin plus 123 referral credit'
     );
 
     // Supplier marks a prepaid affiliate order CANCELLED -> must claw back credited margin
@@ -1414,8 +1442,15 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
         throw err;
       }
     );
-    assert.equal(supCancelRes.statusCode, 200);
-    assert.equal(state.wallets.get('aff_1').balance, 273, 'supplier.controller:updateOrderStatus CANCELLED must claw back 100 margin');
+    assert.equal(supCancelRes.statusCode, 409);
+    assert.equal(state.wallets.get('aff_1').balance, 373);
+    const paidCancellation = createMockRes();
+    await orderController.cancelOrder({
+      user: { id: 'buyer_2', role: 'CUSTOMER' },
+      params: { id: supPaidRes.body.data.id }, body: { reason: 'Test paid cancellation' },
+    }, paidCancellation);
+    assert.equal(paidCancellation.statusCode, 200);
+    assert.equal(state.wallets.get('aff_1').balance, 273);
   });
 });
 
@@ -1598,6 +1633,8 @@ test('Dropshipper webhook: enforces timing-safe HMAC verification and prevents c
     });
 
     const samplePayload = {
+      id: 'external-test-1',
+      sku: 'TEST-SKU-1',
       customer: { name: 'Rohan', phone: '9812345678', city: 'Mumbai', state: 'MH', zip: '400001' },
       total_price: 1499,
       payment_mode: 'COD',

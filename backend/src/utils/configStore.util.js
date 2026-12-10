@@ -28,20 +28,6 @@ export const DEFAULT_FLASH_SALE_BASE = Object.freeze({
   featuredProductIds: [],
 });
 
-export const DEFAULT_STAFF_ROLES = Object.freeze([
-  Object.freeze({
-    id: 'staff_kFjygNCVA0Ur4heuGfkVYEPv64v2',
-    firebaseUid: 'kFjygNCVA0Ur4heuGfkVYEPv64v2',
-    email: 'sakshamshrivastava2811@gmail.com',
-    fullName: 'Saksham Shrivastava (Master Admin)',
-    role: 'SUPER_ADMIN',
-    permissions: ['ALL'],
-    status: 'ACTIVE',
-    isVerified: true,
-    createdBy: 'System Root',
-  }),
-]);
-
 // Cache keyed per Prisma delegate instance to avoid cross-test / DI cache bleed
 let settingsCache = new WeakMap();
 let flashSaleCache = new WeakMap();
@@ -384,49 +370,13 @@ export async function writeFlashSaleConfig(updates = {}, prismaClient = prisma) 
   return normalizeFlashSale(row);
 }
 
-/**
- * Seed default StaffRoleConfig entries idempotently when the table is empty.
- */
-export async function seedDefaultStaffRoles(prismaClient = prisma) {
-  const client = resolveClient(prismaClient);
-  const delegate = client?.staffRoleConfig;
-  if (!delegate) {
-    throw new Error('Prisma staffRoleConfig model delegate is unavailable');
-  }
-
-  const existingCount =
-    typeof delegate.count === 'function'
-      ? await delegate.count()
-      : (await delegate.findMany({ take: 1 })).length;
-
-  if (existingCount > 0) {
-    return false;
-  }
-
-  for (const seed of DEFAULT_STAFF_ROLES) {
-    const createPayload = {
-      ...seed,
-      permissions: [...seed.permissions],
-    };
-    await upsertIdempotent(
-      delegate,
-      { email: seed.email.toLowerCase() },
-      createPayload,
-      {}
-    );
-  }
-  return true;
-}
-
 export default {
   DEFAULT_PLATFORM_SETTINGS,
   DEFAULT_FLASH_SALE_BASE,
-  DEFAULT_STAFF_ROLES,
   clearConfigCache,
   getPlatformSettingsConfig,
   updatePlatformSettingsConfig,
   getDefaultFlashSaleConfig,
   readFlashSaleConfig,
   writeFlashSaleConfig,
-  seedDefaultStaffRoles,
 };

@@ -61,6 +61,7 @@ export default function ShipmentDetailDrawer({ shipmentId, onClose, onUpdated })
   const [receiverName, setReceiverName] = useState('');
   const [receiverRelation, setReceiverRelation] = useState('SELF');
   const [receiverPhone, setReceiverPhone] = useState('');
+  const [deliveryOtp, setDeliveryOtp] = useState('');
 
   const loadDetails = async () => {
     try {
@@ -155,17 +156,22 @@ export default function ShipmentDetailDrawer({ shipmentId, onClose, onUpdated })
       toast.error('Receiver name is required');
       return;
     }
+    if (!/^\d{4}$/.test(deliveryOtp)) {
+      toast.error('Enter the recipient’s four-digit delivery OTP');
+      return;
+    }
     try {
       setBusyAction('pod');
       const res = await logisticsApi.submitPod(shipment.id, {
         receiverName: receiverName.trim(),
         receiverRelation,
         receiverPhone: receiverPhone.trim() || undefined,
-        otpVerified: true,
+        deliveryOtp,
       });
       if (res.success) {
         toast.success(res.message);
         setShowPodForm(false);
+        setDeliveryOtp('');
         await loadDetails();
         onUpdated?.();
       }
@@ -182,7 +188,7 @@ export default function ShipmentDetailDrawer({ shipmentId, onClose, onUpdated })
     typeof shipment?.shippingAddressSnapshot === 'object' && shipment?.shippingAddressSnapshot !== null
       ? shipment.shippingAddressSnapshot
       : {};
-  const allowedNext = NEXT_STATUS_OPTIONS[shipment?.status] || [];
+  const allowedNext = (NEXT_STATUS_OPTIONS[shipment?.status] || []).filter((status) => status !== 'DELIVERED');
   const canNdrOrPod = ['OUT_FOR_DELIVERY', 'DELIVERY_ATTEMPTED', 'DELIVERY_FAILED'].includes(shipment?.status);
 
   return (
@@ -321,6 +327,16 @@ export default function ShipmentDetailDrawer({ shipmentId, onClose, onUpdated })
                     className="h-9 text-xs bg-white rounded-xl"
                   />
                 </div>
+                <Input
+                  aria-label="Delivery OTP"
+                  placeholder="Four-digit delivery OTP"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={4}
+                  value={deliveryOtp}
+                  onChange={(event) => setDeliveryOtp(event.target.value.replace(/\D/g, ''))}
+                  className="h-9 text-xs bg-white rounded-xl"
+                />
                 <div className="flex justify-end gap-2">
                   <Button type="button" size="sm" variant="ghost" onClick={() => setShowPodForm(false)} className="text-xs">
                     Cancel

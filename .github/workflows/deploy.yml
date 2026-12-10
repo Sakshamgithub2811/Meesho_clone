@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ github.ref_name }}
+  group: meesho-vps-release
   cancel-in-progress: false
 
 jobs:
@@ -26,74 +26,64 @@ jobs:
 
     steps:
       - name: Encode Environment Variables
-        id: encode_env
         env:
           BACKEND_RAW: ${{ secrets.BACKEND_ENV }}
           FRONTEND_RAW: ${{ secrets.FRONTEND_ENV }}
         run: |
-          B64_BACKEND=$(printf '%s' "$BACKEND_RAW" | base64 -w 0)
-          B64_FRONTEND=$(printf '%s' "$FRONTEND_RAW" | base64 -w 0)
-          echo "backend_b64=$B64_BACKEND" >> "$GITHUB_OUTPUT"
-          echo "frontend_b64=$B64_FRONTEND" >> "$GITHUB_OUTPUT"
+          if [ -z "$BACKEND_RAW" ] || [ -z "$FRONTEND_RAW" ]; then
+            echo "Deployment environment secrets are missing." >&2
+            exit 1
+          fi
+          BACKEND_ENV_B64=$(printf '%s' "$BACKEND_RAW" | base64 -w 0)
+          FRONTEND_ENV_B64=$(printf '%s' "$FRONTEND_RAW" | base64 -w 0)
+          echo "::add-mask::$BACKEND_ENV_B64"
+          echo "::add-mask::$FRONTEND_ENV_B64"
+          printf 'BACKEND_ENV_B64=%s\nFRONTEND_ENV_B64=%s\n' "$BACKEND_ENV_B64" "$FRONTEND_ENV_B64" >> "$GITHUB_ENV"
 
       - name: Deploy to VPS via SSH
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          RELEASE_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           script_stop: true
+          envs: RELEASE_SHA,BACKEND_ENV_B64,FRONTEND_ENV_B64
           script: |
             set -euo pipefail
-            echo "Starting automated deployment on VPS for branch ${{ github.ref_name }} (${{ github.sha }})..."
-
+            umask 077
             APP_DIR="/home/ubuntu/Meesho_clone"
             REPO_URL="https://github.com/Sakshamgithub2811/Meesho_clone.git"
-            TARGET_BRANCH="${{ github.ref_name }}"
 
-            if [ ! -d "$APP_DIR" ]; then
-              git clone "$REPO_URL" "$APP_DIR"
-            fi
-
-            cd "$APP_DIR"
-            if git rev-parse --verify HEAD >/dev/null 2>&1; then
-              git rev-parse HEAD > /tmp/meesho_prev_sha
-              echo "Recorded previous commit $(cat /tmp/meesho_prev_sha) for rollback reference."
-            fi
-
-            git fetch --all --prune
-            git checkout "$TARGET_BRANCH"
-            git reset --hard "origin/$TARGET_BRANCH"
-
-            echo "${{ steps.encode_env.outputs.backend_b64 }}" | base64 -d > "$APP_DIR/backend/.env"
-            echo "${{ steps.encode_env.outputs.frontend_b64 }}" | base64 -d > "$APP_DIR/frontend/.env"
-            chmod 600 "$APP_DIR/backend/.env" "$APP_DIR/frontend/.env"
-
-            docker compose down --remove-orphans || true
-            docker compose up -d --build --remove-orphans
-
-            echo "Applying idempotent Prisma schema migration..."
-            docker compose exec -T backend npx prisma db execute \
-              --file prisma/migrations/20261210040937_serverless_persistence_and_reverse_logistics/migration.sql \
-              --schema prisma/schema.prisma
-
-            echo "Waiting for service health endpoints..."
-            healthy=0
-            for i in $(seq 1 15); do
-              if curl -fsS http://127.0.0.1:5000/api/health >/dev/null && curl -fsS http://127.0.0.1:3000/ >/dev/null; then
-                healthy=1
-                break
-              fi
-              sleep 2
-            done
-
-            if [ "$healthy" -ne 1 ]; then
-              echo "Post-deploy health check failed. Backend and frontend logs:" >&2
-              docker compose logs --tail=80 backend frontend >&2 || true
+            if [ -z "$BACKEND_ENV_B64" ] || [ -z "$FRONTEND_ENV_B64" ]; then
+              echo "Deployment environment secrets are missing." >&2
               exit 1
             fi
 
-            git rev-parse HEAD > /tmp/meesho_last_good_sha
-            docker image prune -f
+            if [ ! -d "$APP_DIR/.git" ]; then
+              git clone --no-checkout "$REPO_URL" "$APP_DIR"
+            fi
+
+            cd "$APP_DIR"
+            PREVIOUS_SHA=$(git rev-parse --verify HEAD 2>/dev/null || true)
+            if [ -s /tmp/meesho_last_good_sha ]; then
+              PREVIOUS_SHA=$(cat /tmp/meesho_last_good_sha)
+            fi
+
+            git fetch --no-tags origin "$RELEASE_SHA"
+            git checkout --detach --force "$RELEASE_SHA"
+
+            printf '%s' "$BACKEND_ENV_B64" | base64 -d > backend/.env
+            printf '%s' "$FRONTEND_ENV_B64" | base64 -d > frontend/.env
+            chmod 600 backend/.env frontend/.env
+
+            if [ -n "$PREVIOUS_SHA" ] && [ "$PREVIOUS_SHA" != "$RELEASE_SHA" ]; then
+              printf '%s\n' "$PREVIOUS_SHA" > /tmp/meesho_prev_sha
+            fi
+
+            bash .github/scripts/vps-release.sh
+
+            printf '%s\n' "$RELEASE_SHA" > /tmp/meesho_last_good_sha
             docker compose ps
-            echo "Deployment verified cleanly at $(git rev-parse --short HEAD)."
+            echo "Deployment is ready at $RELEASE_SHA"

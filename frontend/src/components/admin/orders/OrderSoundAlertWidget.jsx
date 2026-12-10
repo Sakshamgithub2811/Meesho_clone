@@ -3,8 +3,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Volume2, VolumeX, ShoppingBag, Sparkles, ChevronRight, X } from 'lucide-react';
 import { playNewOrderChime } from '../../../utils/webAudioChime';
-import { auth } from '../../../utils/firebase';
-import { useSelector } from 'react-redux';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { API_V1_BASE } from '../../../config/apiConfig';
 
 export default function OrderSoundAlertWidget({ onNavigateToOrders }) {
@@ -15,26 +14,8 @@ export default function OrderSoundAlertWidget({ onNavigateToOrders }) {
   const [isMinimized, setIsMinimized] = useState(false);
   const [lastOrderInfo, setLastOrderInfo] = useState(null);
 
-  const currentUser = useSelector((state) => state.user?.currentUser);
   const lastCheckedRef = useRef(null);
   const timerRef = useRef(null);
-
-  const getAuthToken = async () => {
-    try {
-      if (auth.currentUser) {
-        const idToken = await auth.currentUser.getIdToken();
-        if (idToken) return idToken;
-      }
-    } catch (e) {
-      console.warn('Firebase token retrieval:', e);
-    }
-    return (
-      localStorage.getItem('adminToken') ||
-      localStorage.getItem('token') ||
-      currentUser?.id ||
-      'admin_master'
-    );
-  };
 
   const toggleSound = () => {
     const nextState = !soundEnabled;
@@ -62,7 +43,8 @@ export default function OrderSoundAlertWidget({ onNavigateToOrders }) {
     }
 
     try {
-      const token = await getAuthToken();
+      const token = await resolveClientAuthToken('admin');
+      if (!token) return;
       const params = {};
       if (lastCheckedRef.current) {
         params.since = lastCheckedRef.current;

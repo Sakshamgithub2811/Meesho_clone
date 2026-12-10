@@ -108,17 +108,34 @@ export const registerUser = async (req, res) => {
 // 2. RESEND BRANDED VERIFICATION EMAIL
 export const resendVerificationEmail = async (req, res) => {
   try {
-    const { email, fullName } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: "Email is required" });
+    const authContext = await authenticateLoginToken(req, res);
+    if (!authContext) return;
+    const { email, fullName } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!cleanEmail || cleanEmail !== authContext.tokenEmail || authContext.verified.authSource !== 'firebase') {
+      return res.status(403).json({ success: false, error: 'A matching Firebase signup session is required' });
     }
+
+    const allowed = await prisma.$transaction(async (tx) => {
+      const lookupKey = `verification-email:${authContext.uid}`;
+      const now = new Date();
+      const existing = await tx.codOtpVerification.findUnique({ where: { lookupKey } });
+      if (existing && now.getTime() - new Date(existing.lastSentAt).getTime() < 45_000) return false;
+      await tx.codOtpVerification.upsert({
+        where: { lookupKey },
+        create: { lookupKey, email: cleanEmail, otp: '', lastSentAt: now, expiresAt: new Date(now.getTime() + 45_000) },
+        update: { lastSentAt: now, expiresAt: new Date(now.getTime() + 45_000) },
+      });
+      return true;
+    }, { isolationLevel: 'Serializable' });
+    if (!allowed) return res.status(429).json({ success: false, error: 'Wait before requesting another verification email' });
 
     const authInstance = typeof admin?.auth === 'function' ? admin.auth() : admin?.auth;
     if (authInstance?.generateEmailVerificationLink) {
-      const verificationLink = await authInstance.generateEmailVerificationLink(email);
+      const verificationLink = await authInstance.generateEmailVerificationLink(cleanEmail);
       const result = await sendVerificationEmail({
-        email,
-        name: fullName || email.split('@')[0],
+        email: cleanEmail,
+        name: fullName || cleanEmail.split('@')[0],
         verificationLink
       });
 
@@ -239,27 +256,17 @@ export const sendLoginOtp = async (req, res) => {
       if (user?.fullName) fullName = user.fullName;
     } catch (e) {}
 
-    // 1. Durable PostgreSQL storage via Prisma LoginOtp model
-    try {
-      await prisma.loginOtp.upsert({
+    const allowed = await prisma.$transaction(async (tx) => {
+      const existing = await tx.loginOtp.findUnique({ where: { email: cleanEmail } });
+      if (existing?.createdAt && Date.now() - new Date(existing.createdAt).getTime() < 45_000) return false;
+      await tx.loginOtp.upsert({
         where: { email: cleanEmail },
-        update: {
-          otp,
-          fullName,
-          expiresAt: BigInt(expiresAt),
-          createdAt: new Date(),
-        },
-        create: {
-          email: cleanEmail,
-          otp,
-          fullName,
-          expiresAt: BigInt(expiresAt),
-        },
+        update: { otp, fullName, expiresAt: BigInt(expiresAt), createdAt: new Date() },
+        create: { email: cleanEmail, otp, fullName, expiresAt: BigInt(expiresAt) },
       });
-    } catch (dbErr) {
-      console.error("DB login_otps save failed:", dbErr.message);
-      return res.status(500).json({ error: "Failed to store login OTP. Database is unavailable." });
-    }
+      return true;
+    }, { isolationLevel: 'Serializable' });
+    if (!allowed) return res.status(429).json({ success: false, error: 'Wait before requesting another login code' });
 
     // Track OTP attempts cleanly in cod_otp_verifications without altering login_otps schema
     try {
@@ -294,13 +301,11 @@ export const sendLoginOtp = async (req, res) => {
       otp
     });
 
-    console.log(`🔐 Login OTP generated for ${cleanEmail}: ${otp}`);
-
     return res.status(200).json({
       success: true,
       message: `Login OTP dispatched to ${cleanEmail}`,
       emailSent: emailRes?.success || false,
-      devOtp: process.env.NODE_ENV !== 'production' ? otp : undefined
+      devOtp: process.env.NODE_ENV === 'test' ? otp : undefined
     });
   } catch (error) {
     console.error("sendLoginOtp Error:", error);

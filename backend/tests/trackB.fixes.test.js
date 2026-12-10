@@ -149,8 +149,10 @@ test('pushBulkDropshipperOrders computes baseWholesale * qty without ReferenceEr
     kycApplication: {
       findFirst: async () => ({ id: 'kyc_1', userId: 'drop_1', type: 'DROPSHIPPER', status: 'APPROVED' }),
     },
+    $transaction: async (run) => run(prisma),
     product: {
-      findFirst: async () => ({ id: 'prod_1', title: 'Wholesale Shirt', images: ['https://example.com/1.jpg'] }),
+      updateMany: async () => ({ count: 1 }),
+      findFirst: async () => ({ id: 'prod_1', title: 'Wholesale Shirt', price: 150, images: ['https://example.com/1.jpg'] }),
     },
     order: {
       create: async ({ data }) => {
@@ -178,9 +180,10 @@ test('pushBulkDropshipperOrders computes baseWholesale * qty without ReferenceEr
             city: 'Pune',
             state: 'MH',
             pincode: '411001',
+            productId: 'prod_1',
             productName: 'Wholesale Shirt',
             quantity: 3,
-            wholesaleCost: 150,
+            wholesaleCost: 1,
             customerPrice: 999,
             shippingFee: 60,
             paymentMode: 'COD',

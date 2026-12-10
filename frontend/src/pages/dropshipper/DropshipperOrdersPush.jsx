@@ -890,7 +890,7 @@ export default function DropshipperOrdersPush() {
           prodName = matchedProd.title;
         }
 
-        const baseWholesale = Number(parts[wholesaleIdx]) || (matchedProd ? Number(matchedProd.price) : 500);
+        const baseWholesale = matchedProd ? Number(matchedProd.price) : Number(parts[wholesaleIdx]) || 0;
         const selling = Number(parts[priceIdx]) || (baseWholesale + 300);
 
         const totalWholesale = baseWholesale * qty;
@@ -903,6 +903,7 @@ export default function DropshipperOrdersPush() {
         else if (cleanPhone.length < 10) errorMsg = 'Invalid Phone';
         else if (!addr.trim()) errorMsg = 'Missing Address';
         else if (cleanPin.length !== 6) errorMsg = 'Invalid PIN (6 digits)';
+        else if (!matchedProd) errorMsg = 'Unknown catalog SKU';
         else if (selling <= totalWholesale) errorMsg = 'Selling ≤ Cost';
 
         parsedRows.push({
@@ -914,7 +915,8 @@ export default function DropshipperOrdersPush() {
           state,
           pin: cleanPin || rawPin,
           product: prodName,
-          sku,
+          productId: matchedProd?.id,
+          sku: matchedProd?.sku || sku,
           qty,
           baseWholesale,
           wholesale: totalWholesale,

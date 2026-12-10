@@ -5,7 +5,7 @@ import {
   uploadMultipleImages,
   deleteImage
 } from '../controllers/upload.controller.js';
-import { verifyAuth } from '../middlewares/auth.middleware.js';
+import { authorizeRole, verifyAuth } from '../middlewares/auth.middleware.js';
 
 // Memory storage keeps uploaded files in RAM as Buffer instead of writing to disk
 const upload = multer({
@@ -49,7 +49,7 @@ router.post('/multiple', verifyAuth, multipleUploadMiddleware, uploadMultipleIma
 
 // 3. Delete file endpoint
 // DELETE /api/v1/upload
-router.delete('/', verifyAuth, deleteImage);
+router.delete('/', verifyAuth, authorizeRole('ADMIN'), deleteImage);
 
 export default router;
 

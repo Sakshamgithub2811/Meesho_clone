@@ -213,19 +213,19 @@ function resolveTokenForPortal(portalKind, userObj, storage, asyncToken, firebas
       );
     case 'admin':
       return (
-        readFirstToken(storage, ['adminToken', 'meesho_admin_token', 'token', 'firebase_token']) ||
+        readFirstToken(storage, ['adminToken', 'meesho_admin_token']) ||
         embeddedToken ||
         matchedAsyncToken
       );
     case 'logistics':
       return (
-        readFirstToken(storage, ['adminToken', 'logisticsToken', 'token', 'firebase_token']) ||
+        readFirstToken(storage, ['logisticsToken']) ||
         embeddedToken ||
         matchedAsyncToken
       );
     case 'rider':
       return (
-        readFirstToken(storage, ['riderToken', 'adminToken', 'token', 'firebase_token']) ||
+        readFirstToken(storage, ['riderToken']) ||
         embeddedToken ||
         matchedAsyncToken
       );

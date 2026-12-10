@@ -70,7 +70,6 @@ export default function AdminLogin() {
         if (response.data?.isPendingVerification) {
           await signOut(auth).catch(() => {});
           localStorage.removeItem('adminToken');
-          localStorage.removeItem('token');
           dispatch(logout());
           toast.info('Admin registered successfully! Awaiting Master Admin verification.');
           setError('Registration successful! Your account is pending verification and role assignment by the Master Admin. You will be able to log in once approved.');
@@ -83,8 +82,9 @@ export default function AdminLogin() {
 
       const sessionToken = response.data?.token || idToken;
       if (sessionToken) {
+        const oldAdminToken = localStorage.getItem('adminToken');
+        if (oldAdminToken && localStorage.getItem('token') === oldAdminToken) localStorage.removeItem('token');
         localStorage.setItem('adminToken', sessionToken);
-        localStorage.setItem('token', sessionToken);
       }
 
       dispatch(loginSuccess(response.data.user));
@@ -94,7 +94,6 @@ export default function AdminLogin() {
       console.error(err);
       await signOut(auth).catch(() => {});
       localStorage.removeItem('adminToken');
-      localStorage.removeItem('token');
       dispatch(logout());
       if (err.response?.data?.code === 'ACCOUNT_PENDING_VERIFICATION') {
         setError(err.response.data.error || 'Aapka admin account abhi verify nahi hua hai. Kripya Master Admin se account verify aur role assign karwayein.');

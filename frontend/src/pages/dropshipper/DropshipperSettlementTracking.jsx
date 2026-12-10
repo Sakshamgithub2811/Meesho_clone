@@ -136,7 +136,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
           ...prev,
           settledMargin: Math.max(0, (prev.settledMargin || 0) - amount),
           walletBalance: res.newBalance,
-          totalCashoutPaid: (prev.totalCashoutPaid || 0) + amount,
+          withdrawableBalance: Math.max(0, (prev.withdrawableBalance || 0) - amount),
           cashoutsCount: (prev.cashoutsCount || 0) + 1
         } : prev);
 
@@ -144,12 +144,12 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
           id: `CSH-${(res.transaction?.id || Date.now().toString()).slice(0, 8).toUpperCase()}`,
           amount,
           type: 'debit',
-          description: `Instant Bank Payout to ${res.bankAccount || 'Bank'}`,
-          utrNumber: res.utrNumber || `UTR-CMS-${Date.now()}`,
+          description: `Bank withdrawal requested for ${res.bankAccount || 'Bank'}`,
+          utrNumber: res.utrNumber,
           bankAccount: res.bankAccount || 'Verified Bank Account',
           beneficiary: res.beneficiary || 'Verified Partner',
           transferMode: 'IMPS 24x7',
-          status: 'SUCCESS',
+          status: res.status || 'PENDING',
           date: new Date().toLocaleString('en-IN', {
             day: '2-digit',
             month: 'short',
@@ -781,7 +781,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                     <span className="text-xs text-gray-300 font-mono">• 24x7 IMPS Active</span>
                   </div>
                   <h3 className="text-lg sm:text-xl font-black text-white mt-1.5">
-                    ₹{(metrics?.totalCashoutPaid || cashouts.reduce((s, c) => s + c.amount, 0)).toLocaleString('en-IN')}
+                    ₹{(metrics?.totalCashoutPaid ?? cashouts.filter((cashout) => cashout.status === 'SUCCESS').reduce((s, c) => s + c.amount, 0)).toLocaleString('en-IN')}
                     <span className="text-xs font-normal text-emerald-300/80 ml-2">Total Transferred to Bank</span>
                   </h3>
                   <p className="text-xs text-gray-300 mt-0.5">
@@ -811,7 +811,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                   </div>
                   <h3 className="text-base font-bold text-gray-900">No Bank Cashouts Yet</h3>
                   <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto leading-relaxed">
-                    When your delivered customer orders complete their cooling period, your margin will be available to transfer directly to your bank account via instant IMPS.
+                    When your delivered customer orders complete their cooling period, you can request a payout to your registered bank account.
                   </p>
                   <button
                     onClick={() => {
@@ -847,7 +847,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                             <td className="py-3 px-4">
                               <div className="font-extrabold text-gray-900">{c.id}</div>
                               <div className="flex items-center gap-1 font-mono text-[10px] text-gray-500 mt-0.5">
-                                <span>{c.utrNumber}</span>
+                                <span>{c.utrNumber || 'Pending bank reference'}</span>
                                 <button
                                   onClick={() => copyToClipboard(c.utrNumber, 'UTR Number')}
                                   className="text-gray-400 hover:text-gray-600 cursor-pointer"
@@ -878,7 +878,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                             <td className="py-3 px-4">
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
                                 <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                <span>TRANSFERRED</span>
+                                <span>{c.status === 'SUCCESS' ? 'TRANSFERRED' : c.status}</span>
                               </span>
                             </td>
                             <td className="py-3 px-4 text-right">
@@ -910,7 +910,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                             <div className="text-sm font-black text-emerald-700">₹{c.amount.toLocaleString('en-IN')}</div>
                             <span className="inline-flex items-center gap-0.5 px-2 py-0.2 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-800">
                               <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                              TRANSFERRED
+                              {c.status === 'SUCCESS' ? 'TRANSFERRED' : c.status}
                             </span>
                           </div>
                         </div>
@@ -927,7 +927,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="text-gray-400">UTR Reference:</span>
                             <span className="font-mono text-gray-700 flex items-center gap-1">
-                              <span>{c.utrNumber}</span>
+                              <span>{c.utrNumber || 'Pending bank reference'}</span>
                               <button
                                 onClick={() => copyToClipboard(c.utrNumber, 'UTR Number')}
                                 className="text-gray-400 hover:text-gray-600 cursor-pointer"
@@ -1673,11 +1673,11 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
 
                   <div className="p-3.5 bg-white rounded-2xl text-left border border-emerald-100 text-xs space-y-2 shadow-2xs">
                     <div className="flex justify-between text-gray-500">
-                      <span>UTR Reference:</span>
-                      <span className="font-mono font-bold text-gray-800">{withdrawSuccessData.utrNumber}</span>
+                      <span>Request reference:</span>
+                      <span className="font-mono font-bold text-gray-800">{withdrawSuccessData.transaction?.id}</span>
                     </div>
                     <div className="flex justify-between text-gray-500">
-                      <span>Transferred Amount:</span>
+                      <span>Requested Amount:</span>
                       <span className="font-extrabold text-emerald-700">₹{withdrawSuccessData.amount?.toLocaleString('en-IN')}</span>
                     </div>
                     <div className="flex justify-between text-gray-500">
@@ -1906,7 +1906,7 @@ export default function DropshipperSettlementTracking({ onNavigate, onBack }) {
                 <div className="w-10 h-10 mx-auto rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mb-1">
                   <Check className="w-5 h-5 text-emerald-700 stroke-[3]" />
                 </div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">Funds Transferred Successfully</div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">Bank Withdrawal Receipt</div>
                 <div className="text-2xl font-black text-gray-900">
                   ₹{Number(selectedCashoutForReceipt.amount || 0).toLocaleString('en-IN')}.00
                 </div>

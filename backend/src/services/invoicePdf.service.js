@@ -1,3 +1,4 @@
+import { buildInvoiceTaxDetails } from '../utils/invoiceTax.util.js';
 import PDFDocument from 'pdfkit';
 import { maskPhoneNumber, getVirtualPilotNumber } from './telephony.service.js';
 import { ensureOrderAwb } from '../utils/awbTracking.util.js';
@@ -7,10 +8,10 @@ import { ensureOrderAwb } from '../utils/awbTracking.util.js';
  * Page dimensions: 288 x 432 pt (4 x 6 inches)
  */
 export function drawThermalShippingLabelPage(doc, order, supplier = {}) {
-  const primarySupplierName = supplier?.storeName || supplier?.businessName || supplier?.tradeName || supplier?.fullName || supplier?.name || "mehak's Store";
-  const supplierGstin = supplier?.gstin || supplier?.gstDetails?.gstin || supplier?.gstNumber || '07AABCB1234F1Z8';
-  const supplierAddress = supplier?.warehouseAddress || supplier?.pickupAddress || supplier?.station || supplier?.address || 'Plot 42, Textile Market, Surat, Gujarat - 395002';
-  const supplierPhone = supplier?.warehousePhone || supplier?.phone || '+91 9876543210';
+  const primarySupplierName = supplier?.storeName || supplier?.businessName || supplier?.tradeName || supplier?.fullName || supplier?.name || 'Supplier';
+  const supplierGstin = supplier?.gstin || supplier?.gstDetails?.gstin || supplier?.gstNumber || '';
+  const supplierAddress = supplier?.warehouseAddress || supplier?.pickupAddress || supplier?.station || supplier?.address || '';
+  const supplierPhone = supplier?.warehousePhone || supplier?.phone || '';
 
   const { shipping } = ensureOrderAwb(order);
 
@@ -133,12 +134,16 @@ export function generateOrderPdf(order, supplier = {}, mode = 'invoice') {
   // ==========================================
   // MODE: FULL A4 TAX INVOICE
   // ==========================================
-  const primarySupplierName = supplier?.storeName || supplier?.businessName || supplier?.tradeName || supplier?.name || "mehak's Store";
-  const supplierGstin = supplier?.gstin || supplier?.gstDetails?.gstin || '07AABCB1234F1Z8';
-  const supplierAddress = supplier?.warehouseAddress || supplier?.pickupAddress || supplier?.station || supplier?.address || 'Plot 42, Textile Market, Surat, Gujarat - 395002';
-  const supplierPhone = supplier?.warehousePhone || supplier?.phone || '+91 9876543210';
+  const primarySupplierName = supplier?.storeName || supplier?.businessName || supplier?.fullName;
+  const supplierAddress = supplier?.warehouseAddress || supplier?.pickupAddress || supplier?.address;
+  const supplierPhone = supplier?.warehousePhone || supplier?.phone || '';
+  if (!primarySupplierName || !supplierAddress) {
+    throw Object.assign(new Error('Supplier legal name and registered address are required'), { statusCode: 422 });
+  }
 
   const { shipping } = ensureOrderAwb(order);
+  const tax = buildInvoiceTaxDetails(order.items, supplier, shipping);
+  const currency = (paise) => (paise / 100).toFixed(2);
 
   const customerName = shipping.fullName || shipping.name || order.user?.fullName || order.user?.name || 'Valued Customer';
   const rawCustomerPhone = shipping.phone || order.user?.phone || '';
@@ -154,20 +159,10 @@ export function generateOrderPdf(order, supplier = {}, mode = 'invoice') {
 
   const courierName = shipping.courierPartner || shipping.courier || 'Delhivery Express';
   const awbNumber = shipping.awb || shipping.trackingNumber || `DEL-${order.id.slice(0, 8).toUpperCase()}`;
-  const scopedItemsTotal = Array.isArray(order.items) && order.items.length > 0
-    ? order.items.reduce((sum, it) => sum + (Number(it.price || 0) * Number(it.quantity || 1)), 0)
-    : Number(order.totalAmount || 0);
-  const totalAmount = scopedItemsTotal;
-
-  // Calculations for 5% GST
-  const taxableAmount = Math.round((totalAmount / 1.05) * 100) / 100;
-  const gstAmount = Math.round((totalAmount - taxableAmount) * 100) / 100;
-  const halfGst = Math.round((gstAmount / 2) * 100) / 100;
-
   // Top Brand Bar
   doc.rect(36, 36, 523, 40).fill('#B7004D');
   doc.fillColor('#FFFFFF').fontSize(16).font('Helvetica-Bold').text('MSHOPPY SOCIAL COMMERCE', 48, 44);
-  doc.fontSize(9).font('Helvetica').text('OFFICIAL GST TAX INVOICE / CASH BILL', 48, 62);
+  doc.fontSize(9).font('Helvetica').text('GST TAX INVOICE', 48, 62);
   doc.fontSize(9).font('Helvetica-Bold').text('ORIGINAL FOR RECIPIENT', 400, 52, { width: 145, align: 'right' });
 
   // Invoice Meta Information Box
@@ -182,7 +177,7 @@ export function generateOrderPdf(order, supplier = {}, mode = 'invoice') {
   doc.font('Helvetica').fontSize(8.5);
   doc.text(`Courier Partner: ${courierName}`, 320, 106);
   doc.text(`AWB Tracking No: ${awbNumber}`, 320, 118);
-  doc.text(`Place of Supply: ${shipping.state || 'India'}`, 320, 130);
+  doc.text(`Place of Supply: ${shipping.state} (${tax.placeOfSupply})`, 320, 130);
   doc.text(`Reverse Charge (RCM): No`, 320, 142);
 
   // Horizontal Line
@@ -192,7 +187,7 @@ export function generateOrderPdf(order, supplier = {}, mode = 'invoice') {
   doc.fillColor('#0F172A').fontSize(9.5).font('Helvetica-Bold').text('SOLD BY / SUPPLIER:', 36, 172);
   doc.font('Helvetica-Bold').fontSize(9).text(primarySupplierName, 36, 186);
   doc.font('Helvetica').fontSize(8);
-  doc.text(`GSTIN: ${supplierGstin}`, 36, 198);
+  doc.text(`GSTIN: ${tax.gstin}`, 36, 198);
   doc.text(`Address: ${supplierAddress}`, 36, 210, { width: 240 });
   doc.text(`Support Contact: ${supplierPhone}`, 36, 234);
 
@@ -217,35 +212,24 @@ export function generateOrderPdf(order, supplier = {}, mode = 'invoice') {
 
   // Table Rows
   let y = 290;
-  const items = order.items && order.items.length > 0 ? order.items : [];
-
-  if (items.length === 0) {
-    doc.font('Helvetica').fontSize(8).text('1', 44, y);
-    doc.text('Standard Commercial E-commerce Wholesale Package', 64, y, { width: 195 });
-    doc.text('6204', 270, y);
-    doc.text('1', 320, y);
-    doc.text(totalAmount.toFixed(2), 360, y);
-    doc.text('5%', 430, y);
-    doc.text(totalAmount.toFixed(2), 485, y, { width: 66, align: 'right' });
-    y += 28;
-  } else {
-    items.forEach((item, index) => {
-      const itemPrice = Number(item.price || 0);
-      const itemQty = Number(item.quantity || 1);
-      const itemLineTotal = itemPrice * itemQty;
-      const itemTitle = item.product?.title || 'E-Commerce Apparel / Merchandise';
-
-      doc.fillColor('#334155').font('Helvetica').fontSize(8);
-      doc.text(`${index + 1}`, 44, y);
-      doc.text(itemTitle.slice(0, 50), 64, y, { width: 195 });
-      doc.text('6204', 270, y);
-      doc.text(`${itemQty}`, 320, y);
-      doc.text(itemPrice.toFixed(2), 360, y);
-      doc.text('5%', 430, y);
-      doc.text(itemLineTotal.toFixed(2), 485, y, { width: 66, align: 'right' });
-
-      y += 24;
-    });
+  tax.lines.forEach((line, index) => {
+    if (y > 690) {
+      doc.addPage();
+      y = 48;
+    }
+    doc.fillColor('#334155').font('Helvetica').fontSize(8);
+    doc.text(String(index + 1), 44, y);
+    doc.text(String(line.title || 'Product').slice(0, 50), 64, y, { width: 195 });
+    doc.text(line.hsn, 270, y);
+    doc.text(String(line.quantity), 320, y);
+    doc.text(line.unitPrice.toFixed(2), 360, y);
+    doc.text(`${line.rate}%`, 430, y);
+    doc.text(currency(line.total), 485, y, { width: 66, align: 'right' });
+    y += 24;
+  });
+  if (y > 640) {
+    doc.addPage();
+    y = 48;
   }
 
   // Divider Line
@@ -256,35 +240,21 @@ export function generateOrderPdf(order, supplier = {}, mode = 'invoice') {
   doc.rect(310, y, 249, 105).fill('#F8FAFC').stroke('#E2E8F0');
   doc.fillColor('#0F172A').fontSize(8.5).font('Helvetica');
 
-  doc.text('Taxable Value:', 324, y + 10);
-  doc.text(`Rs. ${taxableAmount.toFixed(2)}`, 460, y + 10, { width: 90, align: 'right' });
-
-  doc.text('CGST (2.5%):', 324, y + 26);
-  doc.text(`Rs. ${halfGst.toFixed(2)}`, 460, y + 26, { width: 90, align: 'right' });
-
-  doc.text('SGST (2.5%):', 324, y + 42);
-  doc.text(`Rs. ${halfGst.toFixed(2)}`, 460, y + 42, { width: 90, align: 'right' });
-
-  doc.text('Shipping / Delivery Fee:', 324, y + 58);
-  doc.text('FREE (Rs. 0.00)', 460, y + 58, { width: 90, align: 'right' });
+  const taxSummary = tax.interstate
+    ? [['Taxable value', tax.taxable], ['IGST', tax.igst]]
+    : [['Taxable value', tax.taxable], ['CGST', tax.cgst], ['SGST/UTGST', tax.sgst]];
+  taxSummary.forEach(([label, amount], index) => {
+    doc.text(label, 324, y + 10 + 16 * index);
+    doc.text(`Rs. ${currency(amount)}`, 460, y + 10 + 16 * index, { width: 90, align: 'right' });
+  });
 
   doc.moveTo(320, y + 74).lineTo(550, y + 74).lineWidth(1).stroke('#CBD5E1');
 
   doc.fontSize(10).font('Helvetica-Bold');
-  doc.text('Grand Total:', 324, y + 84);
-  doc.text(`Rs. ${totalAmount.toLocaleString('en-IN')}`, 440, y + 84, { width: 110, align: 'right' });
-
-  // Terms & Signatory
-  doc.fillColor('#64748B').fontSize(7.5).font('Helvetica');
-  doc.text('Terms & Conditions:', 36, y + 10);
-  doc.text('1. Goods once sold are covered under Meesho 7-day hassle-free replacement policy.', 36, y + 22, { width: 250 });
-  doc.text('2. All disputes subject to Surat jurisdiction.', 36, y + 34, { width: 250 });
-  doc.text('3. This invoice is digitally generated under Section 31 of CGST Act 2017.', 36, y + 46, { width: 250 });
-
-  doc.rect(36, y + 70, 250, 45).fill('#F1F5F9');
-  doc.fillColor('#0F172A').fontSize(8).font('Helvetica-Bold').text('AUTHORIZED SIGNATORY', 44, y + 78);
-  doc.fontSize(7).font('Helvetica').text(`Digitally signed on behalf of ${primarySupplierName}`, 44, y + 92);
-  doc.text('Computer Generated Document • No Physical Signature Required', 44, y + 102);
+  doc.text('Grand Total', 324, y + 84);
+  doc.text(`Rs. ${currency(tax.total)}`, 440, y + 84, { width: 110, align: 'right' });
+  doc.fillColor('#64748B').fontSize(8).font('Helvetica')
+    .text(`Issued by ${primarySupplierName}`, 36, y + 16, { width: 250 });
 
   doc.end();
   return doc;

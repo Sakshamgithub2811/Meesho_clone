@@ -14,7 +14,8 @@ import { createAuthMiddleware } from '../src/middlewares/auth.middleware.js';
 import { createFirebaseAuthMiddleware } from '../src/middlewares/firebaseAuth.middleware.js';
 import { resolveOptionalActorId } from '../src/middlewares/ownership.middleware.js';
 
-import { registerAdmin, ROOT_MASTER_EMAIL } from '../src/controllers/admin/adminAuth.controller.js';
+import { registerAdmin } from '../src/controllers/admin/adminAuth.controller.js';
+import { getLiveOrderUpdates } from '../src/controllers/admin/adminOrders.controller.js';
 import { verifyStaffMember, updateStaffMember } from '../src/controllers/admin/adminStaff.controller.js';
 import { createOrder, updateOrderStatus } from '../src/controllers/order.controller.js';
 import { paymentGateway, createRazorpayOrder } from '../src/controllers/payment.controller.js';
@@ -51,6 +52,7 @@ import addressRoutes from '../src/routes/address.routes.js';
 import cartRoutes from '../src/routes/cart.routes.js';
 import adminProfileRoutes from '../src/routes/admin/adminProfile.routes.js';
 
+const TEST_OWNER_EMAIL = 'configured-owner@example.test';
 const TEST_JWT_SECRET = 'final-review-fixes-test-secret-32chars!';
 
 test.after(async () => {
@@ -97,6 +99,59 @@ function patchPrisma(overrides) {
     }
   };
 }
+
+test('admin live polling reads the order items relation and returns the first product title', async () => {
+  const since = '2026-12-10T10:00:00.000Z';
+  const createdAt = new Date('2026-12-10T10:01:00.000Z');
+  const restore = patchPrisma({
+    order: {
+      async findMany(query) {
+        assert.deepEqual(query.where.createdAt, { gt: new Date(since) });
+        assert.deepEqual(query.select.items.select, { product: { select: { title: true } } });
+        return [{
+          id: 'order-123456',
+          totalAmount: 500,
+          orderStatus: 'ORDERED',
+          createdAt,
+          user: { fullName: 'Test Customer' },
+          items: [{ product: { title: 'Cotton T-shirt' } }],
+        }];
+      },
+    },
+  });
+
+  try {
+    const res = createMockRes();
+    await getLiveOrderUpdates({ query: { since } }, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, {
+      success: true,
+      hasNewOrders: true,
+      count: 1,
+      latestTimestamp: createdAt,
+      orders: [{
+        id: 'order-123456',
+        orderNumber: '#ORD-123456',
+        customerName: 'Test Customer',
+        totalAmount: 500,
+        status: 'ORDERED',
+        createdAt,
+        firstItemTitle: 'Cotton T-shirt',
+      }],
+    });
+  } finally {
+    restore();
+  }
+});
+
+test('admin live polling rejects an invalid cursor with HTTP 400', async () => {
+  const res = createMockRes();
+  await getLiveOrderUpdates({ query: { since: 'invalid-date' } }, res);
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { success: false, message: 'Invalid since timestamp' });
+});
 
 async function withEnv(vars, fn) {
   const prev = {};
@@ -194,7 +249,7 @@ function callApp(app, method, url, { token, headers = {}, body } = {}) {
 // CRITICAL #1: Admin Self-Registration Privilege Escalation
 // ============================================================================
 test('Critical #1: registerAdmin creates least-privilege inactive CUSTOMER for non-master; verifyAuth/verifyFirebaseAuth gate ADMIN via StaffRoleConfig; verifyStaffMember promotes', async () => {
-  await withEnv({ JWT_SECRET: TEST_JWT_SECRET }, async () => {
+  await withEnv({ JWT_SECRET: TEST_JWT_SECRET, PLATFORM_OWNER_EMAIL: TEST_OWNER_EMAIL }, async () => {
     const profiles = new Map();
     const staffConfigs = new Map();
     const auditLogs = [];
@@ -337,7 +392,7 @@ test('Critical #1: registerAdmin creates least-privilege inactive CUSTOMER for n
       // 3. verifyStaffMember promotes linked Profile to ADMIN + isActive: true
       const verRes = createMockRes();
       await verifyStaffMember(
-        { params: { id: 'staff_adm_attacker' }, body: { role: 'SUPPORT_AGENT' }, user: { email: ROOT_MASTER_EMAIL } },
+        { params: { id: 'staff_adm_attacker' }, body: { role: 'SUPPORT_AGENT' }, user: { email: TEST_OWNER_EMAIL } },
         verRes
       );
       assert.equal(verRes.statusCode, 200);
@@ -353,7 +408,7 @@ test('Critical #1: registerAdmin creates least-privilege inactive CUSTOMER for n
       // 4. Suspending / deactivating staff demotes/deactivates profile and blocks verifyAuth
       const suspRes = createMockRes();
       await updateStaffMember(
-        { params: { id: 'staff_adm_attacker' }, body: { status: 'SUSPENDED' }, user: { email: ROOT_MASTER_EMAIL } },
+        { params: { id: 'staff_adm_attacker' }, body: { status: 'SUSPENDED' }, user: { email: TEST_OWNER_EMAIL } },
         suspRes
       );
       assert.equal(suspRes.statusCode, 200);
@@ -366,8 +421,8 @@ test('Critical #1: registerAdmin creates least-privilege inactive CUSTOMER for n
       assert.equal(next4, false);
       assert.equal(r4.statusCode, 403);
 
-      // 5. ROOT_MASTER_EMAIL with trusted token registers as ADMIN + isActive: true
-      const masterToken = signServerToken({ uid: 'master_1', email: ROOT_MASTER_EMAIL }, { jwtSecret: TEST_JWT_SECRET });
+      // 5. TEST_OWNER_EMAIL with trusted token registers as ADMIN + isActive: true
+      const masterToken = signServerToken({ uid: 'master_1', email: TEST_OWNER_EMAIL }, { jwtSecret: TEST_JWT_SECRET });
       const mRegRes = createMockRes();
       await registerAdmin(
         { headers: { authorization: `Bearer ${masterToken}` }, body: { fullName: 'Master Admin' } },
@@ -631,11 +686,16 @@ test('Critical #2 & Important #1/#4: createOrder blocks online gateway forgery, 
       return existing;
     };
     mockPrisma.orderItem = { updateMany: async () => ({ count: 1 }), findMany: async () => uncollectedUpi.items };
+    mockPrisma.logisticsShipment = {
+      findMany: async () => [{ status: 'DELIVERED', proofOfDelivery: { otpVerified: true } }],
+    };
+    const restoreShipment = patchPrisma({ logisticsShipment: mockPrisma.logisticsShipment });
     const upiDeliverRes = createMockRes();
     await updateOrderStatus(
       { params: { id: 'ord_upi_unpaid' }, body: { status: 'DELIVERED' }, user: { id: 'admin_1', role: 'ADMIN' } },
       upiDeliverRes
     );
+    restoreShipment();
     assert.equal(upiDeliverRes.statusCode, 200);
     assert.equal(orders.get('ord_upi_unpaid').paymentStatus, 'PENDING');
   } finally {
@@ -668,6 +728,7 @@ test('Critical #2 & Important #4: dropshipperOrder PREPAID without proof stays P
       },
       product: {
         findFirst: async () => ({ id: 'prod_1', title: 'Saree', price: 400, images: ['https://example.com/1.jpg'] }),
+        updateMany: async () => ({ count: 1 }),
       },
       logisticsWarehouse: { findFirst: async () => ({ pincode: '110020' }) },
       platformSettingsConfig: { findUnique: async () => ({ id: 'default', freeShippingThreshold: 499, shippingFee: 49 }) },
@@ -965,7 +1026,7 @@ test('Critical #2 & Important #4: dropshipperOrder PREPAID without proof stays P
           {
             user: { id: 'drop_1', role: 'DROPSHIPPER' },
             body: {
-              orders: [{ customerName: 'D', customerPhone: '9876543213', address: '4 St', pincode: '400001', wholesaleCost: 400, customerPrice: 999, paymentMode: 'PREPAID' }],
+              orders: [{ customerName: 'D', customerPhone: '9876543213', address: '4 St', pincode: '400001', productId: 'prod_1', wholesaleCost: 400, customerPrice: 999, paymentMode: 'PREPAID' }],
             },
           },
           r4
@@ -1214,7 +1275,7 @@ test('Critical #5: supplier updateReturnStatus and submitSpfClaim block cross-su
     ],
   ]);
   const returnRequests = new Map([
-    ['ret_s1', { id: 'ret_s1', orderId: 'ord_multi', reason: 'Damaged', status: 'picked_up' }],
+    ['ret_s1', { id: 'ret_s1', orderId: 'ord_multi', reason: 'Damaged', status: 'received_at_hub', supplierAcknowledgements: [] }],
   ]);
 
   const restore = patchPrisma({
@@ -1252,10 +1313,10 @@ test('Critical #5: supplier updateReturnStatus and submitSpfClaim block cross-su
         if (where.orderId) return Array.from(returnRequests.values()).find((r) => r.orderId === where.orderId) || null;
         return null;
       },
-      update: async ({ where, data }) => {
-        const r = returnRequests.get(where.id);
-        Object.assign(r, data);
-        return r;
+      updateMany: async ({ where, data }) => {
+        const row = returnRequests.get(where.id);
+        row.supplierAcknowledgements.push(data.supplierAcknowledgements.push);
+        return { count: 1 };
       },
     },
     storeSpfClaim: {
@@ -1267,12 +1328,12 @@ test('Critical #5: supplier updateReturnStatus and submitSpfClaim block cross-su
     // 1. Third-party supplier (sup_3) cannot update ret_s1 or file SPF claim for ord_multi
     const rUpdateForbidden = createMockRes();
     await updateReturnStatus(
-      { params: { id: 'ret_s1' }, body: { status: 'approved' }, supplierId: 'sup_3', user: { id: 'sup_3' } },
+      { params: { id: 'ret_s1' }, body: { status: 'acknowledged' }, supplierId: 'sup_3', user: { id: 'sup_3' } },
       rUpdateForbidden,
       (err) => { throw err; }
     );
     assert.equal(rUpdateForbidden.statusCode, 403);
-    assert.equal(returnRequests.get('ret_s1').status, 'picked_up');
+    assert.equal(returnRequests.get('ret_s1').status, 'received_at_hub');
 
     const rSpfForbidden = createMockRes();
     await submitSpfClaim(
@@ -1282,15 +1343,17 @@ test('Critical #5: supplier updateReturnStatus and submitSpfClaim block cross-su
     );
     assert.equal(rSpfForbidden.statusCode, 403);
 
-    // 2. sup_1 updates return status -> ONLY sup_1's item (oi_1) changes; sup_2's item (oi_2) stays SHIPPED!
+    // An acknowledgment changes only the acting supplier's receipt flag.
     const rUpdateOk = createMockRes();
     await updateReturnStatus(
-      { params: { id: 'ret_s1' }, body: { status: 'approved' }, supplierId: 'sup_1', user: { id: 'sup_1' } },
+      { params: { id: 'ret_s1' }, body: { status: 'acknowledged' }, supplierId: 'sup_1', user: { id: 'sup_1' } },
       rUpdateOk,
       (err) => { throw err; }
     );
     assert.equal(rUpdateOk.statusCode, 200);
-    assert.equal(orders.get('ord_multi').items[0].itemStatus, 'RETURN_APPROVED');
+    assert.deepEqual(returnRequests.get('ret_s1').supplierAcknowledgements, ['sup_1']);
+    assert.equal(returnRequests.get('ret_s1').status, 'received_at_hub');
+    assert.equal(orders.get('ord_multi').items[0].itemStatus, 'SHIPPED');
     assert.equal(orders.get('ord_multi').items[1].itemStatus, 'SHIPPED');
   } finally {
     restore();
@@ -1398,14 +1461,18 @@ test('Important #2 & #3: bulkUpdateOrderStatus & syncShipmentToParentOrder trigg
 
   const restore = patchPrisma(mockPrisma);
   try {
-    // 1. bulkUpdateOrderStatus -> DELIVERED triggers affiliate margin (80) + referral bonus (123) = 203
+    // Supplier actions cannot record delivery. Verified logistics settles margin and referral credit.
     const bulkRes = createMockRes();
     await bulkUpdateOrderStatus(
       { supplierId: 'sup_1', user: { id: 'sup_1', fullName: 'Sup 1' }, body: { orderIds: ['ord_bulk_1'], status: 'DELIVERED' } },
       bulkRes,
       (err) => { throw err; }
     );
-    assert.equal(bulkRes.statusCode, 200);
+    assert.equal(bulkRes.statusCode, 400);
+    assert.equal(wallets.get('aff_1').balance, 0);
+    await syncShipmentToParentOrder(mockPrisma, {
+      orderId: 'ord_bulk_1', isReverse: false, shipmentType: 'FORWARD', awbNumber: 'FWD1',
+    }, 'DELIVERED');
     assert.equal(wallets.get('aff_1').balance, 203);
 
     // 2. syncShipmentToParentOrder preserves REFUNDED when RETURNED_TO_WAREHOUSE

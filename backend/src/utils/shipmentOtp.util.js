@@ -64,3 +64,12 @@ export async function resolveOrPersistForwardShipmentOtp(
     deliveryOtp: generatedOtp,
   };
 }
+export async function hasVerifiedOrderDelivery(tx, orderId) {
+  const shipments = await tx.logisticsShipment.findMany({
+    where: { orderId, isDeleted: false, isReverse: false, shipmentType: 'FORWARD', status: { not: 'CANCELLED' } },
+    select: { status: true, proofOfDelivery: { select: { otpVerified: true } } },
+  });
+  return shipments.length > 0 && shipments.every((shipment) =>
+    shipment.status === 'DELIVERED' && shipment.proofOfDelivery?.otpVerified === true
+  );
+}

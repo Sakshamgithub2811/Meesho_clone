@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import prisma from '../../config/prisma.js';
 import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
@@ -46,7 +47,8 @@ export const saveDropshipperIntegration = async (req, res) => {
       platform, 
       storeDomain, 
       accessToken, 
-      webhookSecret, 
+      webhookSecret,
+      rotateWebhookSecret,
       isConnected, 
       autoSyncOrders, 
       autoPushTracking, 
@@ -64,7 +66,11 @@ export const saveDropshipperIntegration = async (req, res) => {
       return res.status(404).json({ error: "Dropshipper profile not found in database" });
     }
 
-    const normPlatform = platform.toUpperCase();
+    const normPlatform = String(platform).trim().toUpperCase();
+    const generatedSecret = 'whsec_' + randomBytes(32).toString('hex');
+    const suppliedSecret = normPlatform === 'CUSTOM' ? undefined : webhookSecret ?? undefined;
+    const updateSecret = normPlatform === 'CUSTOM' && rotateWebhookSecret === true ? generatedSecret : suppliedSecret;
+
 
     const saved = await prisma.storeIntegration.upsert({
       where: {
@@ -76,7 +82,7 @@ export const saveDropshipperIntegration = async (req, res) => {
       update: {
         storeDomain: storeDomain ?? undefined,
         accessToken: accessToken ?? undefined,
-        webhookSecret: webhookSecret ?? undefined,
+        webhookSecret: updateSecret,
         isConnected: typeof isConnected === 'boolean' ? isConnected : undefined,
         autoSyncOrders: typeof autoSyncOrders === 'boolean' ? autoSyncOrders : undefined,
         autoPushTracking: typeof autoPushTracking === 'boolean' ? autoPushTracking : undefined,
@@ -87,7 +93,7 @@ export const saveDropshipperIntegration = async (req, res) => {
         platform: normPlatform,
         storeDomain: storeDomain || null,
         accessToken: accessToken || null,
-        webhookSecret: webhookSecret || `whsec_${Math.random().toString(36).substring(2, 12)}`,
+        webhookSecret: suppliedSecret || generatedSecret,
         isConnected: Boolean(isConnected),
         autoSyncOrders: autoSyncOrders ?? true,
         autoPushTracking: autoPushTracking ?? true,
