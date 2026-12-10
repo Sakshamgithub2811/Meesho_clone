@@ -39,6 +39,20 @@ export function buildFlashSaleUpdatePayload(current, body = {}, { trimStrings = 
     featuredProductIds,
   } = body;
 
+  const stringFields = {
+    title,
+    subtitle,
+    bannerBadge,
+    dealBadge,
+    resellerBonusNote,
+    status,
+  };
+  for (const [field, value] of Object.entries(stringFields)) {
+    if (value !== undefined && typeof value !== 'string') {
+      return { error: `${field} must be a string` };
+    }
+  }
+
   const norm = (val) => (trimStrings && typeof val === 'string' ? val.trim() : val);
 
   if (endTime !== undefined && endTime !== null && endTime !== '') {
@@ -49,10 +63,30 @@ export function buildFlashSaleUpdatePayload(current, body = {}, { trimStrings = 
   }
 
   if (minDiscount !== undefined) {
+    const isBlankString = typeof minDiscount === 'string' && minDiscount.trim() === '';
     const disc = Number(minDiscount);
-    if (minDiscount === '' || minDiscount === null || typeof minDiscount === 'boolean' || !Number.isFinite(disc) || disc < 0 || disc > 100) {
-      return { error: 'minDiscount must be a valid percentage between 0 and 100' };
+    if (
+      minDiscount === null ||
+      isBlankString ||
+      typeof minDiscount === 'boolean' ||
+      Array.isArray(minDiscount) ||
+      !Number.isInteger(disc) ||
+      disc < 0 ||
+      disc > 100
+    ) {
+      return { error: 'minDiscount must be an integer percentage between 0 and 100' };
     }
+  }
+
+  let sanitizedFeaturedIds;
+  if (featuredProductIds !== undefined) {
+    if (!Array.isArray(featuredProductIds)) {
+      return { error: 'featuredProductIds must be an array of product IDs' };
+    }
+    sanitizedFeaturedIds = featuredProductIds
+      .filter((id) => typeof id === 'string')
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0);
   }
 
   return {
@@ -65,8 +99,8 @@ export function buildFlashSaleUpdatePayload(current, body = {}, { trimStrings = 
       ...(resellerBonusNote !== undefined && { resellerBonusNote: norm(resellerBonusNote) }),
       ...(endTime && { endTime: new Date(endTime).toISOString() }),
       ...(minDiscount !== undefined && { minDiscount: Number(minDiscount) }),
-      ...(status && { status }),
-      ...(Array.isArray(featuredProductIds) && { featuredProductIds }),
+      ...(typeof status === 'string' && status.trim() !== '' && { status: norm(status) }),
+      ...(sanitizedFeaturedIds !== undefined && { featuredProductIds: sanitizedFeaturedIds }),
       updatedAt: new Date().toISOString(),
     },
   };

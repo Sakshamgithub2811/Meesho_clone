@@ -24,6 +24,10 @@ import flashSaleRoutes from '../src/routes/flashSale.routes.js';
 import userAuthRoutes from '../src/routes/user/userAuth.routes.js';
 import supplierRoutes from '../src/routes/supplier.routes.js';
 import { getPublicSettings } from '../src/controllers/admin/adminSettings.controller.js';
+import { getFinanceOverview } from '../src/controllers/admin/adminFinance.controller.js';
+import { resolveSpfClaim } from '../src/controllers/admin/adminReturns.controller.js';
+import { buildFlashSaleUpdatePayload } from '../src/controllers/flashSale.controller.js';
+import { sendLoginOtp } from '../src/controllers/user/userAuth.controller.js';
 import { requestWithdrawal } from '../src/controllers/wallet.controller.js';
 import { getSupplierSettlements } from '../src/controllers/supplier/supplier.controller.js';
 import { logAdminAction } from '../src/utils/auditLogger.js';
@@ -166,6 +170,7 @@ function createInMemoryPersistenceEnv() {
       ['sup_1', { id: 'wal_sup_1', userId: 'sup_1', balance: 0, pending: 0 }],
     ]),
     walletTransactions: [],
+    orders: [],
     notifications: [],
     staffRoles: new Map(),
     platformSettings: new Map(),
@@ -314,6 +319,12 @@ function createInMemoryPersistenceEnv() {
       },
     },
     wallet: {
+      findMany: async () =>
+        Array.from(state.wallets.values()).map((w) => ({
+          ...w,
+          user: state.profiles.get(w.userId) || null,
+          _count: { transactions: state.walletTransactions.filter((t) => t.walletId === w.id).length },
+        })),
       findUnique: async ({ where, include } = {}) => {
         let w = null;
         if (where?.userId) w = state.wallets.get(where.userId) || null;
@@ -373,7 +384,7 @@ function createInMemoryPersistenceEnv() {
       },
     },
     order: {
-      findMany: async () => [],
+      findMany: async () => state.orders,
     },
     notification: {
       create: async ({ data }) => {
@@ -418,12 +429,44 @@ function createInMemoryPersistenceEnv() {
           updatedAt: now,
           ...data,
         };
+        if (state.staffRoles.has(row.id)) {
+          const err = new Error('Unique constraint failed on the fields: (`id`)');
+          err.code = 'P2002';
+          throw err;
+        }
+        for (const existing of state.staffRoles.values()) {
+          if (existing.email?.toLowerCase() === row.email?.toLowerCase()) {
+            const err = new Error('Unique constraint failed on the fields: (`email`)');
+            err.code = 'P2002';
+            throw err;
+          }
+          if (row.firebaseUid && existing.firebaseUid === row.firebaseUid) {
+            const err = new Error('Unique constraint failed on the fields: (`firebase_uid`)');
+            err.code = 'P2002';
+            throw err;
+          }
+        }
         state.staffRoles.set(row.id, row);
         return { ...row };
       },
       update: async ({ where, data }) => {
         const row = state.staffRoles.get(where.id);
         if (!row) throw new Error('StaffRoleConfig not found');
+        const nextEmail = data.email !== undefined ? data.email : row.email;
+        const nextUid = data.firebaseUid !== undefined ? data.firebaseUid : row.firebaseUid;
+        for (const other of state.staffRoles.values()) {
+          if (other.id === row.id) continue;
+          if (nextEmail && other.email?.toLowerCase() === String(nextEmail).toLowerCase()) {
+            const err = new Error('Unique constraint failed on the fields: (`email`)');
+            err.code = 'P2002';
+            throw err;
+          }
+          if (nextUid && other.firebaseUid === nextUid) {
+            const err = new Error('Unique constraint failed on the fields: (`firebase_uid`)');
+            err.code = 'P2002';
+            throw err;
+          }
+        }
         Object.assign(row, data, { updatedAt: new Date() });
         return { ...row };
       },
@@ -434,8 +477,7 @@ function createInMemoryPersistenceEnv() {
           if (where.email && row.email.toLowerCase() === String(where.email).toLowerCase()) existing = row;
         }
         if (existing) {
-          Object.assign(existing, update, { updatedAt: new Date() });
-          return { ...existing };
+          return mockPrisma.staffRoleConfig.update({ where: { id: existing.id }, data: update });
         }
         return mockPrisma.staffRoleConfig.create({ data: create });
       },
@@ -1415,5 +1457,304 @@ test('supplier & adminReturns SPF Claims: Prisma StoreSpfClaim lifecycle, wallet
       )
     );
     assert.equal(state.counters.rawUnsafeCalls, 0);
+  });
+});
+
+test('Fix Round 1 - SPF Claim state guards: blocks APPROVED -> REJECT, concurrent REJECT after APPROVED, and allows UNDER_REVIEW -> REJECT', async () => {
+  await withMockApp(async ({ state, request, tokenFor }) => {
+    const supToken = tokenFor('sup_1', 'SUPPLIER');
+    const adminToken = tokenFor('admin_1', 'ADMIN');
+
+    // 1. UNDER_REVIEW -> REJECT succeeds cleanly without crediting wallet
+    const submitRejectRes = await request('POST', '/supplier/returns/spf-claims', {
+      token: supToken,
+      body: {
+        orderId: 'ord_rej_1',
+        productTitle: 'Rejected Saree',
+        claimType: 'DAMAGED',
+        claimAmount: 450,
+      },
+    });
+    assert.equal(submitRejectRes.status, 201);
+    const rejClaimId = submitRejectRes.body.claim.id;
+
+    const rejectOkRes = await request('PATCH', `/admin-returns/spf-claims/${rejClaimId}`, {
+      token: adminToken,
+      body: { action: 'REJECT', reviewerNotes: 'Unboxing video missing' },
+    });
+    assert.equal(rejectOkRes.status, 200);
+    assert.equal(rejectOkRes.body.claim.status, 'REJECTED');
+    assert.equal(state.storeSpfClaims.get(rejClaimId).status, 'REJECTED');
+    assert.equal(state.wallets.get('sup_1').balance, 0);
+
+    // 2. APPROVED -> REJECT is blocked with 400 (cannot transition APPROVED -> REJECTED -> APPROVED to double-credit)
+    const submitAppRes = await request('POST', '/supplier/returns/spf-claims', {
+      token: supToken,
+      body: {
+        orderId: 'ord_app_1',
+        productTitle: 'Approved Kurti',
+        claimType: 'WRONG_ITEM',
+        claimAmount: 700,
+      },
+    });
+    assert.equal(submitAppRes.status, 201);
+    const appClaimId = submitAppRes.body.claim.id;
+
+    const approveRes = await request('PATCH', `/admin-returns/spf-claims/${appClaimId}`, {
+      token: adminToken,
+      body: { action: 'APPROVE', approvedAmount: 700, utrNumber: 'UTR-700' },
+    });
+    assert.equal(approveRes.status, 200);
+    assert.equal(state.wallets.get('sup_1').balance, 700);
+
+    const approveToRejectRes = await request('PATCH', `/admin-returns/spf-claims/${appClaimId}`, {
+      token: adminToken,
+      body: { action: 'REJECT', reviewerNotes: 'Attempt post-approval reject' },
+    });
+    assert.equal(approveToRejectRes.status, 400);
+    assert.equal(state.storeSpfClaims.get(appClaimId).status, 'APPROVED');
+    assert.equal(state.wallets.get('sup_1').balance, 700);
+
+    // 3. Concurrent REJECT racing against APPROVE after pre-tx findUnique reads UNDER_REVIEW
+    const raceClaimRes = await request('POST', '/supplier/returns/spf-claims', {
+      token: supToken,
+      body: {
+        orderId: 'ord_race_1',
+        productTitle: 'Race Item',
+        claimType: 'MISSING_ITEM',
+        claimAmount: 300,
+      },
+    });
+    assert.equal(raceClaimRes.status, 201);
+    const raceClaimId = raceClaimRes.body.claim.id;
+
+    const origFindUnique = prisma.storeSpfClaim.findUnique;
+    let simulatedApproveRan = false;
+    prisma.storeSpfClaim.findUnique = async (args) => {
+      const row = await origFindUnique(args);
+      if (!simulatedApproveRan && row && row.id === raceClaimId) {
+        simulatedApproveRan = true;
+        // Simulate concurrent APPROVE committing before this REJECT enters $transaction
+        state.storeSpfClaims.get(raceClaimId).status = 'APPROVED';
+        state.wallets.get('sup_1').balance += 300;
+      }
+      return row;
+    };
+
+    try {
+      let raceStatus = 200;
+      let raceBody = null;
+      await resolveSpfClaim(
+        {
+          params: { id: raceClaimId },
+          body: { action: 'REJECT', reviewerNotes: 'Concurrent reject' },
+          user: { email: 'admin@meesho.com', fullName: 'Admin' },
+        },
+        {
+          status(code) {
+            raceStatus = code;
+            return this;
+          },
+          json(payload) {
+            raceBody = payload;
+            return this;
+          },
+        }
+      );
+      assert.equal(raceStatus, 400, 'Concurrent REJECT after APPROVED must fail with 400');
+      assert.equal(raceBody.success, false);
+      assert.equal(state.storeSpfClaims.get(raceClaimId).status, 'APPROVED');
+      assert.equal(state.wallets.get('sup_1').balance, 1000);
+    } finally {
+      prisma.storeSpfClaim.findUnique = origFindUnique;
+    }
+  });
+});
+
+test('Fix Round 1 - StaffRoleConfig firebaseUid unique collision handled cleanly in getStaffList and createStaffMember', async () => {
+  await withMockApp(async ({ state, request, tokenFor }) => {
+    const adminToken = tokenFor('admin_1', 'ADMIN');
+
+    // Seed an existing staff entry with firebaseUid 'uid_shared_99' and old email
+    state.staffRoles.set('staff_uid_shared_99', {
+      id: 'staff_uid_shared_99',
+      firebaseUid: 'uid_shared_99',
+      email: 'old.staff@meesho.com',
+      fullName: 'Existing UID Staff',
+      role: 'SUPPORT_AGENT',
+      permissions: ['orders', 'returns', 'support'],
+      status: 'ACTIVE',
+      isVerified: true,
+      createdAt: new Date('2026-01-10T00:00:00Z'),
+      updatedAt: new Date('2026-01-10T00:00:00Z'),
+    });
+
+    // Corresponding ADMIN profile has the same id ('uid_shared_99') but a mismatched email
+    state.profiles.set('uid_shared_99', {
+      id: 'uid_shared_99',
+      email: 'new.email@meesho.com',
+      fullName: 'New Email Admin',
+      role: 'ADMIN',
+      isActive: true,
+      createdAt: new Date('2026-01-11T00:00:00Z'),
+    });
+
+    // 1. getStaffList must match by email OR firebaseUid and NOT throw P2002 500
+    const listRes = await request('GET', '/admin-staff', { token: adminToken });
+    assert.equal(listRes.status, 200);
+    assert.ok(listRes.body.data.some((s) => s.firebaseUid === 'uid_shared_99'));
+
+    // 2. createStaffMember with mismatched email resolving to existing firebaseUid returns 400 (not 500 P2002)
+    const createConflictRes = await request('POST', '/admin-staff', {
+      token: adminToken,
+      body: {
+        email: 'new.email@meesho.com',
+        fullName: 'Conflict Staff',
+        role: 'FINANCE_OFFICER',
+      },
+    });
+    assert.equal(createConflictRes.status, 400);
+    assert.equal(createConflictRes.body.success, false);
+  });
+});
+
+test('Fix Round 1 - adminFinance.getFinanceOverview async commissionRate === 0, flashSale validation, configStore epoch/P2002 & sendLoginOtp guard', async () => {
+  const configStore = await import('../src/utils/configStore.util.js');
+  configStore.clearConfigCache();
+
+  // 1. configStore.util upsertIdempotent P2002 fallback & writeGeneration monotonic cache epoch
+  let slowReadFinish = null;
+  const slowReadStarted = new Promise((resolve) => {
+    slowReadFinish = resolve;
+  });
+  let findUniqueCount = 0;
+  let dbCommission = 0;
+  const raceDelegate = {
+    findUnique: async () => {
+      findUniqueCount += 1;
+      if (findUniqueCount === 1) {
+        // First slow read returns stale value AFTER concurrent write completes
+        await slowReadStarted;
+        return { id: 'default', commissionRate: 0, minPayoutThreshold: 500 };
+      }
+      return { id: 'default', commissionRate: dbCommission, minPayoutThreshold: 900 };
+    },
+    upsert: async ({ update, create }) => {
+      if (update && update.commissionRate !== undefined) {
+        dbCommission = update.commissionRate;
+      }
+      return {
+        id: 'default',
+        commissionRate: dbCommission,
+        minPayoutThreshold: update?.minPayoutThreshold ?? create?.minPayoutThreshold ?? 900,
+      };
+    },
+  };
+  const racePrisma = { platformSettingsConfig: raceDelegate };
+
+  const slowReadPromise = configStore.getPlatformSettingsConfig(racePrisma);
+  // Wait a microtask so slowReadPromise is blocked inside findUnique #1
+  await Promise.resolve();
+  await configStore.updatePlatformSettingsConfig(
+    { commissionRate: 4, minPayoutThreshold: 900 },
+    racePrisma
+  );
+  slowReadFinish();
+  await slowReadPromise;
+
+  // Next read MUST NOT return stale cached commissionRate: 0 from slowReadPromise
+  const freshAfterRace = await configStore.getPlatformSettingsConfig(racePrisma);
+  assert.equal(freshAfterRace.commissionRate, 4);
+
+  // P2002 fallback inside upsertIdempotent via findUnique
+  const p2002Delegate = {
+    findUnique: async () => null,
+    upsert: async () => {
+      const err = new Error('Unique constraint');
+      err.code = 'P2002';
+      p2002Delegate.findUnique = async () => ({ id: 'default', commissionRate: 0, minPayoutThreshold: 500 });
+      throw err;
+    },
+  };
+  const seededAfterP2002 = await configStore.getPlatformSettingsConfig({
+    platformSettingsConfig: p2002Delegate,
+  });
+  assert.equal(seededAfterP2002.commissionRate, 0);
+
+  // 2. buildFlashSaleUpdatePayload validation
+  const baseSale = configStore.getDefaultFlashSaleConfig();
+  assert.ok(buildFlashSaleUpdatePayload(baseSale, { minDiscount: 12.5 }).error);
+  assert.ok(buildFlashSaleUpdatePayload(baseSale, { minDiscount: -1 }).error);
+  assert.ok(buildFlashSaleUpdatePayload(baseSale, { minDiscount: 101 }).error);
+  assert.ok(buildFlashSaleUpdatePayload(baseSale, { minDiscount: '   ' }).error);
+  assert.ok(buildFlashSaleUpdatePayload(baseSale, { title: 12345 }).error);
+  assert.ok(buildFlashSaleUpdatePayload(baseSale, { status: { invalid: true } }).error);
+
+  const validFlash = buildFlashSaleUpdatePayload(baseSale, {
+    title: '  Weekend Sale  ',
+    minDiscount: 0,
+    featuredProductIds: [' prod_1 ', '', '   ', null, 99, 'prod_2'],
+  }, { trimStrings: true });
+  assert.equal(validFlash.error, undefined);
+  assert.equal(validFlash.payload.title, 'Weekend Sale');
+  assert.equal(validFlash.payload.minDiscount, 0);
+  assert.deepEqual(validFlash.payload.featuredProductIds, ['prod_1', 'prod_2']);
+
+  // 3. adminFinance.getFinanceOverview reads commissionRate === 0 asynchronously & sendLoginOtp guards undefined body
+  await withMockApp(async ({ state, request, tokenFor }) => {
+    const adminToken = tokenFor('admin_1', 'ADMIN');
+    state.orders.push({ id: 'ord_fin_1', totalAmount: 10000, paymentStatus: 'PAID' });
+
+    let finStatus = 200;
+    let finBody = null;
+    await getFinanceOverview(
+      { query: {} },
+      {
+        status(code) {
+          finStatus = code;
+          return this;
+        },
+        json(payload) {
+          finBody = payload;
+          return this;
+        },
+      }
+    );
+    assert.equal(finStatus, 200);
+    assert.equal(finBody.success, true);
+    assert.equal(finBody.stats.grossMarketplaceVolume, 10000);
+    assert.equal(finBody.stats.platformCommissions, 1250);
+
+    // Flash sale HTTP route rejects float/negative minDiscount with 400
+    const floatFlashRes = await request('PUT', '/admin-flash-sale', {
+      token: adminToken,
+      body: { minDiscount: 15.5 },
+    });
+    assert.equal(floatFlashRes.status, 400);
+
+    const negFlashRes = await request('PUT', '/admin-flash-sale', {
+      token: adminToken,
+      body: { minDiscount: -5 },
+    });
+    assert.equal(negFlashRes.status, 400);
+
+    // sendLoginOtp guards undefined req.body cleanly with 400
+    let otpStatus = 200;
+    let otpBody = null;
+    await sendLoginOtp(
+      { body: undefined },
+      {
+        status(code) {
+          otpStatus = code;
+          return this;
+        },
+        json(payload) {
+          otpBody = payload;
+          return this;
+        },
+      }
+    );
+    assert.equal(otpStatus, 400);
+    assert.ok(otpBody.error);
   });
 });

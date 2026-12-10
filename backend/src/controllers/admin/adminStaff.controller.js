@@ -74,32 +74,45 @@ export const getStaffList = async (req, res) => {
     for (const adminUser of dbAdmins) {
       if (!adminUser.email) continue;
       const cleanEmail = adminUser.email.trim().toLowerCase();
-      const existing = staffList.find((s) => s.email?.toLowerCase() === cleanEmail);
+      const existing = staffList.find(
+        (s) =>
+          s.email?.toLowerCase() === cleanEmail ||
+          (adminUser.id && s.firebaseUid === adminUser.id) ||
+          s.firebaseUid === cleanEmail
+      );
       const isMaster = cleanEmail === 'sakshamshrivastava2811@gmail.com';
 
       if (!existing) {
-        await prisma.staffRoleConfig.upsert({
-          where: { email: cleanEmail },
-          update: {},
-          create: {
-            id: 'staff_' + adminUser.id,
-            firebaseUid: adminUser.id,
-            email: cleanEmail,
-            fullName: isMaster
-              ? 'Saksham Shrivastava'
-              : adminUser.fullName || 'Registered Admin',
-            role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
-            permissions: isMaster ? ['ALL'] : [],
-            status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
-            isVerified: isMaster,
-            createdAt: adminUser.createdAt ? new Date(adminUser.createdAt) : new Date(),
-            createdBy: 'Database Sync (Admin Registration)',
-          },
-        });
-        hasChanges = true;
+        try {
+          await prisma.staffRoleConfig.upsert({
+            where: { email: cleanEmail },
+            update: {},
+            create: {
+              id: 'staff_' + adminUser.id,
+              firebaseUid: adminUser.id,
+              email: cleanEmail,
+              fullName: isMaster
+                ? 'Saksham Shrivastava'
+                : adminUser.fullName || 'Registered Admin',
+              role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
+              permissions: isMaster ? ['ALL'] : [],
+              status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
+              isVerified: isMaster,
+              createdAt: adminUser.createdAt ? new Date(adminUser.createdAt) : new Date(),
+              createdBy: 'Database Sync (Admin Registration)',
+            },
+          });
+          hasChanges = true;
+        } catch (syncErr) {
+          if (syncErr?.code !== 'P2002') throw syncErr;
+          console.warn('Skipped duplicate StaffRoleConfig sync for', cleanEmail);
+        }
       } else {
         const patch = {};
-        if (!existing.firebaseUid && adminUser.id) {
+        const uidAlreadyUsed =
+          adminUser.id &&
+          staffList.some((s) => s.id !== existing.id && s.firebaseUid === adminUser.id);
+        if (!existing.firebaseUid && adminUser.id && !uidAlreadyUsed) {
           patch.firebaseUid = adminUser.id;
         }
         if (
@@ -117,11 +130,16 @@ export const getStaffList = async (req, res) => {
           patch.fullName = 'Saksham Shrivastava';
         }
         if (Object.keys(patch).length > 0) {
-          await prisma.staffRoleConfig.update({
-            where: { id: existing.id },
-            data: patch,
-          });
-          hasChanges = true;
+          try {
+            await prisma.staffRoleConfig.update({
+              where: { id: existing.id },
+              data: patch,
+            });
+            hasChanges = true;
+          } catch (updErr) {
+            if (updErr?.code !== 'P2002') throw updErr;
+            console.warn('Skipped conflicting StaffRoleConfig update for', existing.id);
+          }
         }
       }
     }
@@ -137,6 +155,12 @@ export const getStaffList = async (req, res) => {
       data: staffList.map(normalizeStaffRecord),
     });
   } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({
+        success: false,
+        message: 'Staff member with this email or Firebase UID already exists.',
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -206,7 +230,32 @@ export const createStaffMember = async (req, res) => {
       console.warn('[StaffController] Firebase auth user provisioning warning:', fbErr.message);
     }
 
-    if (firebaseUid) {
+    let existingProfile = null;
+    if (!firebaseUid) {
+      existingProfile = await prisma.profile.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      });
+      if (existingProfile) {
+        firebaseUid = existingProfile.id;
+      }
+    }
+
+    const staffConflict = await prisma.staffRoleConfig.findFirst({
+      where: firebaseUid
+        ? { OR: [{ email: cleanEmail }, { firebaseUid }] }
+        : { email: cleanEmail },
+    });
+    if (staffConflict) {
+      return res.status(400).json({
+        success: false,
+        message:
+          staffConflict.email?.toLowerCase() === cleanEmail
+            ? `Staff member with email "${cleanEmail}" already exists.`
+            : `Staff member with Firebase UID "${firebaseUid}" already exists.`,
+      });
+    }
+
+    if (firebaseUid && !existingProfile) {
       await prisma.profile.upsert({
         where: { id: firebaseUid },
         update: {
@@ -223,17 +272,11 @@ export const createStaffMember = async (req, res) => {
           isActive: true,
         },
       });
-    } else {
-      const existingProfile = await prisma.profile.findFirst({
-        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+    } else if (existingProfile) {
+      await prisma.profile.update({
+        where: { id: existingProfile.id },
+        data: { role: 'ADMIN', fullName: fullName.trim(), isActive: true },
       });
-      if (existingProfile) {
-        await prisma.profile.update({
-          where: { id: existingProfile.id },
-          data: { role: 'ADMIN', fullName: fullName.trim(), isActive: true },
-        });
-        firebaseUid = existingProfile.id;
-      }
     }
 
     const newStaff = await prisma.staffRoleConfig.create({
@@ -265,6 +308,12 @@ export const createStaffMember = async (req, res) => {
       data: normalizeStaffRecord(newStaff),
     });
   } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({
+        success: false,
+        message: 'Staff member with this email or Firebase UID already exists.',
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -366,6 +415,12 @@ export const updateStaffMember = async (req, res) => {
       data: normalizeStaffRecord(updated),
     });
   } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({
+        success: false,
+        message: 'Staff member with this email or Firebase UID already exists.',
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -424,6 +479,12 @@ export const verifyStaffMember = async (req, res) => {
       data: normalizeStaffRecord(updated),
     });
   } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({
+        success: false,
+        message: 'Staff member with this email or Firebase UID already exists.',
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -459,6 +520,12 @@ export const deleteStaffMember = async (req, res) => {
       message: `Staff member "${target.fullName}" removed successfully.`,
     });
   } catch (error) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({
+        success: false,
+        message: 'Staff member with this email or Firebase UID already exists.',
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };

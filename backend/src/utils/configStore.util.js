@@ -45,10 +45,24 @@ export const DEFAULT_STAFF_ROLES = Object.freeze([
 // Cache keyed per Prisma delegate instance to avoid cross-test / DI cache bleed
 let settingsCache = new WeakMap();
 let flashSaleCache = new WeakMap();
+let settingsWriteGeneration = new WeakMap();
+let flashSaleWriteGeneration = new WeakMap();
+
+function getWriteGeneration(genMap, delegate) {
+  return genMap.get(delegate) || 0;
+}
+
+function bumpWriteGeneration(genMap, delegate) {
+  const next = getWriteGeneration(genMap, delegate) + 1;
+  genMap.set(delegate, next);
+  return next;
+}
 
 export function clearConfigCache() {
   settingsCache = new WeakMap();
   flashSaleCache = new WeakMap();
+  settingsWriteGeneration = new WeakMap();
+  flashSaleWriteGeneration = new WeakMap();
 }
 
 function resolveClient(prismaClient) {
@@ -56,14 +70,22 @@ function resolveClient(prismaClient) {
 }
 
 async function upsertIdempotent(delegate, where, createData, updateData = {}) {
-  if (typeof delegate.upsert === 'function') {
-    return delegate.upsert({
-      where,
-      update: updateData,
-      create: createData,
-    });
+  try {
+    if (typeof delegate.upsert === 'function') {
+      return await delegate.upsert({
+        where,
+        update: updateData,
+        create: createData,
+      });
+    }
+    return await delegate.create({ data: createData });
+  } catch (error) {
+    if (error?.code === 'P2002' && typeof delegate.findUnique === 'function') {
+      const existing = await delegate.findUnique({ where });
+      if (existing) return existing;
+    }
+    throw error;
   }
-  return delegate.create({ data: createData });
 }
 
 function normalizePlatformSettings(row) {
@@ -114,6 +136,7 @@ export async function getPlatformSettingsConfig(
     }
   }
 
+  const startGeneration = getWriteGeneration(settingsWriteGeneration, delegate);
   let row = await delegate.findUnique({
     where: { id: DEFAULT_PLATFORM_SETTINGS.id },
   });
@@ -128,7 +151,9 @@ export async function getPlatformSettingsConfig(
   }
 
   const normalized = normalizePlatformSettings(row);
-  settingsCache.set(delegate, { value: normalized, ts: now });
+  if (getWriteGeneration(settingsWriteGeneration, delegate) === startGeneration) {
+    settingsCache.set(delegate, { value: normalized, ts: Date.now() });
+  }
   return { ...normalized };
 }
 
@@ -180,6 +205,7 @@ export async function updatePlatformSettingsConfig(updates = {}, prismaClient = 
     updatedBy: updates.updatedBy || current.updatedBy || 'Admin',
   };
 
+  bumpWriteGeneration(settingsWriteGeneration, delegate);
   settingsCache.delete(delegate);
 
   const row = await upsertIdempotent(
@@ -189,6 +215,7 @@ export async function updatePlatformSettingsConfig(updates = {}, prismaClient = 
     merged
   );
 
+  bumpWriteGeneration(settingsWriteGeneration, delegate);
   settingsCache.delete(delegate);
   return normalizePlatformSettings(row);
 }
@@ -290,6 +317,7 @@ export async function readFlashSaleConfig(
     }
   }
 
+  const startGeneration = getWriteGeneration(flashSaleWriteGeneration, delegate);
   let row = await delegate.findUnique({
     where: { id: DEFAULT_FLASH_SALE_BASE.id },
   });
@@ -319,7 +347,9 @@ export async function readFlashSaleConfig(
   }
 
   const normalized = normalizeFlashSale(row);
-  flashSaleCache.set(delegate, { value: normalized, ts: Date.now() });
+  if (getWriteGeneration(flashSaleWriteGeneration, delegate) === startGeneration) {
+    flashSaleCache.set(delegate, { value: normalized, ts: Date.now() });
+  }
   return {
     ...normalized,
     featuredProductIds: [...normalized.featuredProductIds],
@@ -339,6 +369,7 @@ export async function writeFlashSaleConfig(updates = {}, prismaClient = prisma) 
   const dbData = toFlashSaleDbData(updates);
   const { id: _id, ...updateFields } = dbData;
 
+  bumpWriteGeneration(flashSaleWriteGeneration, delegate);
   flashSaleCache.delete(delegate);
 
   const row = await upsertIdempotent(
@@ -348,6 +379,7 @@ export async function writeFlashSaleConfig(updates = {}, prismaClient = prisma) 
     updateFields
   );
 
+  bumpWriteGeneration(flashSaleWriteGeneration, delegate);
   flashSaleCache.delete(delegate);
   return normalizeFlashSale(row);
 }

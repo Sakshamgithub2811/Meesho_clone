@@ -478,10 +478,10 @@ export const resolveSpfClaim = async (req, res) => {
       return res.status(404).json({ success: false, message: 'SPF claim not found' });
     }
 
-    if (existing.status === 'APPROVED' && isApprove) {
+    if (existing.status === 'APPROVED') {
       return res.status(400).json({
         success: false,
-        message: 'This SPF claim has already been approved and reimbursed.',
+        message: 'Approved SPF claims cannot be modified or re-processed.',
       });
     }
 
@@ -505,35 +505,23 @@ export const resolveSpfClaim = async (req, res) => {
         : 'Claim rejected after unboxing evidence review.');
 
     await prisma.$transaction(async (tx) => {
-      if (isApprove && typeof tx.storeSpfClaim.updateMany === 'function') {
-        const claimGuard = await tx.storeSpfClaim.updateMany({
-          where: {
-            id,
-            status: { not: 'APPROVED' },
-          },
-          data: {
-            status: finalStatus,
-            claimAmount: creditAmount,
-            compensationUtr: cleanUtr,
-            reviewerNotes: finalNotes,
-          },
-        });
-        if (!claimGuard || claimGuard.count === 0) {
-          throw new HttpSpfClaimError(
-            400,
-            'This SPF claim has already been approved and reimbursed.'
-          );
-        }
-      } else {
-        await tx.storeSpfClaim.update({
-          where: { id },
-          data: {
-            status: finalStatus,
-            claimAmount: creditAmount,
-            compensationUtr: cleanUtr,
-            reviewerNotes: finalNotes,
-          },
-        });
+      const claimGuard = await tx.storeSpfClaim.updateMany({
+        where: {
+          id: existing.id,
+          status: { not: 'APPROVED' },
+        },
+        data: {
+          status: finalStatus,
+          claimAmount: creditAmount,
+          compensationUtr: cleanUtr,
+          reviewerNotes: finalNotes,
+        },
+      });
+      if (!claimGuard || claimGuard.count === 0) {
+        throw new HttpSpfClaimError(
+          400,
+          'Approved SPF claims cannot be modified or re-processed.'
+        );
       }
 
       if (isApprove && existing.storeId && creditAmount > 0) {

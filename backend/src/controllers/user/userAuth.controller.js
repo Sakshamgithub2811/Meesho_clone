@@ -221,8 +221,8 @@ export const loginUser = async (req, res) => {
 // 4. SEND LOGIN OTP TO USER EMAIL
 export const sendLoginOtp = async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email) {
+    const { email } = req.body || {};
+    if (!email || typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ error: "Email address is required" });
     }
 
