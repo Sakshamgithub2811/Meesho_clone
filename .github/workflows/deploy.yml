@@ -41,7 +41,7 @@ jobs:
           printf 'BACKEND_ENV_B64=%s\nFRONTEND_ENV_B64=%s\n' "$BACKEND_ENV_B64" "$FRONTEND_ENV_B64" >> "$GITHUB_ENV"
 
       - name: Deploy to VPS via SSH
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         env:
           RELEASE_SHA: ${{ github.sha }}
         with:

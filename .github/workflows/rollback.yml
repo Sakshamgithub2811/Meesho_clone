@@ -37,7 +37,7 @@ jobs:
           printf 'BACKEND_ENV_B64=%s\nFRONTEND_ENV_B64=%s\n' "$BACKEND_ENV_B64" "$FRONTEND_ENV_B64" >> "$GITHUB_ENV"
 
       - name: Execute Rollback on VPS
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         env:
           ROLLBACK_REF: ${{ inputs.target_ref }}
         with:
