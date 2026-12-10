@@ -1219,7 +1219,7 @@ test('verifySupplier & verifySupplierSse: impersonation isolation, parent owner 
     path.resolve(__dirname, '../src/routes/supplier.routes.js'),
     'utf8'
   );
-  const sseMount = "router.get('/orders/live-stream', verifySupplierSse, streamSupplierOrders)";
+  const sseMount = "router.get('/orders/live-stream', verifySupplierSse, requireSupplierPermission('orders'), streamSupplierOrders)";
   const restMount = 'router.use(verifySupplier)';
   const sseIdx = supplierRoutesSrc.indexOf(sseMount);
   const restIdx = supplierRoutesSrc.indexOf(restMount);

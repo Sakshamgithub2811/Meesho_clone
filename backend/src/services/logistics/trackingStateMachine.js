@@ -1,4 +1,9 @@
 import prisma from '../../config/prisma.js';
+import {
+  resolveOrderAffiliateSettlement,
+  awardReferralBonusOnDeliveryInTx,
+  clawbackAffiliateMarginInTx,
+} from '../../utils/affiliateSettlement.util.js';
 
 // Strict directed state graph
 export const ALLOWED_STATUS_TRANSITIONS = {
@@ -51,15 +56,23 @@ export function isValidTransition(currentStatus, targetStatus) {
  * Synchronizes parent Order status and shippingAddress JSON
  */
 export async function syncShipmentToParentOrder(tx, shipment, targetStatus) {
+  const db = tx || prisma;
   const isReverseShipment = Boolean(shipment.isReverse || shipment.shipmentType === 'REVERSE_PICKUP');
   const mappedOrderStatus = isReverseShipment && targetStatus === 'PICKUP_SCHEDULED'
     ? 'RETURN_REQUESTED'
     : LOGISTICS_TO_ORDER_STATUS_MAP[targetStatus];
   if (!mappedOrderStatus || !shipment.orderId) return;
 
-  const currentOrder = await tx.order.findUnique({
+  const currentOrder = await db.order.findUnique({
     where: { id: shipment.orderId },
-    select: { id: true, shippingAddress: true, paymentMethod: true, paymentStatus: true },
+    select: {
+      id: true,
+      userId: true,
+      orderStatus: true,
+      shippingAddress: true,
+      paymentMethod: true,
+      paymentStatus: true,
+    },
   });
 
   if (!currentOrder) return;
@@ -84,11 +97,18 @@ export async function syncShipmentToParentOrder(tx, shipment, targetStatus) {
     shippingAddress: updatedAddress,
   };
 
+  const isAlreadyRefunded =
+    currentOrder.orderStatus === 'REFUNDED' && targetStatus === 'RETURNED_TO_WAREHOUSE';
+
   if (isReverseShipment) {
     if (targetStatus === 'RETURNED_TO_WAREHOUSE') {
-      updateData.orderStatus = 'RETURNED';
+      if (!isAlreadyRefunded) {
+        updateData.orderStatus = 'RETURNED';
+      }
     } else if (['PICKUP_SCHEDULED', 'PICKED_UP', 'IN_TRANSIT_RETURN', 'QC_REJECTED'].includes(targetStatus)) {
-      updateData.orderStatus = 'RETURN_REQUESTED';
+      if (currentOrder.orderStatus !== 'REFUNDED') {
+        updateData.orderStatus = 'RETURN_REQUESTED';
+      }
     }
   } else if (targetStatus === 'PICKED_UP' || targetStatus === 'IN_TRANSIT') {
     updateData.orderStatus = 'SHIPPED';
@@ -100,13 +120,23 @@ export async function syncShipmentToParentOrder(tx, shipment, targetStatus) {
       updateData.paymentStatus = 'PAID';
     }
   } else if (targetStatus === 'RETURNED_TO_WAREHOUSE') {
-    updateData.orderStatus = 'RETURNED';
+    if (!isAlreadyRefunded) {
+      updateData.orderStatus = 'RETURNED';
+    }
   } else if (targetStatus === 'CANCELLED') {
     updateData.orderStatus = 'CANCELLED';
   }
 
-  await tx.order.update({
+  const updatedOrder = await db.order.update({
     where: { id: shipment.orderId },
     data: updateData,
   });
+
+  if (updateData.orderStatus === 'DELIVERED') {
+    const orderForSettlement = updatedOrder?.id ? updatedOrder : shipment.orderId;
+    await resolveOrderAffiliateSettlement(db, orderForSettlement);
+    await awardReferralBonusOnDeliveryInTx(db, orderForSettlement);
+  } else if (updateData.orderStatus === 'CANCELLED' || updateData.orderStatus === 'RETURNED') {
+    await clawbackAffiliateMarginInTx(db, updatedOrder?.id || shipment.orderId);
+  }
 }

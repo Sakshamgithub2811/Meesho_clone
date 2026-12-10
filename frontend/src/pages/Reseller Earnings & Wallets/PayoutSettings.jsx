@@ -74,17 +74,21 @@ export default function PayoutSettings() {
 
     try {
       const headers = await getPayoutAuthHeaders(true);
-      await fetch(`${API_V1_BASE}/auth/payout-settings`, {
+      const res = await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
           bankDetails: updated
         })
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.message || errData?.error || `Request failed (${res.status})`);
+      }
       showToast("Bank account saved to database! ✅");
     } catch (err) {
       console.error('Error saving bank details to DB:', err);
-      showToast("Bank account updated!");
+      showToast(err.message || "Failed to save bank account.");
     }
   };
 
@@ -101,36 +105,45 @@ export default function PayoutSettings() {
 
     try {
       const headers = await getPayoutAuthHeaders(true);
-      await fetch(`${API_V1_BASE}/auth/payout-settings`, {
+      const res = await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
           upiList: updatedList
         })
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.message || errData?.error || `Request failed (${res.status})`);
+      }
       showToast("UPI ID linked & saved to database! ✅");
     } catch (err) {
       console.error('Error saving UPI to DB:', err);
-      showToast("UPI ID linked & verified!");
+      showToast(err.message || "Failed to save UPI ID.");
     }
   };
 
   const handleDeleteUpi = async (id) => {
     const updatedList = upiList.filter(u => u.id !== id);
     setUpiList(updatedList);
-    showToast("UPI ID removed.");
 
     try {
       const headers = await getPayoutAuthHeaders(true);
-      await fetch(`${API_V1_BASE}/auth/payout-settings`, {
+      const res = await fetch(`${API_V1_BASE}/auth/payout-settings`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
           upiList: updatedList
         })
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.message || errData?.error || `Request failed (${res.status})`);
+      }
+      showToast("UPI ID removed.");
     } catch (err) {
       console.error('Error removing UPI in DB:', err);
+      showToast(err.message || "Failed to remove UPI ID.");
     }
   };
 

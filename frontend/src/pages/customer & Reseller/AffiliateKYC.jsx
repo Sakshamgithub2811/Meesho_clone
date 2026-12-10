@@ -4,7 +4,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import BankAutocompleteSelect from '../../components/BankAutocompleteSelect';
 import { INDIAN_STATES } from '../../utils/indianStates';
-import { getStoredCustomer } from '../../services/customerAuthService';
+import { getStoredCustomer, resolveClientAuthToken } from '../../services/customerAuthService';
 import { getStoredAffiliate } from '../../services/affiliateAuthService';
 import { auth } from '../../utils/firebase';
 import { addNotification } from '../../services/notificationService';
@@ -111,12 +111,16 @@ export default function AffiliateKYC({ onNavigate }) {
         const curPhone = currentUser?.phone;
 
         if (curId || curEmail || curPhone) {
-          const queryParams = [];
-          if (curId) queryParams.push(`userId=${encodeURIComponent(curId)}`);
-          if (curEmail) queryParams.push(`email=${encodeURIComponent(curEmail)}`);
-          if (curPhone) queryParams.push(`phone=${encodeURIComponent(curPhone)}`);
+          const token = await resolveClientAuthToken();
+          if (token) {
+            const queryParams = [];
+            if (curId) queryParams.push(`userId=${encodeURIComponent(curId)}`);
+            if (curEmail) queryParams.push(`email=${encodeURIComponent(curEmail)}`);
+            if (curPhone) queryParams.push(`phone=${encodeURIComponent(curPhone)}`);
 
-          const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status?${queryParams.join('&')}`);
+            const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status?${queryParams.join('&')}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
           if (res.ok) {
             const data = await res.json();
             if (isMounted && data?.application) {
@@ -149,6 +153,7 @@ export default function AffiliateKYC({ onNavigate }) {
               }
               return;
             }
+          }
           }
         }
 
@@ -363,9 +368,13 @@ export default function AffiliateKYC({ onNavigate }) {
 
       };
 
+      const token = await resolveClientAuthToken();
       const res = await fetch(`${API_V1_BASE}/admin-kyc/submit-affiliate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify(payload)
       });
       const data = await res.json();

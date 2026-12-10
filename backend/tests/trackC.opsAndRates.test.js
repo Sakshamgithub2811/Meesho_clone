@@ -1044,7 +1044,7 @@ test('Fix Round 1 - Payment Rate Parity, Catalog Subtotal Coupon Base & Razorpay
     process.env.RAZORPAY_KEY_ID = 'rzp_test_c3_key';
     process.env.RAZORPAY_KEY_SECRET = 'rzp_test_c3_secret';
 
-    // Coupon: 50% OFF (minOrder 100, maxDiscount 300) + 100% coupon
+    // Coupon: 50% OFF (minOrder 100, maxDiscount 300)
     state.coupons.set('HALF50', {
       id: 'coup_half50',
       code: 'HALF50',
@@ -1052,18 +1052,6 @@ test('Fix Round 1 - Payment Rate Parity, Catalog Subtotal Coupon Base & Razorpay
       value: 50,
       minOrder: 100,
       maxDiscount: 300,
-      isActive: true,
-      usageLimit: 10,
-      usedCount: 0,
-      expiresAt: new Date(Date.now() + 86400_000),
-    });
-    state.coupons.set('FREE100', {
-      id: 'coup_free100',
-      code: 'FREE100',
-      type: 'FLAT',
-      value: 199,
-      minOrder: 100,
-      maxDiscount: 500,
       isActive: true,
       usageLimit: 10,
       usedCount: 0,

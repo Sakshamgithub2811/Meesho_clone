@@ -10,9 +10,9 @@ import {
 
 const router = Router();
 
-// Customer Support Ticket creation & retrieval (Open / User level)
-router.post('/create', createSupportTicket);
-router.get('/my-tickets', getMySupportTickets);
+// Authenticated Customer / Partner Support Ticket creation & retrieval
+router.post('/create', verifyAuth, createSupportTicket);
+router.get('/my-tickets', verifyAuth, getMySupportTickets);
 
 // All Support Desk endpoints require authentication and ADMIN role
 router.get('/', verifyAuth, authorizeRole('ADMIN'), getAllSupportTickets);

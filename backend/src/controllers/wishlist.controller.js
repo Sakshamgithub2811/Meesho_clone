@@ -1,42 +1,19 @@
 import prisma from '../config/prisma.js';
-
-const getUserId = (req) => {
-  return (
-    req.user?.id ||
-    req.headers['x-user-id'] ||
-    req.headers['x-customer-id'] ||
-    req.headers['x-affiliate-id'] ||
-    req.headers['x-reseller-id'] ||
-    req.query.userId ||
-    'guest_customer'
-  );
-};
-
-const ensureProfile = async (userId) => {
-  if (!userId) return null;
-  try {
-    return await prisma.profile.upsert({
-      where: { id: userId },
-      update: {},
-      create: {
-        id: userId,
-        fullName: 'Customer',
-        email: `${userId}@customer.meesho`,
-        role: 'CUSTOMER'
-      }
-    });
-  } catch (err) {
-    if (err.code === 'P2002') {
-      return await prisma.profile.findUnique({ where: { id: userId } });
-    }
-    throw err;
-  }
-};
+import {
+  requireAuthenticatedUser,
+  ensureAuthenticatedProfile,
+} from '../middlewares/ownership.middleware.js';
 
 export const getWishlist = async (req, res) => {
   try {
-    const userId = getUserId(req);
-    await ensureProfile(userId);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    });
 
     const items = await prisma.wishlistItem.findMany({
       where: { userId },
@@ -67,8 +44,14 @@ export const getWishlist = async (req, res) => {
 
 export const toggleWishlist = async (req, res) => {
   try {
-    const userId = getUserId(req);
-    await ensureProfile(userId);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    });
 
     const { productId } = req.body;
     if (!productId) {
@@ -138,7 +121,8 @@ export const toggleWishlist = async (req, res) => {
 
 export const removeFromWishlist = async (req, res) => {
   try {
-    const userId = getUserId(req);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
     const { productId } = req.params;
 
     await prisma.wishlistItem.deleteMany({

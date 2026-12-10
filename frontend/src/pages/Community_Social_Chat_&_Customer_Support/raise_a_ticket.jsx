@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import AppBottomNav from '../../components/AppBottomNav';
-import { getOrders, getAuthHeaders } from '../../services/ecommerceService';
+import { getOrders, resolveAuthHeaders } from '../../services/ecommerceService';
 import { getAffiliateApp } from '../../services/affiliateSessionStore';
 import { API_V1_BASE } from '../../config/apiConfig';
 
@@ -18,10 +18,12 @@ export function RaiseATicket({ onNavigate, onBack }) {
   // Fetch real user tickets directly from PostgreSQL database
   useEffect(() => {
     let isMounted = true;
-    fetch(`${API_V1_BASE}/admin-support/my-tickets`, {
-      headers: getAuthHeaders(),
-    })
-      .then((res) => (res.ok ? res.json() : null))
+    resolveAuthHeaders()
+      .then((headers) => {
+        if (!headers.Authorization) return null;
+        return fetch(`${API_V1_BASE}/admin-support/my-tickets`, { headers });
+      })
+      .then((res) => (res && res.ok ? res.json() : null))
       .then((data) => {
         if (isMounted && data?.data && Array.isArray(data.data)) {
           const mapped = data.data.map((t) => ({
@@ -99,9 +101,10 @@ export function RaiseATicket({ onNavigate, onBack }) {
         : 'Other Concerns';
 
     try {
+      const headers = await resolveAuthHeaders();
       const res = await fetch(`${API_V1_BASE}/admin-support/create`, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers,
         body: JSON.stringify({
           subject: subject.trim(),
           description: description.trim(),

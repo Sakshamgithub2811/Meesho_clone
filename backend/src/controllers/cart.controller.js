@@ -146,11 +146,26 @@ export const updateCartItem = async (req, res) => {
     if (quantity !== undefined) data.quantity = Math.max(1, parseInt(quantity, 10) || 1);
     if (size !== undefined) data.size = size;
 
-    const updated = await prisma.cartItem.update({
-      where: { id },
-      data,
-      include: { product: true }
-    });
+    let updated;
+    if (typeof prisma.cartItem.updateMany === 'function') {
+      const upd = await prisma.cartItem.updateMany({
+        where: { id, userId },
+        data,
+      });
+      if (!upd || upd.count === 0) {
+        return res.status(403).json({ success: false, message: 'Unauthorized to update this cart item' });
+      }
+      updated = await prisma.cartItem.findUnique({
+        where: { id },
+        include: { product: true },
+      });
+    } else {
+      updated = await prisma.cartItem.update({
+        where: { id },
+        data,
+        include: { product: true }
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -180,9 +195,18 @@ export const removeFromCart = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Unauthorized to delete this cart item' });
     }
 
-    await prisma.cartItem.delete({
-      where: { id }
-    });
+    if (typeof prisma.cartItem.deleteMany === 'function') {
+      const del = await prisma.cartItem.deleteMany({
+        where: { id, userId },
+      });
+      if (!del || del.count === 0) {
+        return res.status(403).json({ success: false, message: 'Unauthorized to delete this cart item' });
+      }
+    } else {
+      await prisma.cartItem.delete({
+        where: { id }
+      });
+    }
 
     return res.status(200).json({
       success: true,

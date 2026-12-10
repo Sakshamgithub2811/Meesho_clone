@@ -1,4 +1,5 @@
 import prisma from '../config/prisma.js';
+import { requireAuthenticatedUser } from '../middlewares/ownership.middleware.js';
 
 /**
  * Helper to get or generate user's permanent unique referral code
@@ -47,7 +48,8 @@ const getOrCreateReferralCode = async (user) => {
  */
 export const getReferralStats = async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'] || req.headers['x-customer-id'] || req.query.userId;
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
     let clientOrigin = process.env.FRONTEND_URL || 'https://meesho.digitalsabkuch.com';
     try {
       if (req.headers.origin) {
@@ -56,13 +58,6 @@ export const getReferralStats = async (req, res) => {
         clientOrigin = new URL(req.headers.referer).origin;
       }
     } catch (_) {}
-
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Authentication required to view referral stats'
-      });
-    }
 
     const user = await prisma.profile.findUnique({
       where: { id: userId },
@@ -200,9 +195,11 @@ export const getReferralStats = async (req, res) => {
  */
 export const applyReferralCode = async (req, res) => {
   try {
-    const { code, userId } = req.body;
-    if (!code || !userId) {
-      return res.status(400).json({ success: false, message: 'Code and userId are required' });
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+    const { code } = req.body || {};
+    if (!code) {
+      return res.status(400).json({ success: false, message: 'Code is required' });
     }
 
     const cleanCode = code.trim().toUpperCase();

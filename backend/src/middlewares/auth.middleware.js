@@ -2,6 +2,7 @@ import prisma from '../config/prisma.js';
 import {
   authenticateRequestToken,
   buildVerifiedFallbackUser,
+  verifyAdminStaffGate,
   sendAuthError,
 } from '../utils/tokenVerifier.util.js';
 import { normalizeRole, getEffectiveRoles } from './ownership.middleware.js';
@@ -66,6 +67,15 @@ export function createAuthMiddleware(deps = {}) {
           success: false,
           error: 'Your account has been deactivated by administrator. Please contact customer support.',
           code: 'ACCOUNT_DEACTIVATED',
+        });
+      }
+
+      const staffGate = await verifyAdminStaffGate(prismaClient, profile, verified);
+      if (!staffGate.allowed) {
+        return res.status(403).json({
+          success: false,
+          error: staffGate.error,
+          code: staffGate.code,
         });
       }
 

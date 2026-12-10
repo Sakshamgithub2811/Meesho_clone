@@ -50,7 +50,6 @@ export const subscribeNewsletter = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to subscribe to newsletter',
-      error: error.message,
     });
   }
 };
@@ -62,14 +61,32 @@ export const subscribeNewsletter = async (req, res) => {
 export const getNewsletterSubscribers = async (req, res) => {
   try {
     const activeOnly = String(req.query?.activeOnly || '').toLowerCase() === 'true';
-    const subscribers = await prisma.newsletterSubscriber.findMany({
-      ...(activeOnly ? { where: { isActive: true } } : {}),
-      orderBy: { subscribedAt: 'desc' },
-    });
+    const page = Math.max(1, parseInt(req.query?.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query?.limit, 10) || 50));
+    const skip = (page - 1) * limit;
+    const where = activeOnly ? { isActive: true } : undefined;
+
+    const [subscribers, total] = await Promise.all([
+      prisma.newsletterSubscriber.findMany({
+        ...(where ? { where } : {}),
+        orderBy: { subscribedAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      typeof prisma.newsletterSubscriber.count === 'function'
+        ? prisma.newsletterSubscriber.count(where ? { where } : undefined)
+        : Promise.resolve(0),
+    ]);
+
+    const resolvedTotal = total || subscribers.length;
 
     return res.status(200).json({
       success: true,
       count: subscribers.length,
+      total: resolvedTotal,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(resolvedTotal / limit)),
       activeCount: subscribers.filter((s) => s.isActive).length,
       subscribers,
     });
@@ -78,7 +95,6 @@ export const getNewsletterSubscribers = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to retrieve newsletter subscribers',
-      error: error.message,
     });
   }
 };

@@ -5,6 +5,7 @@ import {
   uploadMultipleImages,
   deleteImage
 } from '../controllers/upload.controller.js';
+import { verifyAuth } from '../middlewares/auth.middleware.js';
 
 // Memory storage keeps uploaded files in RAM as Buffer instead of writing to disk
 const upload = multer({
@@ -39,16 +40,16 @@ const multipleUploadMiddleware = (req, res, next) => {
 
 // 1. Single file upload endpoint (used by Banners, Categories, Avatars, KYC)
 // POST /api/v1/upload (or /api/v1/upload/single)
-router.post('/', singleUploadMiddleware, uploadSingleImage);
-router.post('/single', singleUploadMiddleware, uploadSingleImage);
+router.post('/', verifyAuth, singleUploadMiddleware, uploadSingleImage);
+router.post('/single', verifyAuth, singleUploadMiddleware, uploadSingleImage);
 
 // 2. Multiple files upload endpoint (used by Supplier Add Product, Customer Reviews)
 // POST /api/v1/upload/multiple
-router.post('/multiple', multipleUploadMiddleware, uploadMultipleImages);
+router.post('/multiple', verifyAuth, multipleUploadMiddleware, uploadMultipleImages);
 
 // 3. Delete file endpoint
 // DELETE /api/v1/upload
-router.delete('/', deleteImage);
+router.delete('/', verifyAuth, deleteImage);
 
 export default router;
 

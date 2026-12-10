@@ -147,6 +147,93 @@ async function releaseWarehouseStockInTx(tx, warehouseId, items = []) {
   }
 }
 
+export async function cancelOrderShipmentsAndReleaseStockInTx(
+  tx,
+  orderId,
+  { reason = '', items = null } = {}
+) {
+  const orderShipments = tx?.logisticsShipment?.findMany
+    ? await tx.logisticsShipment.findMany({
+        where: { orderId, isDeleted: false },
+        include: { items: true, warehouse: true },
+      })
+    : [];
+  const forwardShipments = (orderShipments || []).filter(
+    (s) => s && !s.isDeleted && !s.isReverse && (!s.shipmentType || s.shipmentType === 'FORWARD')
+  );
+
+  for (const shipment of forwardShipments) {
+    if (shipment.status === 'CANCELLED') continue;
+    if (shipment.status === 'DELIVERED') {
+      throw new HttpOrderError(
+        400,
+        'Delivered orders cannot be cancelled. You can request a return or exchange instead.'
+      );
+    }
+    if (shipment.status === 'OUT_FOR_DELIVERY' || !isValidTransition(shipment.status, 'CANCELLED')) {
+      throw new HttpOrderError(
+        400,
+        `Order cannot be cancelled because shipment ${shipment.shipmentNumber || shipment.id} is already ${shipment.status}.`
+      );
+    }
+  }
+
+  let fallbackReleased = false;
+  for (const shipment of forwardShipments) {
+    if (shipment.status === 'CANCELLED') continue;
+
+    if (typeof tx.logisticsShipment?.updateMany === 'function') {
+      const upd = await tx.logisticsShipment.updateMany({
+        where: { id: shipment.id, status: shipment.status },
+        data: { status: 'CANCELLED' },
+      });
+      if (!upd || upd.count === 0) {
+        throw new HttpOrderError(
+          409,
+          `Shipment ${shipment.shipmentNumber || shipment.id} changed status concurrently and could not be cancelled.`
+        );
+      }
+    } else if (typeof tx.logisticsShipment?.update === 'function') {
+      await tx.logisticsShipment.update({
+        where: { id: shipment.id },
+        data: { status: 'CANCELLED' },
+      });
+    }
+
+    if (tx.shipmentTrackingEvent?.create) {
+      await tx.shipmentTrackingEvent.create({
+        data: {
+          shipmentId: shipment.id,
+          status: 'CANCELLED',
+          eventName: 'SHIPMENT_CANCELLED',
+          location: shipment.warehouse?.city
+            ? `${shipment.warehouse.city}${shipment.warehouse.state ? `, ${shipment.warehouse.state}` : ''}`
+            : 'Fulfillment Hub',
+          description: `Shipment cancelled upon order cancellation${reason ? ` (${reason})` : ''}.`,
+          source: 'SYSTEM',
+        },
+      });
+    }
+
+    const hasShipmentItems = Array.isArray(shipment.items) && shipment.items.length > 0;
+    if (hasShipmentItems) {
+      await releaseWarehouseStockInTx(tx, shipment.warehouseId, shipment.items);
+    } else if (!fallbackReleased && Array.isArray(items) && items.length > 0) {
+      fallbackReleased = true;
+      await releaseWarehouseStockInTx(tx, shipment.warehouseId, items);
+    }
+  }
+
+  if (tx?.deliveryTask?.updateMany) {
+    await tx.deliveryTask.updateMany({
+      where: { orderId },
+      data: { status: 'CANCELLED' },
+    });
+  }
+
+  return forwardShipments;
+}
+
 export const createOrder = async (req, res) => {
   try {
     const userId = requireAuthenticatedUser(req, res);
@@ -160,16 +247,21 @@ export const createOrder = async (req, res) => {
       referralCode
     } = req.body;
 
-    // Validate and sanitize payment method to match Prisma PaymentMethod enum: COD, UPI, CARD, NETBANKING, WALLET
+    // Enforce strict payment method boundary: online gateway methods must verify via Razorpay /payments/verify
     const rawMethod = (paymentMethod || 'COD').toString().toUpperCase().trim();
-    let validPaymentMethod = 'COD';
-    if (['COD', 'UPI', 'CARD', 'NETBANKING', 'WALLET'].includes(rawMethod)) {
-      validPaymentMethod = rawMethod;
-    } else if (rawMethod === 'ONLINE' || rawMethod === 'RAZORPAY') {
-      validPaymentMethod = 'UPI';
-    } else {
-      validPaymentMethod = 'COD';
+    if (['UPI', 'CARD', 'NETBANKING', 'ONLINE', 'RAZORPAY', 'PREPAID'].includes(rawMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Online prepaid orders must be verified via /api/v1/payments/verify',
+      });
     }
+    if (!['COD', 'WALLET'].includes(rawMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: `Unsupported paymentMethod '${rawMethod}'. Allowed: COD, WALLET`,
+      });
+    }
+    const validPaymentMethod = rawMethod;
 
     if (!items || !items.length) {
       return res.status(400).json({ success: false, message: 'Order items are required' });
@@ -274,11 +366,17 @@ export const createOrder = async (req, res) => {
     }
 
     let finalOrderTotal = authoritativeTotal;
-    if (couponCode) {
-      const rawDiscount = Number(await calculateCouponDiscount(couponCode, catalogSubtotal)) || 0;
+    const cleanCouponCode = typeof couponCode === 'string' && couponCode.trim() ? couponCode.trim().toUpperCase() : '';
+    let dbCoupon = null;
+    if (cleanCouponCode) {
+      if (prisma.coupon?.findUnique) {
+        dbCoupon = await prisma.coupon.findUnique({ where: { code: cleanCouponCode } });
+      }
+      const rawDiscount = Number(await calculateCouponDiscount(cleanCouponCode, catalogSubtotal)) || 0;
       const discount = Math.min(catalogSubtotal, Math.max(0, rawDiscount));
       finalOrderTotal = Math.max(0, authoritativeTotal - discount);
     }
+    const isDbCoupon = Boolean(dbCoupon) || Boolean(cleanCouponCode && !prisma.coupon?.findUnique);
 
     const totalItemQty = validatedItems.reduce((sum, it) => sum + (it.quantity || 1), 0);
     const shippingQuote = await calculateServerShippingQuote(prisma, {
@@ -287,14 +385,8 @@ export const createOrder = async (req, res) => {
       weightKg: Math.max(0.5, totalItemQty * 0.5),
       paymentMethod: validPaymentMethod,
     });
-    finalOrderTotal = Math.max(0, Math.round((finalOrderTotal + shippingQuote.shippingFee) * 100) / 100);
-    parsedShippingAddress = {
-      ...parsedShippingAddress,
-      shippingFee: shippingQuote.shippingFee,
-      shippingQuoteSource: shippingQuote.source,
-    };
 
-    // Resolve affiliate referral attribution before transaction so metadata persists with order
+    // Resolve affiliate referral attribution & charge directMargin before finalizing order total
     const cleanRef = typeof referralCode === 'string' && referralCode.trim() ? referralCode.trim().toUpperCase() : '';
     const calculatedMargin = validatedItems.reduce((acc, it) => {
       const baseP = parseFloat(productMap.get(it.productId)?.price || 0);
@@ -305,24 +397,35 @@ export const createOrder = async (req, res) => {
     const directMargin = Number.isFinite(rawDirectMargin) && rawDirectMargin > 0
       ? Math.min(rawDirectMargin, authoritativeTotal)
       : 0;
-    const commissionAmount = Math.round(Math.max(0, calculatedMargin, directMargin));
 
     let affiliateProfile = null;
     if (cleanRef) {
       affiliateProfile = await findAffiliateByReferralCode(prisma, cleanRef, userId);
-      if (affiliateProfile) {
-        parsedShippingAddress = {
-          ...parsedShippingAddress,
-          referralCode: cleanRef,
-          affiliateId: affiliateProfile.id,
-          ...(commissionAmount > 0 ? { resellerMargin: commissionAmount } : {}),
-        };
-      }
     }
 
-    // Atomic transaction: require & consume COD OTP token, decrement stock, create order, clear cart, settle prepaid margin
+    const extraDirectMargin = calculatedMargin === 0 && directMargin > 0 && cleanRef && affiliateProfile ? directMargin : 0;
+    const commissionAmount = affiliateProfile ? Math.round(Math.max(0, calculatedMargin, directMargin)) : 0;
+
+    finalOrderTotal = Math.max(
+      0,
+      Math.round((finalOrderTotal + shippingQuote.shippingFee + extraDirectMargin) * 100) / 100
+    );
+    parsedShippingAddress = {
+      ...parsedShippingAddress,
+      shippingFee: shippingQuote.shippingFee,
+      shippingQuoteSource: shippingQuote.source,
+      ...(affiliateProfile
+        ? {
+            referralCode: cleanRef,
+            affiliateId: affiliateProfile.id,
+            ...(commissionAmount > 0 ? { resellerMargin: commissionAmount } : {}),
+          }
+        : {}),
+    };
+
+    // Atomic transaction: require & consume COD OTP token / debit WALLET, decrement stock, guard coupon, create order, clear cart
     const order = await prisma.$transaction(async (tx) => {
-      // 0. Mandatory atomic single-use COD verification consumption
+      // 0. Mandatory atomic single-use COD verification consumption or atomic WALLET debit
       const otpModel = tx.codOtpVerification || prisma.codOtpVerification;
       const rawProvidedToken = req.body.codVerificationToken ?? req.body.verificationToken ?? req.body.codOtpToken;
       const providedCodToken = typeof rawProvidedToken === 'string' ? rawProvidedToken.trim() : '';
@@ -344,6 +447,29 @@ export const createOrder = async (req, res) => {
         if (!consumed || consumed.count === 0) {
           throw new HttpOrderError(400, 'Invalid, expired, or already used COD verification token.');
         }
+      }
+
+      let walletPaid = false;
+      let debitedWalletId = null;
+      if (validPaymentMethod === 'WALLET') {
+        if (!Number.isFinite(finalOrderTotal) || finalOrderTotal <= 0) {
+          throw new HttpOrderError(400, 'Wallet order total must be greater than zero.');
+        }
+        const userWallet = tx.wallet?.findUnique
+          ? await tx.wallet.findUnique({ where: { userId } })
+          : null;
+        if (!userWallet || typeof tx.wallet?.updateMany !== 'function') {
+          throw new HttpOrderError(400, 'Insufficient wallet balance to complete this order.');
+        }
+        const debitRes = await tx.wallet.updateMany({
+          where: { id: userWallet.id, balance: { gte: finalOrderTotal } },
+          data: { balance: { decrement: finalOrderTotal } },
+        });
+        if (!debitRes || debitRes.count === 0) {
+          throw new HttpOrderError(400, 'Insufficient wallet balance to complete this order.');
+        }
+        walletPaid = true;
+        debitedWalletId = userWallet.id;
       }
 
       // 1. Atomic conditional inventory decrement
@@ -369,14 +495,43 @@ export const createOrder = async (req, res) => {
         }
       }
 
-      // 2. Create the order with verified pricing
+      // 2. Atomic conditional coupon usage guard & increment
+      if (cleanCouponCode && isDbCoupon && tx.coupon?.updateMany) {
+        const now = new Date();
+        const currentCoupon = tx.coupon.findUnique
+          ? await tx.coupon.findUnique({ where: { code: cleanCouponCode } })
+          : dbCoupon;
+        if (!currentCoupon) {
+          throw new HttpOrderError(400, `Coupon "${cleanCouponCode}" is no longer available.`);
+        }
+        const couponWhere = {
+          code: cleanCouponCode,
+          isActive: true,
+          ...(currentCoupon.expiresAt ? { expiresAt: { gt: now } } : {}),
+          ...(currentCoupon.usageLimit !== null && currentCoupon.usageLimit !== undefined
+            ? { usedCount: { lt: currentCoupon.usageLimit } }
+            : {}),
+        };
+        const couponUpdate = await tx.coupon.updateMany({
+          where: couponWhere,
+          data: { usedCount: { increment: 1 } },
+        });
+        if (!couponUpdate || couponUpdate.count === 0) {
+          throw new HttpOrderError(
+            400,
+            `Coupon "${cleanCouponCode}" has expired, is inactive, or has reached its usage limit.`
+          );
+        }
+      }
+
+      // 3. Create the order with verified pricing & payment status
       const newOrder = await tx.order.create({
         data: {
           userId,
           totalAmount: finalOrderTotal,
           shippingAddress: parsedShippingAddress,
           paymentMethod: validPaymentMethod,
-          paymentStatus: validPaymentMethod === 'COD' ? 'PENDING' : 'PAID',
+          paymentStatus: validPaymentMethod === 'WALLET' && walletPaid ? 'PAID' : 'PENDING',
           orderStatus: 'ORDERED',
           items: {
             create: validatedItems.map(item => ({
@@ -398,18 +553,22 @@ export const createOrder = async (req, res) => {
         }
       });
 
-      // 3. Clear cart for this user atomically
+      if (walletPaid && debitedWalletId && tx.walletTransaction?.create) {
+        await tx.walletTransaction.create({
+          data: {
+            walletId: debitedWalletId,
+            orderId: newOrder.id,
+            amount: finalOrderTotal,
+            type: 'debit',
+            description: `Wallet Payment for Order #${newOrder.id.slice(-6).toUpperCase()}`,
+          },
+        });
+      }
+
+      // 4. Clear cart for this user atomically
       await tx.cartItem.deleteMany({
         where: { userId }
       });
-
-      // 4. Increment coupon usage count if applied
-      if (couponCode && tx.coupon?.updateMany) {
-        await tx.coupon.updateMany({
-          where: { code: couponCode.trim().toUpperCase() },
-          data: { usedCount: { increment: 1 } }
-        });
-      }
 
       // 5. Record Referral attribution; NEVER credit affiliate margin for unpaid COD orders
       if (affiliateProfile && affiliateProfile.id !== userId) {
@@ -619,7 +778,10 @@ export const cancelOrder = async (req, res) => {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      const fresh = await tx.order.findUnique({ where: { id } });
+      const fresh = await tx.order.findUnique({
+        where: { id },
+        include: { items: { include: { product: true } } },
+      });
       if (!fresh) {
         throw new HttpOrderError(404, 'Order not found');
       }
@@ -633,32 +795,11 @@ export const cancelOrder = async (req, res) => {
         throw new HttpOrderError(400, 'Order is already cancelled');
       }
 
-      // Inspect linked forward LogisticsShipments before mutating order
-      const orderShipments = tx.logisticsShipment?.findMany
-        ? await tx.logisticsShipment.findMany({
-            where: { orderId: id, isDeleted: false },
-            include: { items: true, warehouse: true },
-          })
-        : [];
-      const forwardShipments = (orderShipments || []).filter(
-        (s) => s && !s.isDeleted && !s.isReverse && (!s.shipmentType || s.shipmentType === 'FORWARD')
-      );
-
-      for (const shipment of forwardShipments) {
-        if (shipment.status === 'CANCELLED') continue;
-        if (shipment.status === 'DELIVERED') {
-          throw new HttpOrderError(
-            400,
-            'Delivered orders cannot be cancelled. You can request a return or exchange instead.'
-          );
-        }
-        if (shipment.status === 'OUT_FOR_DELIVERY' || !isValidTransition(shipment.status, 'CANCELLED')) {
-          throw new HttpOrderError(
-            400,
-            `Order cannot be cancelled because shipment ${shipment.shipmentNumber || shipment.id} is already ${shipment.status}.`
-          );
-        }
-      }
+      // Guard and cancel un-dispatched forward shipments, log tracking events, release reserved warehouse stock BEFORE mutating order
+      const forwardShipments = await cancelOrderShipmentsAndReleaseStockInTx(tx, id, {
+        reason,
+        items: fresh.items || [],
+      });
 
       const cancelledOrder = await tx.order.update({
         where: { id },
@@ -683,53 +824,6 @@ export const cancelOrder = async (req, res) => {
         });
       }
 
-      // Cancel un-dispatched forward shipments, log tracking event, and release reserved warehouse stock
-      let fallbackReleased = false;
-      for (const shipment of forwardShipments) {
-        if (shipment.status === 'CANCELLED') continue;
-
-        if (typeof tx.logisticsShipment?.updateMany === 'function') {
-          const upd = await tx.logisticsShipment.updateMany({
-            where: { id: shipment.id, status: shipment.status },
-            data: { status: 'CANCELLED' },
-          });
-          if (!upd || upd.count === 0) {
-            throw new HttpOrderError(
-              409,
-              `Shipment ${shipment.shipmentNumber || shipment.id} changed status concurrently and could not be cancelled.`
-            );
-          }
-        } else if (typeof tx.logisticsShipment?.update === 'function') {
-          await tx.logisticsShipment.update({
-            where: { id: shipment.id },
-            data: { status: 'CANCELLED' },
-          });
-        }
-
-        if (tx.shipmentTrackingEvent?.create) {
-          await tx.shipmentTrackingEvent.create({
-            data: {
-              shipmentId: shipment.id,
-              status: 'CANCELLED',
-              eventName: 'SHIPMENT_CANCELLED',
-              location: shipment.warehouse?.city
-                ? `${shipment.warehouse.city}${shipment.warehouse.state ? `, ${shipment.warehouse.state}` : ''}`
-                : 'Fulfillment Hub',
-              description: `Shipment cancelled upon order cancellation${reason ? ` (${reason})` : ''}.`,
-              source: 'SYSTEM',
-            },
-          });
-        }
-
-        const hasShipmentItems = Array.isArray(shipment.items) && shipment.items.length > 0;
-        if (hasShipmentItems) {
-          await releaseWarehouseStockInTx(tx, shipment.warehouseId, shipment.items);
-        } else if (!fallbackReleased) {
-          fallbackReleased = true;
-          await releaseWarehouseStockInTx(tx, shipment.warehouseId, cancelledOrder.items || []);
-        }
-      }
-
       // If order was PAID (online/wallet), automatically refund to User's Wallet atomically
       if (fresh.paymentStatus === 'PAID') {
         const userWallet = await ensureWalletInTx(tx, fresh.userId);
@@ -750,14 +844,6 @@ export const cancelOrder = async (req, res) => {
 
       // Idempotent atomic clawback of any previously credited affiliate margin for this order
       await clawbackAffiliateMarginInTx(tx, fresh.id);
-
-      // Cancel delivery task if one was assigned
-      if (tx.deliveryTask?.updateMany) {
-        await tx.deliveryTask.updateMany({
-          where: { orderId: id },
-          data: { status: 'CANCELLED' }
-        });
-      }
 
       const updatedShipments = tx.logisticsShipment?.findMany
         ? await tx.logisticsShipment.findMany({

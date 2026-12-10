@@ -508,14 +508,16 @@ export function assertConsumerPortalRole(res, profile, portalName = 'this portal
 export function resolveOptionalActorId(req) {
   const authId = getAuthenticatedUserId(req);
   if (authId) return authId;
-  return (
-    req?.headers?.['x-user-id'] ||
-    req?.headers?.['x-customer-id'] ||
-    req?.headers?.['x-affiliate-id'] ||
-    req?.headers?.['x-reseller-id'] ||
-    req?.query?.userId ||
-    'guest_customer'
-  );
+  const candidate =
+    req?.headers?.['x-user-id'] ??
+    req?.headers?.['x-customer-id'] ??
+    req?.headers?.['x-affiliate-id'] ??
+    req?.headers?.['x-reseller-id'] ??
+    req?.query?.userId;
+  if (typeof candidate === 'string' && /^guest_[A-Za-z0-9_-]{4,64}$/.test(candidate.trim())) {
+    return candidate.trim();
+  }
+  return 'guest_customer';
 }
 
 /**

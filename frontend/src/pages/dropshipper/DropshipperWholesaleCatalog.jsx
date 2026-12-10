@@ -124,6 +124,19 @@ export default function DropshipperWholesaleCatalog() {
   const [selectedProductIds, setSelectedProductIds] = useState([]);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 
+  // Filter & Sort Logic
+  const filteredProducts = useMemo(
+    () =>
+      filterAndSortWholesaleProducts(
+        products,
+        searchQuery,
+        selectedCategory,
+        priceFilter,
+        sortBy
+      ),
+    [products, searchQuery, selectedCategory, priceFilter, sortBy]
+  );
+
   // Selection management helpers
   const toggleSelectProduct = (productId) => {
     setSelectedProductIds((prev) =>
@@ -190,15 +203,6 @@ export default function DropshipperWholesaleCatalog() {
       setLoading(false);
     }
   };
-
-  // 2. Filter & Sort Logic
-  const filteredProducts = filterAndSortWholesaleProducts(
-    products,
-    searchQuery,
-    selectedCategory,
-    priceFilter,
-    sortBy
-  );
 
   // 3. Dynamic Margin Computation using active Dropshipper Rules (3-Tier Hierarchy)
   // Priority 1: Product-Specific Custom Override -> Priority 2: Category Override -> Priority 3: Global Strategy

@@ -11,14 +11,14 @@ import {
 
 const router = Router();
 
-// Public / Creator Desk routes for Affiliate KYC
-router.post('/submit-affiliate', submitAffiliateKyc);
-router.get('/affiliate-status', getAffiliateKycStatus);
-router.get('/affiliates', getAllAffiliateKyc);
+// Authenticated Creator Desk routes for Affiliate KYC (identity strictly bound to req.user.id)
+router.post('/submit-affiliate', verifyAuth, submitAffiliateKyc);
+router.get('/affiliate-status', verifyAuth, getAffiliateKycStatus);
+router.get('/affiliates', verifyAuth, authorizeRole('ADMIN'), getAllAffiliateKyc);
 
 // Admin KYC management endpoints
-router.get('/', getAllKycApplications);
-router.get('/:id', getKycDetails);
-router.put('/:id/status', updateKycStatus);
+router.get('/', verifyAuth, authorizeRole('ADMIN'), getAllKycApplications);
+router.get('/:id', verifyAuth, authorizeRole('ADMIN'), getKycDetails);
+router.put('/:id/status', verifyAuth, authorizeRole('ADMIN'), updateKycStatus);
 
 export default router;

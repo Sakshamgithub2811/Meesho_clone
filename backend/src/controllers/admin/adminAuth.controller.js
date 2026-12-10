@@ -35,11 +35,14 @@ export const registerAdmin = async (req, res) => {
       return res.status(400).json({ error: 'User already registered with this email' });
     }
 
+    const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
+
     profile = await prisma.profile.create({
       data: {
         id: firebaseUid,
         email: cleanEmail,
-        role: 'ADMIN',
+        role: isMaster ? 'ADMIN' : 'CUSTOMER',
+        isActive: isMaster,
         fullName: fullName || 'New Admin',
       },
     });
@@ -52,7 +55,6 @@ export const registerAdmin = async (req, res) => {
         ],
       },
     });
-    const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
 
     if (!existingStaff && prisma.staffRoleConfig?.upsert) {
       const newStaff = await prisma.staffRoleConfig.upsert({

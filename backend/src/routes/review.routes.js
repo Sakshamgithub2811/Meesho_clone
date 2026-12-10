@@ -5,6 +5,7 @@ import {
   checkCanReview,
   voteHelpfulReview
 } from '../controllers/review.controller.js';
+import { verifyAuth } from '../middlewares/auth.middleware.js';
 
 const router = Router();
 
@@ -12,13 +13,13 @@ const router = Router();
 router.get('/product/:productId', getProductReviews);
 
 // Check if current user can review this product
-router.get('/can-review/:productId', checkCanReview);
+router.get('/can-review/:productId', verifyAuth, checkCanReview);
 
 // Toggle helpful upvote on a review
-router.post('/:id/helpful', voteHelpfulReview);
+router.post('/:id/helpful', verifyAuth, voteHelpfulReview);
 
 // Create or update review (requires delivered order)
-router.post('/', createReview);
+router.post('/', verifyAuth, createReview);
 
 export default router;
 

@@ -2569,14 +2569,28 @@ export const bulkUpdateOrderStatus = async (req, res, next) => {
         });
         const parentStatus = deriveAggregateOrderStatus(allItems);
 
-        await tx.order.update({
+        const updatedOrder = await tx.order.update({
           where: { id: ord.id },
           data: {
             orderStatus: parentStatus,
             shippingAddress: shipping,
             ...(parentStatus === 'DELIVERED' ? { paymentStatus: 'PAID' } : {}),
           },
+          include: {
+            items: {
+              include: { product: true },
+            },
+          },
         });
+
+        const settlementOrder = updatedOrder?.items ? updatedOrder : { ...ord, ...updatedOrder, orderStatus: parentStatus, shippingAddress: shipping };
+
+        if (parentStatus === 'DELIVERED') {
+          await resolveOrderAffiliateSettlement(tx, settlementOrder);
+          await awardReferralBonusOnDeliveryInTx(tx, settlementOrder);
+        } else if (['CANCELLED', 'RETURNED', 'REFUNDED'].includes(parentStatus)) {
+          await clawbackAffiliateMarginInTx(tx, ord.id);
+        }
       });
 
       updatedCount++;
@@ -2769,6 +2783,11 @@ export const getSupplierReturns = async (req, res, next) => {
  */
 export const updateReturnStatus = async (req, res, next) => {
   try {
+    const supplierId = req.supplierId || req.user?.id;
+    if (!supplierId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
+    }
+
     const { id } = req.params;
     const { status, disputeReason } = req.body;
 
@@ -2778,10 +2797,16 @@ export const updateReturnStatus = async (req, res, next) => {
 
     const cleanId = typeof id === 'string' && id.startsWith('ret_') ? id.replace('ret_', '') : id;
 
-    // Try finding ReturnRequest by id or orderId
+    // Try finding ReturnRequest by exact id, stripped id, or orderId
     let returnReq = await prisma.returnRequest.findUnique({
-      where: { id: cleanId },
+      where: { id },
     }).catch(() => null);
+
+    if (!returnReq && cleanId !== id) {
+      returnReq = await prisma.returnRequest.findUnique({
+        where: { id: cleanId },
+      }).catch(() => null);
+    }
 
     if (!returnReq) {
       returnReq = await prisma.returnRequest.findUnique({
@@ -2790,16 +2815,40 @@ export const updateReturnStatus = async (req, res, next) => {
     }
 
     // Check if cleanId is an orderItemId
-    let orderItemId = null;
+    let resolvedOrderId = returnReq?.orderId || null;
     if (!returnReq) {
       const item = await prisma.orderItem.findUnique({
         where: { id: cleanId },
         include: { order: { include: { returnRequest: true } } },
       }).catch(() => null);
       if (item) {
-        orderItemId = item.id;
-        returnReq = item.order?.returnRequest;
+        resolvedOrderId = item.orderId || item.order?.id || null;
+        returnReq = item.order?.returnRequest || null;
       }
+    }
+
+    const targetOrderId = returnReq?.orderId || resolvedOrderId || cleanId;
+    const order = await prisma.order.findUnique({
+      where: { id: targetOrderId },
+      include: {
+        items: {
+          include: {
+            product: { select: { supplierId: true } },
+          },
+        },
+      },
+    }).catch(() => null);
+
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Return record not found' });
+    }
+
+    const ownsAnyItem = Array.isArray(order.items) && order.items.some((i) => i.product?.supplierId === supplierId);
+    if (!ownsAnyItem) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You do not have permission to update returns for this order',
+      });
     }
 
     const normalizedStatus = status.toLowerCase();
@@ -2815,7 +2864,6 @@ export const updateReturnStatus = async (req, res, next) => {
         data: updateData,
       });
 
-      // Update OrderItem itemStatus and aggregate Order status
       const itemStatusMap = {
         approved: 'RETURN_APPROVED',
         refunded: 'RETURNED',
@@ -2825,13 +2873,16 @@ export const updateReturnStatus = async (req, res, next) => {
       const newItemStatus = itemStatusMap[normalizedStatus] || 'RETURNED';
 
       await prisma.orderItem.updateMany({
-        where: { orderId: returnReq.orderId },
+        where: { orderId: order.id, product: { supplierId } },
         data: { itemStatus: newItemStatus },
       }).catch(() => null);
 
+      const allItems = await prisma.orderItem.findMany({ where: { orderId: order.id } }).catch(() => []);
+      const aggregateStatus = allItems.length > 0 ? deriveAggregateOrderStatus(allItems) : newItemStatus;
+
       await prisma.order.update({
-        where: { id: returnReq.orderId },
-        data: { orderStatus: newItemStatus },
+        where: { id: order.id },
+        data: { orderStatus: aggregateStatus },
       }).catch(() => null);
 
       return res.status(200).json({
@@ -2841,39 +2892,26 @@ export const updateReturnStatus = async (req, res, next) => {
       });
     }
 
-    // Fallback: update Order directly if ReturnRequest record doesn't exist
-    const order = await prisma.order.findUnique({ where: { id: cleanId } }).catch(() => null);
-    if (order) {
-      const newStatus = status.toUpperCase();
-      const updatedOrder = await prisma.order.update({
-        where: { id: order.id },
-        data: { orderStatus: newStatus },
-      });
-      await prisma.orderItem.updateMany({
-        where: { orderId: order.id },
-        data: { itemStatus: newStatus },
-      }).catch(() => null);
+    // Fallback: update supplier's OrderItems and aggregate Order status when ReturnRequest record doesn't exist
+    const newStatus = status.toUpperCase();
+    await prisma.orderItem.updateMany({
+      where: { orderId: order.id, product: { supplierId } },
+      data: { itemStatus: newStatus },
+    }).catch(() => null);
 
-      return res.status(200).json({
-        success: true,
-        message: `Order return status updated to ${status}`,
-        data: updatedOrder,
-      });
-    }
+    const allItems = await prisma.orderItem.findMany({ where: { orderId: order.id } }).catch(() => []);
+    const aggregateStatus = allItems.length > 0 ? deriveAggregateOrderStatus(allItems) : newStatus;
 
-    if (orderItemId) {
-      await prisma.orderItem.update({
-        where: { id: orderItemId },
-        data: { itemStatus: status.toUpperCase() },
-      }).catch(() => null);
+    const updatedOrder = await prisma.order.update({
+      where: { id: order.id },
+      data: { orderStatus: aggregateStatus },
+    });
 
-      return res.status(200).json({
-        success: true,
-        message: `Return item status updated to ${status}`,
-      });
-    }
-
-    return res.status(404).json({ success: false, message: 'Return record not found' });
+    return res.status(200).json({
+      success: true,
+      message: `Order return status updated to ${status}`,
+      data: updatedOrder,
+    });
   } catch (error) {
     next(error);
   }
@@ -2930,6 +2968,42 @@ export const submitSpfClaim = async (req, res, next) => {
 
     if (!orderId) {
       return res.status(400).json({ success: false, error: 'Order ID is required to file an SPF claim' });
+    }
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        items: {
+          include: {
+            product: { select: { supplierId: true } },
+          },
+        },
+      },
+    });
+    if (!order) {
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
+    const ownsAnyItem = Array.isArray(order.items) && order.items.some((i) => i.product?.supplierId === supplierId);
+    if (!ownsAnyItem) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You do not own any items in this order',
+      });
+    }
+
+    if (returnRequestId) {
+      const retReq = await prisma.returnRequest.findUnique({
+        where: { id: returnRequestId },
+      });
+      if (!retReq) {
+        return res.status(404).json({ success: false, error: 'Return request not found' });
+      }
+      if (retReq.orderId !== orderId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Return request does not belong to the specified order',
+        });
+      }
     }
 
     const claimId = `spf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
-import { getOrders, getAuthHeaders } from '../../services/ecommerceService';
+import { getOrders, resolveAuthHeaders } from '../../services/ecommerceService';
 import { API_V1_BASE } from '../../config/apiConfig';
 
 const CATEGORIES = [
@@ -321,9 +321,10 @@ export function SupportCenter({ onNavigate }) {
 
     setIsSubmittingTicket(true);
     try {
+      const headers = await resolveAuthHeaders();
       const res = await fetch(`${API_V1_BASE}/admin-support/create`, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers,
         body: JSON.stringify({
           subject: ticketIssue,
           category: ticketIssue,

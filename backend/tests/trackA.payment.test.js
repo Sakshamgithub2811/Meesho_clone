@@ -174,7 +174,7 @@ function createMockPaymentEnv({
     cartItems: [
       { id: 'cart_1', userId: 'cust_1', productId: 'prod_kurti', quantity: 1, size: 'M', createdAt: new Date() },
       { id: 'cart_2', userId: 'cust_2', productId: 'prod_saree', quantity: 1, size: 'Free', createdAt: new Date() },
-      { id: 'cart_guest', userId: 'guest_abc', productId: 'prod_kurti', quantity: 2, size: 'L', createdAt: new Date() },
+      { id: 'cart_guest', userId: 'guest_abcd', productId: 'prod_kurti', quantity: 2, size: 'L', createdAt: new Date() },
     ],
     addresses: new Map([
       [
@@ -1279,11 +1279,11 @@ test('attachOptionalAuth on /cart & /addresses: honors verified Bearer req.user.
 
       // 4. Unauthenticated guest request (no Authorization header) -> falls back to guest x-user-id cleanly
       const guestCart = await invokeApp(app, 'GET', '/api/v1/cart', {
-        headers: { 'x-user-id': 'guest_abc' },
+        headers: { 'x-user-id': 'guest_abcd' },
       });
       assert.equal(guestCart.status, 200);
       assert.equal(guestCart.body.items.length, 1);
-      assert.equal(guestCart.body.items[0].userId, 'guest_abc');
+      assert.equal(guestCart.body.items[0].userId, 'guest_abcd');
     } finally {
       Object.assign(prisma, saved);
     }

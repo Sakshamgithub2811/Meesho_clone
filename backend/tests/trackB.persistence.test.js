@@ -385,6 +385,7 @@ function createInMemoryPersistenceEnv() {
     },
     order: {
       findMany: async () => state.orders,
+      findUnique: async ({ where }) => state.orders.find((o) => o.id === where?.id) || null,
     },
     notification: {
       create: async ({ data }) => {
@@ -1363,6 +1364,11 @@ test('supplier & adminReturns SPF Claims: Prisma StoreSpfClaim lifecycle, wallet
     const sup2Token = tokenFor('sup_2', 'SUPPLIER');
     const adminToken = tokenFor('admin_1', 'ADMIN');
 
+    state.orders.push(
+      { id: 'ord_1', items: [{ id: 'oi_1', product: { supplierId: 'sup_1' } }] },
+      { id: 'ord_2', items: [{ id: 'oi_2', product: { supplierId: 'sup_2' } }] }
+    );
+
     // 1. Supplier submits SPF claim
     const submitRes = await request('POST', '/supplier/returns/spf-claims', {
       token: supToken,
@@ -1468,6 +1474,12 @@ test('Fix Round 1 - SPF Claim state guards: blocks APPROVED -> REJECT, concurren
   await withMockApp(async ({ state, request, tokenFor }) => {
     const supToken = tokenFor('sup_1', 'SUPPLIER');
     const adminToken = tokenFor('admin_1', 'ADMIN');
+
+    state.orders.push(
+      { id: 'ord_rej_1', items: [{ id: 'oi_rej_1', product: { supplierId: 'sup_1' } }] },
+      { id: 'ord_app_1', items: [{ id: 'oi_app_1', product: { supplierId: 'sup_1' } }] },
+      { id: 'ord_race_1', items: [{ id: 'oi_race_1', product: { supplierId: 'sup_1' } }] }
+    );
 
     // 1. UNDER_REVIEW -> REJECT succeeds cleanly without crediting wallet
     const submitRejectRes = await request('POST', '/supplier/returns/spf-claims', {

@@ -41,6 +41,7 @@ setInterval(() => {
  */
 export const initiateCallBridge = async ({
   orderId,
+  callerId = null,
   driverId = 'driver_default',
   driverPhone = '+919999988888',
   driverName = 'Delivery Rider'
@@ -86,6 +87,7 @@ export const initiateCallBridge = async ({
     const sessionData = {
       sessionId,
       orderId: order?.id || orderId || 'DEMO_ORDER',
+      callerId: callerId || driverId,
       driverId,
       driverName,
       driverPhone,
@@ -198,6 +200,8 @@ export const getCallSession = (sessionIdOrOrderId) => {
   return {
     sessionId: session.sessionId,
     orderId: session.orderId,
+    callerId: session.callerId,
+    driverId: session.driverId,
     customerName: session.customerName,
     maskedCustomerPhone: session.maskedCustomerPhone,
     virtualNumber: session.virtualNumber,

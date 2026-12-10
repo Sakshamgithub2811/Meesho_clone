@@ -1165,8 +1165,8 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
     assert.equal(delivRes2.statusCode, 200);
     assert.equal(state.wallets.get('aff_1').balance, 273, 'Repeated DELIVERED call must never double-credit affiliate margin or referral bonus');
 
-    // Part B: Prepaid order (UPI / PAID) credits affiliate margin -> cancelOrder claws it back atomically
-    const paidRes = createMockRes();
+    // Part B: Direct online gateway paymentMethod ('UPI') is rejected with 400; verified WALLET prepaid order debits atomically, credits affiliate margin, and cancelOrder refunds & claws back atomically
+    const forgedUpiRes = createMockRes();
     await orderController.createOrder(
       {
         user: { id: 'buyer_2', email: 'buyer2@example.com', role: 'CUSTOMER' },
@@ -1175,6 +1175,24 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
           items: [{ productId: 'prod_2', quantity: 1, price: 1200 }],
           shippingAddress: { name: 'Buyer Two', phone: '9222222222', addressLine: 'B', city: 'Pune', state: 'MH', pincode: '411001' },
           paymentMethod: 'UPI',
+          referralCode: 'MSHOPPY4444',
+          marginAmount: 200,
+        },
+      },
+      forgedUpiRes
+    );
+    assert.equal(forgedUpiRes.statusCode, 400);
+
+    state.wallets.set('buyer_2', { id: 'wal_buyer_2', userId: 'buyer_2', balance: 1200, pending: 0 });
+    const paidRes = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_2', email: 'buyer2@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_2', quantity: 1, price: 1200 }],
+          shippingAddress: { name: 'Buyer Two', phone: '9222222222', addressLine: 'B', city: 'Pune', state: 'MH', pincode: '411001' },
+          paymentMethod: 'WALLET',
           referralCode: 'MSHOPPY4444',
           marginAmount: 200,
         },
@@ -1252,6 +1270,7 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
     assert.equal(state.wallets.get('aff_1').balance, 373, 'Repeated delivery must not double-credit Razorpay resellerMargin');
 
     // Part D: Partial-balance clawback clamps wallet balance cleanly at 0 (never negative)
+    state.wallets.set('buyer_3', { id: 'wal_buyer_3', userId: 'buyer_3', balance: 1300, pending: 0 });
     const partialPaidRes = createMockRes();
     await orderController.createOrder(
       {
@@ -1260,7 +1279,7 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
         body: {
           items: [{ productId: 'prod_2', quantity: 1, price: 1300 }],
           shippingAddress: { name: 'Buyer Three', phone: '9333333333', addressLine: 'C', city: 'Nashik', state: 'MH', pincode: '422001' },
-          paymentMethod: 'UPI',
+          paymentMethod: 'WALLET',
           referralCode: 'MSHOPPY4444',
           marginAmount: 300,
         },
@@ -1289,7 +1308,7 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
         body: {
           items: [{ productId: 'prod_1', quantity: 1, price: 620 }],
           shippingAddress: { name: 'Buyer Two', phone: '9222222222', addressLine: 'B', city: 'Pune', state: 'MH', pincode: '411001' },
-          paymentMethod: 'UPI',
+          paymentMethod: 'WALLET',
           referralCode: 'MSHOPPY4444',
           marginAmount: 120,
         },
@@ -1370,6 +1389,7 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
     );
 
     // Supplier marks a prepaid affiliate order CANCELLED -> must claw back credited margin
+    state.wallets.get('buyer_2').balance = 1200;
     const supPaidRes = createMockRes();
     await orderController.createOrder(
       {
@@ -1378,7 +1398,7 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
         body: {
           items: [{ productId: 'prod_1', quantity: 1, price: 600 }],
           shippingAddress: { name: 'B2', phone: '9222222222', addressLine: 'E', city: 'Jaipur', state: 'RJ', pincode: '302001' },
-          paymentMethod: 'UPI',
+          paymentMethod: 'WALLET',
           referralCode: 'MSHOPPY4444',
           marginAmount: 100,
         },

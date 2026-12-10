@@ -2,7 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
-import { useSelector } from 'react-redux';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { toast } from 'sonner';
 import { exportToCsv } from '../../../utils/csvExporter';
 
@@ -27,8 +27,6 @@ const STOCK_OPTIONS = [
 ];
 
 export default function AdminProductsManagement() {
-  const currentUser = useSelector((state) => state.user?.currentUser);
-
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [stats, setStats] = useState({
@@ -95,7 +93,8 @@ export default function AdminProductsManagement() {
 
     try {
       setBulkLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
+      if (!token) return;
       const res = await axios.patch(
         `${API_V1_BASE}/admin-products/bulk-status`,
         { productIds: selectedIds, action, reason },
@@ -136,7 +135,8 @@ export default function AdminProductsManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
+      if (!token) return;
       const params = new URLSearchParams();
 
       if (statusFilter !== 'ALL') params.append('approvalStatus', statusFilter);
@@ -201,7 +201,8 @@ export default function AdminProductsManagement() {
   const handleApproveProduct = async (productId) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
+      if (!token) return;
       const res = await axios.post(
         `${API_V1_BASE}/admin-products/${productId}/approve`,
         {},
@@ -239,7 +240,8 @@ export default function AdminProductsManagement() {
 
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
+      if (!token) return;
       const res = await axios.post(
         `${API_V1_BASE}/admin-products/${productId}/reject`,
         { reason: reason.trim() },
@@ -271,7 +273,8 @@ export default function AdminProductsManagement() {
   const handleUpdateStock = async (productId, newStock) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
+      if (!token) return;
 
       const res = await axios.patch(
         `${API_V1_BASE}/admin-products/${productId}/stock`,
@@ -316,7 +319,8 @@ export default function AdminProductsManagement() {
 
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
+      if (!token) return;
 
       const res = await axios.delete(
         `${API_V1_BASE}/admin-products/${productId}`,

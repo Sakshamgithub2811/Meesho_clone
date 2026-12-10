@@ -594,9 +594,8 @@ export function saveLocalWishlist(items, notify = true) {
 
 // ── Wishlist API (100% PostgreSQL Database Driven for Authenticated Users) ─────────
 export async function getWishlist() {
-  const customerId = getCustomerId();
   const headers = await resolveAuthHeaders();
-  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
+  const isAuthenticated = Boolean(headers.Authorization);
 
   if (isAuthenticated) {
     const res = await fetch(`${API_BASE_URL}/wishlist`, {
@@ -617,9 +616,8 @@ export async function getWishlist() {
 }
 
 export async function toggleWishlist(productId, productData = null) {
-  const customerId = getCustomerId();
   const headers = await resolveAuthHeaders();
-  const isAuthenticated = Boolean(headers.Authorization) || (customerId && !customerId.startsWith('guest_'));
+  const isAuthenticated = Boolean(headers.Authorization);
 
   // 1. Authenticated User: Strictly Database Driven
   if (isAuthenticated) {
@@ -840,6 +838,9 @@ export async function submitReturnRequest(payload) {
 export async function getAddresses() {
   const userId = getCustomerId();
   const headers = await resolveAuthHeaders();
+  if (!headers.Authorization) {
+    return [];
+  }
   const cacheKey = `addresses_${userId}`;
   const cached = getCachedData(cacheKey);
   if (cached) {

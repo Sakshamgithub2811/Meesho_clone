@@ -77,7 +77,7 @@ const router = Router();
 router.get('/categories', getCategories);
 
 // SSE live stream route uses dedicated GET-only query-token middleware before standard REST auth
-router.get('/orders/live-stream', verifySupplierSse, streamSupplierOrders);
+router.get('/orders/live-stream', verifySupplierSse, requireSupplierPermission('orders'), streamSupplierOrders);
 
 // Apply supplier authentication middleware to all protected supplier REST routes
 router.use(verifySupplier);

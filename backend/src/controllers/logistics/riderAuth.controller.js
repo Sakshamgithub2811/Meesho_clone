@@ -161,16 +161,13 @@ export const selfRegisterRider = async (req, res) => {
           fullName: fullName.trim(),
           phone: phone.trim(),
           email: email || undefined,
-          role: 'DRIVER',
-          isActive: true,
         },
         create: {
           id: uid,
           email: email || `${uid}@rider.meesho`,
           fullName: fullName.trim(),
           phone: phone.trim(),
-          role: 'DRIVER',
-          isActive: true,
+          role: 'CUSTOMER',
         },
       });
 
@@ -406,20 +403,38 @@ export const reviewRiderKyc = async (req, res) => {
       }
     }
 
-    const updated = await prisma.logisticsRider.update({
-      where: { id },
-      data: {
-        kycStatus,
-        ...(assignedWarehouseId ? { assignedWarehouseId } : {}),
-        ...(cashLimit !== undefined ? { cashLimit: Number(cashLimit) } : {}),
-        ...(kycStatus === 'APPROVED'
-          ? { approvedBy: req.user?.email || 'Hub Manager', approvedAt: new Date(), rejectionReason: null }
-          : { rejectionReason: rejectionReason || null }),
-      },
-      include: {
-        profile: { select: { id: true, fullName: true, email: true, phone: true } },
-        assignedWarehouse: true,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const riderRow = await tx.logisticsRider.update({
+        where: { id },
+        data: {
+          kycStatus,
+          ...(assignedWarehouseId ? { assignedWarehouseId } : {}),
+          ...(cashLimit !== undefined ? { cashLimit: Number(cashLimit) } : {}),
+          ...(kycStatus === 'APPROVED'
+            ? { approvedBy: req.user?.email || 'Hub Manager', approvedAt: new Date(), rejectionReason: null }
+            : { rejectionReason: rejectionReason || null }),
+        },
+        include: {
+          profile: { select: { id: true, fullName: true, email: true, phone: true, role: true } },
+          assignedWarehouse: true,
+        },
+      });
+
+      if (riderRow?.profileId) {
+        if (kycStatus === 'APPROVED') {
+          await tx.profile.update({
+            where: { id: riderRow.profileId },
+            data: { role: 'DRIVER', isActive: true },
+          });
+        } else if (kycStatus === 'SUSPENDED') {
+          await tx.profile.update({
+            where: { id: riderRow.profileId },
+            data: { isActive: false },
+          });
+        }
+      }
+
+      return riderRow;
     });
 
     return res.status(200).json({

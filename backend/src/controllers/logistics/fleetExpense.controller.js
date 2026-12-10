@@ -33,7 +33,7 @@ function parsePositiveFloat(val, fieldName, fallback = undefined) {
 function parseNonNegativeFloat(val, fieldName, fallback = undefined) {
   if (val === undefined || val === null || val === '') {
     if (fallback !== undefined) return fallback;
-    return null;
+    throw Object.assign(new Error(`${fieldName} is required and must be a non-negative number.`), { statusCode: 400 });
   }
   if (typeof val === 'boolean') {
     throw Object.assign(new Error(`${fieldName} must be a non-negative number.`), { statusCode: 400 });

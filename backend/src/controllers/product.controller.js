@@ -1,5 +1,9 @@
 import prisma from '../config/prisma.js';
 import redisClient from '../config/redisClient.js';
+import {
+  requireAuthenticatedUser,
+  isAdminUser,
+} from '../middlewares/ownership.middleware.js';
 
 /**
  * Controller to fetch all products with optional filters, search, and sorting.
@@ -424,6 +428,13 @@ export const getProductById = async (req, res) => {
  */
 export const createProduct = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+    const isAdmin = isAdminUser(req);
+    const ownerSupplierId = isAdmin
+      ? (req.body?.supplierId || callerId)
+      : (req.user?.parentSupplierId || callerId);
+
     const {
       title,
       description,
@@ -525,7 +536,8 @@ export const createProduct = async (req, res) => {
         specifications: Array.isArray(specifications) ? specifications : (typeof specifications === 'string' ? JSON.parse(specifications || '[]') : []),
         stock: parseInt(stock, 10) || 50,
         isFreeDelivery: Boolean(isFreeDelivery),
-        supplierName: supplierName || 'Verified Supplier'
+        supplierId: ownerSupplierId,
+        supplierName: isAdmin ? (supplierName || 'Verified Supplier') : (req.user?.storeName || req.user?.fullName || supplierName || 'Verified Supplier')
       },
       include: {
         category: true
@@ -552,7 +564,22 @@ export const createProduct = async (req, res) => {
  */
 export const updateProduct = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const { id } = req.params;
+    const existing = await prisma.product.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+    const ownerSupplierId = req.user?.parentSupplierId || callerId;
+    if (!isAdminUser(req) && existing.supplierId !== ownerSupplierId) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You can only modify products owned by your supplier store',
+      });
+    }
+
     const {
       title,
       description,
@@ -642,6 +669,9 @@ export const updateProduct = async (req, res) => {
  */
 export const deleteProduct = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const { id } = req.params;
     
     // Check if product exists
@@ -653,6 +683,13 @@ export const deleteProduct = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'Product not found'
+      });
+    }
+    const ownerSupplierId = req.user?.parentSupplierId || callerId;
+    if (!isAdminUser(req) && existing.supplierId !== ownerSupplierId) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You can only delete products owned by your supplier store',
       });
     }
 
@@ -690,6 +727,9 @@ export const deleteProduct = async (req, res) => {
  */
 export const restoreProduct = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const { id } = req.params;
 
     const existing = await prisma.product.findUnique({
@@ -700,6 +740,13 @@ export const restoreProduct = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'Product not found'
+      });
+    }
+    const ownerSupplierId = req.user?.parentSupplierId || callerId;
+    if (!isAdminUser(req) && existing.supplierId !== ownerSupplierId) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You can only restore products owned by your supplier store',
       });
     }
 

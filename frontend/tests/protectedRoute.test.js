@@ -714,3 +714,73 @@ test('Track D2 Cleanup: legacy mock UIs, theme prototypes, deleted wallet endpoi
     'DropshipperSettlementTracking.jsx must not import/call rechargeDropshipperWalletApi'
   );
 });
+
+test('Final Review Wave: fail-closed allowedRoles=[], ROLE_MISMATCH fast-exit, stale screenCatalog cleanup, memo/UX/token sync', async () => {
+  const { evaluateProtectedRouteAccess } = await import('../src/utils/routeAccess.js');
+
+  // 1. Explicit allowedRoles: [] must fail closed even for ADMIN
+  const emptyAllowed = evaluateProtectedRouteAccess({
+    allowedRoles: [],
+    reduxUser: { id: 'adm-1', role: 'ADMIN' },
+    isReduxAuth: true,
+    pathname: '/admin',
+    storage: makeStorage({ adminToken: 'admin-jwt-123' }),
+  });
+  assert.equal(emptyAllowed.allowed, false);
+  assert.equal(emptyAllowed.reason, 'ROLE_MISMATCH');
+
+  // 2. ProtectedRoute skips authStateReady() wait when syncDecision.reason === ROLE_MISMATCH
+  const protectedRouteSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/components/ProtectedRoute.jsx'), 'utf8');
+  assert.equal(protectedRouteSrc.includes("syncDecision.reason !== 'ROLE_MISMATCH'"), true);
+
+  // 3. Stale screenCatalog entries removed from App.jsx
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'src/App.jsx'), 'utf8');
+  const catalogStart = appSrc.indexOf('export const screenCatalog');
+  const catalogSection = appSrc.slice(catalogStart, appSrc.indexOf('];', catalogStart));
+  for (const stale of [
+    '/earnings-dashboard-2',
+    '/community-hub',
+    '/messenger',
+    '/conversation',
+    '/luxe',
+    '/supplier-dashboard-1',
+    '/supplier-dashboard-2',
+  ]) {
+    assert.equal(catalogSection.includes(`'${stale}'`), false, `screenCatalog must not retain stale ${stale}`);
+  }
+
+  // 4. DropshipperWholesaleCatalog uses useMemo for filterAndSortWholesaleProducts
+  const catalogSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/pages/dropshipper/DropshipperWholesaleCatalog.jsx'),
+    'utf8'
+  );
+  assert.match(catalogSrc, /useMemo\(\s*\(\)\s*=>\s*filterAndSortWholesaleProducts\(/);
+
+  // 5. RiderAppDashboard uses cursor-not-allowed opacity-60 when photo upload is disabled
+  const riderSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/pages/logistics/RiderAppDashboard.jsx'),
+    'utf8'
+  );
+  assert.equal(riderSrc.includes('cursor-not-allowed opacity-60'), true);
+
+  // 6. PayoutSettings checks !res.ok
+  const payoutSrc = fs.readFileSync(
+    path.join(FRONTEND_DIR, 'src/pages/Reseller Earnings & Wallets/PayoutSettings.jsx'),
+    'utf8'
+  );
+  assert.match(payoutSrc, /if\s*\(!res\.ok\)/);
+
+  // 7. Token sync across uploadService, SecureCallModal, Admin panels (no raw currentUser?.id Bearer fallback)
+  for (const relPath of [
+    'src/services/uploadService.js',
+    'src/components/delivery/SecureCallModal.jsx',
+    'src/components/admin/kyc/AdminKycManagement.jsx',
+    'src/components/admin/support/AdminSupportManagement.jsx',
+    'src/components/admin/coupons/AdminCouponsManagement.jsx',
+    'src/components/admin/products/AdminProductsManagement.jsx',
+  ]) {
+    const src = fs.readFileSync(path.join(FRONTEND_DIR, relPath), 'utf8');
+    assert.equal(src.includes('resolveClientAuthToken'), true, `${relPath} must use resolveClientAuthToken`);
+    assert.equal(src.includes('currentUser?.id'), false, `${relPath} must not fall back to raw currentUser?.id`);
+  }
+});

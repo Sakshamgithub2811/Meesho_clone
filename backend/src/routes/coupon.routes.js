@@ -1,5 +1,6 @@
 // backend/src/routes/coupon.routes.js
 import { Router } from 'express';
+import { verifyAuth, authorizeRole } from '../middlewares/auth.middleware.js';
 import {
   getActiveCoupons,
   validateCoupon,
@@ -28,18 +29,18 @@ router.post('/validate', validateCoupon);
 // -------------------------------------------------------------
 
 // GET /api/v1/coupons/admin/all - Get all coupons with filters & stats
-router.get('/admin/all', adminGetAllCoupons);
+router.get('/admin/all', verifyAuth, authorizeRole('ADMIN'), adminGetAllCoupons);
 
 // POST /api/v1/coupons/admin/create - Create new coupon
-router.post('/admin/create', adminCreateCoupon);
+router.post('/admin/create', verifyAuth, authorizeRole('ADMIN'), adminCreateCoupon);
 
 // PUT /api/v1/coupons/admin/:id - Update existing coupon
-router.put('/admin/:id', adminUpdateCoupon);
+router.put('/admin/:id', verifyAuth, authorizeRole('ADMIN'), adminUpdateCoupon);
 
 // PATCH /api/v1/coupons/admin/:id/toggle - Toggle active/disabled
-router.patch('/admin/:id/toggle', adminToggleCouponStatus);
+router.patch('/admin/:id/toggle', verifyAuth, authorizeRole('ADMIN'), adminToggleCouponStatus);
 
 // DELETE /api/v1/coupons/admin/:id - Permanently delete coupon
-router.delete('/admin/:id', adminDeleteCoupon);
+router.delete('/admin/:id', verifyAuth, authorizeRole('ADMIN'), adminDeleteCoupon);
 
 export default router;

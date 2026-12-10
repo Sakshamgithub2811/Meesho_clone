@@ -4,7 +4,7 @@ import NavDrawer from '../../components/NavDrawer';
 import AppBottomNav from '../../components/AppBottomNav';
 import { getStoredAffiliate, logoutAffiliate, subscribeAffiliateAuth, getAffiliateStats, fetchAffiliateStats } from '../../services/affiliateAuthService';
 import { getAffiliateApp, saveAffiliateApp } from '../../services/affiliateSessionStore';
-import { getStoredCustomer } from '../../services/customerAuthService';
+import { getStoredCustomer, resolveClientAuthToken } from '../../services/customerAuthService';
 import LogoutConfirmDialog from '../../components/ui/LogoutConfirmDialog';
 import { getUnreadCount, subscribeNotifications } from '../../services/notificationService';
 import { getWalletDetails } from '../../services/ecommerceService';
@@ -67,11 +67,15 @@ export default function AffiliateProgramPanel() {
         const curPhone = customer?.phone;
         const curEmail = customer?.email;
         if (curId || curPhone || curEmail) {
-          const queryParams = [];
-          if (curId) queryParams.push(`userId=${encodeURIComponent(curId)}`);
-          if (curPhone) queryParams.push(`phone=${encodeURIComponent(curPhone)}`);
-          if (curEmail) queryParams.push(`email=${encodeURIComponent(curEmail)}`);
-          const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status?${queryParams.join('&')}`);
+          const token = await resolveClientAuthToken();
+          if (token) {
+            const queryParams = [];
+            if (curId) queryParams.push(`userId=${encodeURIComponent(curId)}`);
+            if (curPhone) queryParams.push(`phone=${encodeURIComponent(curPhone)}`);
+            if (curEmail) queryParams.push(`email=${encodeURIComponent(curEmail)}`);
+            const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status?${queryParams.join('&')}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
           if (res.ok) {
             const data = await res.json();
             if (isMounted && data?.application) {
@@ -93,6 +97,7 @@ export default function AffiliateProgramPanel() {
               saveAffiliateApp(updated);
               app = updated;
             }
+          }
           }
         }
       } catch (e) {

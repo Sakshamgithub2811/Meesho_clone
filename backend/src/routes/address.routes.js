@@ -4,11 +4,11 @@ import {
   createAddress,
   deleteAddress
 } from '../controllers/address.controller.js';
-import { attachOptionalAuth } from '../middlewares/auth.middleware.js';
+import { verifyAuth } from '../middlewares/auth.middleware.js';
 
 const router = Router();
 
-router.use(attachOptionalAuth);
+router.use(verifyAuth);
 
 router.get('/', getAddresses);
 router.post('/', createAddress);

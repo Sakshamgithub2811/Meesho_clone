@@ -42,6 +42,7 @@ const ProtectedRoute = ({
     !asyncAuth.settled &&
     !syncDecision.allowed &&
     !syncDecision.requiresKycBlock &&
+    syncDecision.reason !== 'ROLE_MISMATCH' &&
     typeof auth?.authStateReady === 'function' &&
     hasAnyPortalUserHint({ reduxUser: currentUser, isReduxAuth });
 

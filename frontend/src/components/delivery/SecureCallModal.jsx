@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import { API_V1_BASE } from '../../config/apiConfig';
+import { resolveClientAuthToken } from '../../utils/authToken';
 
 export default function SecureCallModal({
   isOpen,
@@ -45,10 +47,13 @@ export default function SecureCallModal({
   const handleStartCall = async () => {
     setCallState('CONNECTING');
     try {
-      // Call backend telephony service
-      const res = await fetch('/api/v1/telephony/initiate-call', {
+      const token = await resolveClientAuthToken();
+      const res = await fetch(`${API_V1_BASE}/telephony/initiate-call`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           orderId,
           driverName: 'Delivery Rider'

@@ -641,7 +641,14 @@ export default function UserWebDashboard1({ onNavigate }) {
         }
 
         const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
-        const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status${queryString}`);
+        const token = await resolveClientAuthToken();
+        if (!token) {
+          if (isMounted) setIsKycSyncing(false);
+          return;
+        }
+        const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status${queryString}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (!res.ok) {
           if (isMounted) setIsKycSyncing(false);
           return;

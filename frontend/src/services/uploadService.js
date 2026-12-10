@@ -1,4 +1,13 @@
 import { API_V1_BASE } from '../config/apiConfig';
+import { resolveClientAuthToken } from '../utils/authToken';
+
+async function getUploadAuthHeaders(extraHeaders = {}) {
+  const token = await resolveClientAuthToken();
+  return {
+    ...extraHeaders,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
 
 /**
  * Universal Service to upload a single image File to Supabase Storage Bucket ('images')
@@ -12,9 +21,11 @@ export async function uploadImageToSupabase(file, folder = 'general') {
   const formData = new FormData();
   formData.append('image', file);
 
+  const headers = await getUploadAuthHeaders();
   const endpoint = `${API_V1_BASE}/upload?folder=${encodeURIComponent(folder)}`;
   const res = await fetch(endpoint, {
     method: 'POST',
+    headers,
     body: formData,
   });
 
@@ -36,9 +47,11 @@ export async function uploadMediaToSupabase(file, folder = 'products') {
   formData.append('file', file);
   formData.append('image', file);
 
+  const headers = await getUploadAuthHeaders();
   const endpoint = `${API_V1_BASE}/upload?folder=${encodeURIComponent(folder)}`;
   const res = await fetch(endpoint, {
     method: 'POST',
+    headers,
     body: formData,
   });
 
@@ -64,9 +77,11 @@ export async function uploadMultipleImagesToSupabase(files, folder = 'general') 
     formData.append('images', file);
   }
 
+  const headers = await getUploadAuthHeaders();
   const endpoint = `${API_V1_BASE}/upload/multiple?folder=${encodeURIComponent(folder)}`;
   const res = await fetch(endpoint, {
     method: 'POST',
+    headers,
     body: formData,
   });
 
@@ -87,10 +102,11 @@ export async function deleteImageFromSupabase(pathOrUrl) {
   if (!pathOrUrl) return false;
 
   try {
+    const headers = await getUploadAuthHeaders({ 'Content-Type': 'application/json' });
     const endpoint = `${API_V1_BASE}/upload`;
     const res = await fetch(endpoint, {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ url: pathOrUrl }),
     });
 

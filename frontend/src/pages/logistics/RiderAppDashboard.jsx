@@ -950,7 +950,13 @@ export default function RiderAppDashboard() {
                 Photo Proof Capture ({reverseQcPhotos.length}/{MAX_REVERSE_QC_PHOTOS} attached) *
               </label>
               <div className="flex flex-col sm:flex-row gap-2">
-                <label className="min-h-[44px] px-3 py-2 rounded-xl border-2 border-dashed border-pink-300 bg-pink-50/50 hover:bg-pink-50 text-xs font-bold text-[#b7004d] flex items-center justify-center gap-2 cursor-pointer shrink-0">
+                <label
+                  className={`min-h-[44px] px-3 py-2 rounded-xl border-2 border-dashed border-pink-300 bg-pink-50/50 text-xs font-bold text-[#b7004d] flex items-center justify-center gap-2 shrink-0 ${
+                    reverseQcPhotos.length >= MAX_REVERSE_QC_PHOTOS
+                      ? 'cursor-not-allowed opacity-60'
+                      : 'hover:bg-pink-50 cursor-pointer'
+                  }`}
+                >
                   <Camera className="w-4 h-4" />
                   <span>Capture / Upload Photo</span>
                   <input

@@ -2,7 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
-import { useSelector } from 'react-redux';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { toast } from 'sonner';
 
 import SupportStatsGrid from './SupportStatsGrid';
@@ -19,8 +19,6 @@ const SUPPORT_STATUS_TABS = [
 ];
 
 export default function AdminSupportManagement() {
-  const currentUser = useSelector((state) => state.user?.currentUser);
-
   const [tickets, setTickets] = useState([]);
   const [stats, setStats] = useState({
     totalTickets: 0,
@@ -58,7 +56,7 @@ export default function AdminSupportManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
       if (!token) return;
       const params = new URLSearchParams();
 
@@ -97,9 +95,7 @@ export default function AdminSupportManagement() {
   };
 
   useEffect(() => {
-    if (auth.currentUser || currentUser?.id) {
-      Promise.resolve().then(() => fetchTickets());
-    }
+    Promise.resolve().then(() => fetchTickets());
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {
         fetchTickets();
@@ -120,7 +116,7 @@ export default function AdminSupportManagement() {
   const handleUpdateStatus = async (ticketId, newStatus, adminNotes) => {
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
       if (!token) return;
 
       const res = await axios.patch(

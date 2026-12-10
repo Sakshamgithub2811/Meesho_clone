@@ -481,7 +481,8 @@ function collectCandidateSessions({
 }
 
 function getRequiredRolesList(role, allowedRoles) {
-  if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
+  if (Array.isArray(allowedRoles)) {
+    if (allowedRoles.length === 0) return [];
     return allowedRoles.map(normalizeRoleToken).filter(Boolean);
   }
   const effectiveRole = typeof role === 'string' && role.trim() ? role.trim().toLowerCase() : 'customer';

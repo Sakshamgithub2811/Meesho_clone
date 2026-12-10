@@ -2,7 +2,7 @@ import { API_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
-import { useSelector } from 'react-redux';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { toast } from 'sonner';
 import { Ticket, Plus } from 'lucide-react';
 import { Button } from '../../ui/button';
@@ -21,8 +21,6 @@ const STATUS_TABS = [
 ];
 
 export default function AdminCouponsManagement() {
-  const currentUser = useSelector((state) => state.user?.currentUser);
-
   const [coupons, setCoupons] = useState([]);
   const [stats, setStats] = useState({
     totalCoupons: 0,
@@ -43,7 +41,7 @@ export default function AdminCouponsManagement() {
 
   // Helper to obtain token
   const getAuthToken = async () => {
-    return (await auth.currentUser?.getIdToken()) || currentUser?.id;
+    return await resolveClientAuthToken();
   };
 
   // 1. Fetch Coupons from backend
@@ -79,9 +77,7 @@ export default function AdminCouponsManagement() {
   };
 
   useEffect(() => {
-    if (auth.currentUser || currentUser?.id) {
-      Promise.resolve().then(() => fetchCoupons());
-    }
+    Promise.resolve().then(() => fetchCoupons());
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {
         fetchCoupons();

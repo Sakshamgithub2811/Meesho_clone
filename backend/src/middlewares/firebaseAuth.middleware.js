@@ -2,6 +2,7 @@ import prisma from '../config/prisma.js';
 import {
   authenticateRequestToken,
   buildVerifiedFallbackUser,
+  verifyAdminStaffGate,
   sendAuthError,
 } from '../utils/tokenVerifier.util.js';
 
@@ -38,6 +39,15 @@ export function createFirebaseAuthMiddleware(deps = {}) {
         return res.status(403).json({
           success: false,
           error: 'Account Deactivated: Your account has been suspended by administrator.',
+        });
+      }
+
+      const staffGate = await verifyAdminStaffGate(prismaClient, profile, verified);
+      if (!staffGate.allowed) {
+        return res.status(403).json({
+          success: false,
+          error: staffGate.error,
+          code: staffGate.code,
         });
       }
 

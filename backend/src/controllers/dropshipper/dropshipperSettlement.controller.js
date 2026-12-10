@@ -60,6 +60,9 @@ async function syncSettledDropshipperMargins(tx, userId, wallet, nowMs = Date.no
 
   let currentWallet = wallet;
   for (const order of deliveredOrders) {
+    const isCodOrder = String(order.paymentMethod || '').toUpperCase() === 'COD';
+    if (!isCodOrder && order.paymentStatus !== 'PAID') continue;
+
     const { addr, daysSinceCreation, normalMargin } = computeDropshipperOrderMargin(order, nowMs);
     if (daysSinceCreation < 7) continue;
     if (addr.isMarginSettled === true) continue;
@@ -219,7 +222,11 @@ export const getDropshipperSettlements = async (req, res) => {
       if (rawStatus === 'DELIVERED') {
         orderStatus = 'Delivered';
         logisticsStatus = 'Delivered';
-        if (daysSinceCreation >= 7 || addr.isMarginSettled === true) {
+        const isCodOrder = String(o.paymentMethod || '').toUpperCase() === 'COD';
+        if (!isCodOrder && o.paymentStatus !== 'PAID') {
+          settlementStatus = 'Payment Pending';
+          coolingDaysLeft = 7;
+        } else if (daysSinceCreation >= 7 || addr.isMarginSettled === true) {
           settlementStatus = 'Settled';
           coolingDaysLeft = 0;
         } else {

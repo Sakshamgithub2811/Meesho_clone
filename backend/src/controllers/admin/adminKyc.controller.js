@@ -61,6 +61,7 @@ import prisma from '../../config/prisma.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import { sendDropshipperKycStatusEmail } from '../../services/dropshipperEmail.service.js';
 import { sendKycStatusPush } from '../../services/fcm.service.js';
+import { requireAuthenticatedUser, ensureAuthenticatedProfile } from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. GET ALL KYC APPLICATIONS (With Filters & Search)
@@ -320,8 +321,10 @@ export const getKycDetails = async (req, res) => {
  */
 export const submitAffiliateKyc = async (req, res) => {
   try {
+    const authUserId = requireAuthenticatedUser(req, res);
+    if (!authUserId) return;
+
     const {
-      userId,
       applicationId,
       fullName,
       email,
@@ -348,77 +351,42 @@ export const submitAffiliateKyc = async (req, res) => {
     const cleanPhone = phone ? phone.toString().replace(/\D/g, '').slice(-10) : '';
     const cleanEmail = email ? email.trim().toLowerCase() : '';
 
-    // 1. Locate existing Profile by userId, email, or phone
-    let profile = null;
-    if (userId) {
-      profile = await prisma.profile.findUnique({ where: { id: userId } });
-    }
-    if (!profile && cleanEmail) {
-      profile = await prisma.profile.findFirst({ where: { email: cleanEmail } });
-    }
-    if (!profile && cleanPhone) {
-      profile = await prisma.profile.findFirst({ where: { phone: cleanPhone } });
-    }
+    // 1. Bind strictly to authenticated req.user.id (never hijack another user's profile via body userId/email/phone)
+    let profile = await ensureAuthenticatedProfile(prisma, authUserId, {
+      email: req.user?.email || cleanEmail || null,
+      fullName: fullName || req.user?.fullName || 'Affiliate Creator',
+      phone: req.user?.phone || cleanPhone || null,
+      role: req.user?.role || 'CUSTOMER',
+      defaultEmailDomain: 'affiliate.meesho',
+      defaultName: 'Affiliate Creator',
+    });
 
     if (!profile) {
-      const generatedId = userId || `affiliate_${cleanPhone || Date.now()}`;
-      let safePhone = cleanPhone || null;
-      let safeEmail = cleanEmail || `${generatedId}@affiliate.meesho`;
+      return res.status(404).json({ success: false, error: 'Authenticated user profile could not be resolved' });
+    }
 
-      if (safePhone) {
-        const phoneExists = await prisma.profile.findFirst({ where: { phone: safePhone } });
-        if (phoneExists) safePhone = null;
-      }
-      if (safeEmail) {
-        const emailExists = await prisma.profile.findFirst({ where: { email: safeEmail } });
-        if (emailExists) safeEmail = `${generatedId}_${Date.now()}@affiliate.meesho`;
-      }
+    // Safely update profile without overriding with colliding email or phone
+    const updateData = {};
+    if (fullName && (!profile.fullName || profile.fullName === 'Affiliate Creator' || profile.fullName === 'MShoppy Customer')) {
+      updateData.fullName = fullName;
+    }
+    if (cleanPhone && !profile.phone) {
+      const phoneExists = await prisma.profile.findFirst({ where: { phone: cleanPhone } });
+      if (!phoneExists) updateData.phone = cleanPhone;
+    }
+    if (cleanEmail && !profile.email) {
+      const emailExists = await prisma.profile.findFirst({ where: { email: cleanEmail } });
+      if (!emailExists) updateData.email = cleanEmail;
+    }
 
+    if (Object.keys(updateData).length > 0) {
       try {
-        profile = await prisma.profile.create({
-          data: {
-            id: generatedId,
-            fullName: fullName || 'Affiliate Creator',
-            phone: safePhone,
-            email: safeEmail,
-            role: 'CUSTOMER'
-          }
+        profile = await prisma.profile.update({
+          where: { id: profile.id },
+          data: updateData
         });
-      } catch (createErr) {
-        profile = await prisma.profile.create({
-          data: {
-            id: generatedId,
-            fullName: fullName || 'Affiliate Creator',
-            phone: null,
-            email: `${generatedId}_${Date.now()}@affiliate.meesho`,
-            role: 'CUSTOMER'
-          }
-        });
-      }
-    } else {
-      // Safely update profile without overriding with colliding email or phone
-      const updateData = {};
-      if (fullName && (!profile.fullName || profile.fullName === 'Affiliate Creator' || profile.fullName === 'MShoppy Customer')) {
-        updateData.fullName = fullName;
-      }
-      if (cleanPhone && !profile.phone) {
-        const phoneExists = await prisma.profile.findFirst({ where: { phone: cleanPhone } });
-        if (!phoneExists) updateData.phone = cleanPhone;
-      }
-      if (cleanEmail && !profile.email) {
-        const emailExists = await prisma.profile.findFirst({ where: { email: cleanEmail } });
-        if (!emailExists) updateData.email = cleanEmail;
-      }
-
-      if (Object.keys(updateData).length > 0) {
-        try {
-          profile = await prisma.profile.update({
-            where: { id: profile.id },
-            data: updateData
-          });
-        } catch (updateErr) {
-          console.warn('Profile soft update skipped in submitAffiliateKyc:', updateErr.message);
-        }
+      } catch (updateErr) {
+        console.warn('Profile soft update skipped in submitAffiliateKyc:', updateErr.message);
       }
     }
 
@@ -552,70 +520,35 @@ export const submitAffiliateKyc = async (req, res) => {
  */
 export const getAffiliateKycStatus = async (req, res) => {
   try {
-    const { userId, email, phone, applicationId } = req.query;
+    const authUserId = requireAuthenticatedUser(req, res);
+    if (!authUserId) return;
 
-    let application = null;
-    const cleanPhone = phone ? phone.toString().replace(/\D/g, '').slice(-10) : '';
-    const cleanEmail = email ? email.toString().trim().toLowerCase() : '';
+    const { applicationId } = req.query || {};
 
-    // 1. Locate user if userId, email, or phone is provided
-    let user = null;
-    if (userId || cleanEmail || cleanPhone) {
-      const candidates = await prisma.profile.findMany({
-        where: {
-          OR: [
-            userId ? { id: userId } : undefined,
-            (cleanEmail && !cleanEmail.endsWith('@customer.meesho')) ? { email: { equals: cleanEmail, mode: 'insensitive' } } : undefined,
-            cleanPhone ? { phone: cleanPhone } : undefined,
-            cleanPhone ? { id: `affiliate_${cleanPhone}` } : undefined
-          ].filter(Boolean)
-        },
-        include: {
-          kycApplications: {
-            where: { type: 'affiliate' },
-            orderBy: { createdAt: 'desc' }
-          }
-        }
-      });
+    // Bind strictly to authenticated req.user.id (never read another user's KYC via query userId/email/phone)
+    let application = await prisma.kYCApplication.findFirst({
+      where: {
+        userId: authUserId,
+        type: 'affiliate'
+      },
+      orderBy: { createdAt: 'desc' },
+      include: { user: true }
+    });
 
-      if (candidates.length > 0) {
-        // Prioritize profile that has the actual affiliate KYC application
-        const withKyc = candidates.find(c => c.kycApplications && c.kycApplications.length > 0);
-        user = withKyc || candidates[0];
-      }
-    }
-
-    // 2. If user exists, find THEIR affiliate KYC
-    if (user) {
+    if (!application && applicationId) {
       application = await prisma.kYCApplication.findFirst({
-        where: {
-          userId: user.id,
-          type: 'affiliate'
-        },
-        orderBy: { createdAt: 'desc' },
-        include: { user: true }
-      });
-    }
-
-    // 3. If still not found, and applicationId is provided ALONG WITH user verification
-    if (!application && applicationId && user) {
-      const match = await prisma.kYCApplication.findFirst({
         where: {
           OR: [
             { id: applicationId },
             { documents: { path: ['applicationId'], equals: applicationId } }
           ],
-          userId: user.id,
+          userId: authUserId,
           type: 'affiliate'
         },
         include: { user: true }
       });
-      if (match) {
-        application = match;
-      }
     }
 
-    // If no KYC application exists for this verified user, return null (NEVER return other users' applications)
     return res.status(200).json({
       success: true,
       application: application || null

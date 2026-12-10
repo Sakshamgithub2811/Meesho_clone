@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   initiateCallBridge,
   getCallSession,
@@ -6,6 +7,32 @@ import {
   maskPhoneNumber,
   getVirtualPilotNumber
 } from '../services/telephony.service.js';
+import {
+  requireAuthenticatedUser,
+  isAdminUser,
+} from '../middlewares/ownership.middleware.js';
+
+function verifyTwilioWebhookSignature(req) {
+  const authToken = typeof process.env.TWILIO_AUTH_TOKEN === 'string' ? process.env.TWILIO_AUTH_TOKEN.trim() : '';
+  if (!authToken) return true;
+  const incomingSig = req.headers?.['x-twilio-signature'];
+  if (typeof incomingSig !== 'string' || !incomingSig.trim()) return false;
+
+  const proto = req.headers?.['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.headers?.['x-forwarded-host'] || req.get?.('host') || '';
+  const url = `${proto}://${host}${req.originalUrl || req.url || ''}`;
+  let data = url;
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    const keys = Object.keys(req.body).sort();
+    for (const k of keys) {
+      data += `${k}${req.body[k]}`;
+    }
+  }
+  const expected = crypto.createHmac('sha1', authToken).update(data).digest('base64');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(incomingSig.trim(), 'utf8');
+  return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
 
 /**
  * Controller to initiate secure call bridge between driver and customer
@@ -13,11 +40,16 @@ import {
  */
 export const initiateSecureCall = async (req, res) => {
   try {
-    const { orderId, driverId, driverPhone, driverName } = req.body;
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
+    const { orderId, driverId, driverPhone, driverName } = req.body || {};
+    const boundDriverId = isAdminUser(req) && driverId ? driverId : callerId;
 
     const result = await initiateCallBridge({
       orderId,
-      driverId: driverId || req.user?.id || 'DRIVER_CURRENT',
+      callerId,
+      driverId: boundDriverId,
       driverPhone: driverPhone || req.user?.phone || '+919999988888',
       driverName: driverName || req.user?.fullName || 'Delivery Partner'
     });
@@ -43,6 +75,9 @@ export const initiateSecureCall = async (req, res) => {
  */
 export const getActiveSession = (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const { id } = req.params;
     const session = getCallSession(id);
 
@@ -50,6 +85,13 @@ export const getActiveSession = (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'No active call session found for this reference'
+      });
+    }
+
+    if (!isAdminUser(req) && session.callerId !== callerId && session.driverId !== callerId) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You do not have permission to view this call session'
       });
     }
 
@@ -72,7 +114,18 @@ export const getActiveSession = (req, res) => {
  */
 export const terminateSession = (req, res) => {
   try {
-    const { orderId } = req.body;
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
+    const { orderId } = req.body || {};
+    const session = getCallSession(orderId);
+    if (session && !isAdminUser(req) && session.callerId !== callerId && session.driverId !== callerId) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: You do not have permission to terminate this call session'
+      });
+    }
+
     const terminated = terminateCallBridge(orderId);
 
     return res.status(200).json({
@@ -94,6 +147,9 @@ export const terminateSession = (req, res) => {
  */
 export const handleTwilioVoiceWebhook = (req, res) => {
   try {
+    if (!verifyTwilioWebhookSignature(req)) {
+      return res.status(403).json({ success: false, error: 'Invalid Twilio webhook signature' });
+    }
     const sessionId = req.query.sessionId;
     const from = req.body.From || req.query.From;
     const to = req.body.To || req.query.To;

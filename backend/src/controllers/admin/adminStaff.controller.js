@@ -41,6 +41,35 @@ async function findStaffByIdentifier(id) {
   });
 }
 
+const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
+
+async function syncLinkedAdminProfile(staffRow, { promote = false, demote = false } = {}) {
+  if (!staffRow || !prisma?.profile?.updateMany) return;
+  const cleanEmail = typeof staffRow.email === 'string' ? staffRow.email.trim().toLowerCase() : '';
+  if (demote && cleanEmail === ROOT_MASTER_EMAIL) return;
+
+  const orClauses = [];
+  if (staffRow.firebaseUid) orClauses.push({ id: staffRow.firebaseUid });
+  if (cleanEmail) orClauses.push({ email: { equals: cleanEmail, mode: 'insensitive' } });
+  if (orClauses.length === 0) return;
+
+  const data = promote
+    ? { role: 'ADMIN', isActive: true }
+    : demote
+    ? { role: 'CUSTOMER', isActive: false }
+    : null;
+  if (!data) return;
+
+  try {
+    await prisma.profile.updateMany({
+      where: { OR: orClauses },
+      data,
+    });
+  } catch (dbErr) {
+    console.warn('DB profile sync error:', dbErr.message);
+  }
+}
+
 /**
  * 1. GET ALL STAFF MEMBERS
  * Route: GET /api/v1/admin-staff
@@ -387,18 +416,11 @@ export const updateStaffMember = async (req, res) => {
       data: updateData,
     });
 
-    try {
-      if (prisma?.profile?.updateMany && updated.email) {
-        await prisma.profile.updateMany({
-          where: { email: updated.email.toLowerCase() },
-          data: {
-            isActive: updated.status === 'ACTIVE',
-          },
-        });
-      }
-    } catch (dbErr) {
-      console.warn('DB profile sync error:', dbErr.message);
-    }
+    const isActiveVerified = updated.isVerified === true && updated.status === 'ACTIVE' && updated.role !== 'PENDING';
+    await syncLinkedAdminProfile(updated, {
+      promote: isActiveVerified,
+      demote: !isActiveVerified,
+    });
 
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',
@@ -453,16 +475,7 @@ export const verifyStaffMember = async (req, res) => {
       },
     });
 
-    try {
-      if (prisma?.profile?.updateMany && updated.email) {
-        await prisma.profile.updateMany({
-          where: { email: updated.email.toLowerCase() },
-          data: { isActive: true },
-        });
-      }
-    } catch (dbErr) {
-      console.warn('DB profile sync error on verify:', dbErr.message);
-    }
+    await syncLinkedAdminProfile(updated, { promote: true });
 
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',
@@ -505,6 +518,8 @@ export const deleteStaffMember = async (req, res) => {
     await prisma.staffRoleConfig.delete({
       where: { id: target.id },
     });
+
+    await syncLinkedAdminProfile(target, { demote: true });
 
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',

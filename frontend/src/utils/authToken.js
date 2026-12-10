@@ -10,6 +10,11 @@ const CLIENT_TOKEN_KEYS = [
   'token',
 ];
 
+const ADMIN_TOKEN_KEYS = [
+  'meesho_admin_token',
+  'adminToken',
+];
+
 /**
  * Synchronously resolve the best stored Bearer token from localStorage.
  */
@@ -28,8 +33,8 @@ export function getStoredAuthTokenSync() {
 }
 
 /**
- * Resolve the best available Bearer token for authenticated consumer/partner calls.
- * Checks stored portal JWT tokens first, falling back to active Firebase ID token.
+ * Resolve the best available Bearer token for authenticated consumer/partner/admin calls.
+ * Checks stored portal JWT tokens first, falling back to active Firebase ID token, then admin tokens.
  */
 export async function resolveClientAuthToken() {
   const stored = getStoredAuthTokenSync();
@@ -43,6 +48,16 @@ export async function resolveClientAuthToken() {
     } catch {
       // ignore Firebase token retrieval error
     }
+  }
+  try {
+    for (const key of ADMIN_TOKEN_KEYS) {
+      const tok = localStorage.getItem(key);
+      if (tok && tok !== 'null' && tok !== 'undefined') {
+        return tok;
+      }
+    }
+  } catch {
+    // ignore storage access errors
   }
   return '';
 }

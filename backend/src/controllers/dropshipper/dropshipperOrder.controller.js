@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
+import { cancelOrderShipmentsAndReleaseStockInTx } from '../order.controller.js';
+import { clawbackAffiliateMarginInTx } from '../../utils/affiliateSettlement.util.js';
 import { 
   sendDropshipperOrderPushEmail, 
   sendCustomerWhiteLabelConfirmationEmail,
@@ -19,6 +22,97 @@ import {
   parsePrefixedHexId,
 } from '../../middlewares/ownership.middleware.js';
 import { calculateServerShippingQuote } from '../../services/logistics/rateEngine.service.js';
+
+const SECURITY_RESERVE_TARGET = 5000;
+
+class HttpDropshipperOrderError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.name = 'HttpDropshipperOrderError';
+    this.statusCode = statusCode;
+  }
+}
+
+function verifyDropshipperRazorpayProof({ razorpayOrderId, razorpayPaymentId, razorpaySignature }) {
+  const keySecret = typeof process.env.RAZORPAY_KEY_SECRET === 'string' ? process.env.RAZORPAY_KEY_SECRET.trim() : '';
+  if (!keySecret) {
+    throw new HttpDropshipperOrderError(400, 'Razorpay credentials not configured on server to verify prepaid payment.');
+  }
+  const expected = crypto
+    .createHmac('sha256', keySecret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest('hex');
+  const incoming = String(razorpaySignature || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(incoming)) {
+    throw new HttpDropshipperOrderError(400, 'Invalid Razorpay payment signature.');
+  }
+  const expectedBuf = Buffer.from(expected, 'hex');
+  const actualBuf = Buffer.from(incoming, 'hex');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    throw new HttpDropshipperOrderError(400, 'Invalid Razorpay payment signature.');
+  }
+}
+
+async function resolveDropshipperPaymentInTx(tx, { userId, paymentMode, debitAmount, body }) {
+  const normalizedMode = String(paymentMode || 'COD').trim().toUpperCase();
+  if (normalizedMode === 'COD') {
+    return { paymentMethod: 'COD', paymentStatus: 'PENDING', debitedWalletId: null, debitAmount: 0, paymentMeta: null };
+  }
+
+  const rzpOrderId = typeof body?.razorpayOrderId === 'string' ? body.razorpayOrderId.trim() : '';
+  const rzpPaymentId = typeof body?.razorpayPaymentId === 'string' ? body.razorpayPaymentId.trim() : '';
+  const rzpSig = typeof body?.razorpaySignature === 'string' ? body.razorpaySignature.trim() : '';
+
+  if (rzpOrderId || rzpPaymentId || rzpSig) {
+    if (!rzpOrderId || !rzpPaymentId || !rzpSig) {
+      throw new HttpDropshipperOrderError(400, 'Incomplete Razorpay payment verification parameters.');
+    }
+    verifyDropshipperRazorpayProof({
+      razorpayOrderId: rzpOrderId,
+      razorpayPaymentId: rzpPaymentId,
+      razorpaySignature: rzpSig,
+    });
+    return {
+      paymentMethod: 'UPI',
+      paymentStatus: 'PAID',
+      debitedWalletId: null,
+      debitAmount: 0,
+      paymentMeta: { razorpayOrderId: rzpOrderId, razorpayPaymentId: rzpPaymentId, paymentGateway: 'RAZORPAY' },
+    };
+  }
+
+  const wantsWallet =
+    body?.payWithWallet === true ||
+    String(body?.prepaidSettlementMethod || '').trim().toUpperCase() === 'WALLET';
+
+  if (wantsWallet) {
+    const cleanDebit = Math.max(0, Math.round(Number(debitAmount || 0) * 100) / 100);
+    if (cleanDebit <= 0 || typeof tx?.wallet?.updateMany !== 'function') {
+      throw new HttpDropshipperOrderError(402, 'Insufficient withdrawable wallet balance for prepaid settlement.');
+    }
+    const upd = await tx.wallet.updateMany({
+      where: { userId, balance: { gte: cleanDebit + SECURITY_RESERVE_TARGET } },
+      data: { balance: { decrement: cleanDebit } },
+    });
+    if (!upd || upd.count === 0) {
+      throw new HttpDropshipperOrderError(
+        402,
+        'Insufficient withdrawable wallet balance (after ₹5,000 security reserve) for prepaid settlement.'
+      );
+    }
+    const wallet = tx.wallet.findUnique ? await tx.wallet.findUnique({ where: { userId } }) : null;
+    return {
+      paymentMethod: 'WALLET',
+      paymentStatus: 'PAID',
+      debitedWalletId: wallet?.id || null,
+      debitAmount: cleanDebit,
+      paymentMeta: { paymentGateway: 'WALLET' },
+    };
+  }
+
+  // Uncollected prepaid order: NEVER blindly mark PAID without verified gateway capture or atomic wallet debit
+  return { paymentMethod: 'UPI', paymentStatus: 'PENDING', debitedWalletId: null, debitAmount: 0, paymentMeta: null };
+}
 
 async function resolveDefaultOriginPincode() {
   if (typeof prisma?.logisticsWarehouse?.findFirst !== 'function') return '110020';
@@ -207,28 +301,62 @@ export const pushDropshipperOrder = async (req, res) => {
       paymentMode: paymentMode.toUpperCase()
     };
 
-    // 3. Create Order & OrderItem in Database Transaction
-    const newOrder = await prisma.order.create({
-      data: {
+    const wantsWalletDebit =
+      req.body?.payWithWallet === true ||
+      String(req.body?.prepaidSettlementMethod || '').trim().toUpperCase() === 'WALLET';
+    const runTx = (fn) =>
+      wantsWalletDebit && typeof prisma.$transaction === 'function'
+        ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
+        : fn(prisma);
+
+    // 3. Verify payment proof or debit wallet atomically, then create Order & OrderItem
+    const newOrder = await runTx(async (tx) => {
+      const paymentResolution = await resolveDropshipperPaymentInTx(tx, {
         userId: profile.id,
-        totalAmount: Number(customerPrice),
-        shippingAddress: shippingAddressPayload,
-        paymentMethod: paymentMode.toUpperCase() === 'COD' ? 'COD' : 'UPI',
-        paymentStatus: paymentMode.toUpperCase() === 'COD' ? 'PENDING' : 'PAID',
-        orderStatus: 'ORDERED',
-        ...(resolvedProduct && {
-          items: {
-            create: {
-              productId: resolvedProduct.id,
-              quantity: qty,
-              price: Number(customerPrice)
+        paymentMode,
+        debitAmount: totalWholesaleCost + resolvedShippingFee,
+        body: req.body,
+      });
+
+      const created = await tx.order.create({
+        data: {
+          userId: profile.id,
+          totalAmount: Number(customerPrice),
+          shippingAddress: {
+            ...shippingAddressPayload,
+            ...(paymentResolution.paymentMeta || {}),
+          },
+          paymentMethod: paymentResolution.paymentMethod,
+          paymentStatus: paymentResolution.paymentStatus,
+          orderStatus: 'ORDERED',
+          ...(resolvedProduct && {
+            items: {
+              create: {
+                productId: resolvedProduct.id,
+                quantity: qty,
+                price: Number(customerPrice)
+              }
             }
-          }
-        })
-      },
-      include: {
-        items: true
+          })
+        },
+        include: {
+          items: true
+        }
+      });
+
+      if (paymentResolution.debitedWalletId && paymentResolution.debitAmount > 0 && tx.walletTransaction?.create) {
+        await tx.walletTransaction.create({
+          data: {
+            walletId: paymentResolution.debitedWalletId,
+            orderId: created.id,
+            amount: paymentResolution.debitAmount,
+            type: 'debit',
+            description: `Dropshipper Prepaid Settlement for Order #DSP-${created.id.slice(0, 8).toUpperCase()}`,
+          },
+        });
       }
+
+      return created;
     });
 
     // Asynchronously trigger automated Order Push email notifications (Non-blocking)
@@ -310,6 +438,12 @@ export const pushDropshipperOrder = async (req, res) => {
     });
 
   } catch (error) {
+    if (error instanceof HttpDropshipperOrderError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error in pushDropshipperOrder:', error);
     return res.status(500).json({
       success: false,
@@ -356,6 +490,11 @@ export const pushBulkDropshipperOrders = async (req, res) => {
     const createdOrders = [];
     let totalBatchMargin = 0;
     const originPincode = await resolveDefaultOriginPincode();
+    const preparedItems = [];
+    let totalWalletDebit = 0;
+    const wantsBatchWallet =
+      req.body?.payWithWallet === true ||
+      String(req.body?.prepaidSettlementMethod || '').trim().toUpperCase() === 'WALLET';
 
     for (const item of orders) {
       const baseWholesale = Number(item.wholesaleCost || item.wholesale || 500);
@@ -400,56 +539,135 @@ export const pushBulkDropshipperOrders = async (req, res) => {
         paymentMode: itemPaymentMode
       };
 
-      const order = await prisma.order.create({
-        data: {
-          userId: firebaseUid,
-          totalAmount: selling,
-          shippingAddress,
-          paymentMethod: shippingAddress.paymentMode === 'COD' ? 'COD' : 'UPI',
-          paymentStatus: shippingAddress.paymentMode === 'COD' ? 'PENDING' : 'PAID',
-          orderStatus: 'ORDERED',
-          ...(fallbackProduct && {
-            items: {
-              create: {
-                productId: fallbackProduct.id,
-                quantity: qty,
-                price: selling
-              }
-            }
-          })
-        }
-      });
+      const itemDebit = itemPaymentMode === 'COD' ? 0 : totalWholesale + shipping;
+      if (wantsBatchWallet && itemDebit > 0) {
+        totalWalletDebit = Math.round((totalWalletDebit + itemDebit) * 100) / 100;
+      }
 
-      createdOrders.push({
-        id: `DSP-${order.id.slice(0, 8).toUpperCase()}`,
-        dbId: order.id,
-        date: new Date(order.createdAt).toLocaleString('en-IN', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit'
-        }),
-        customerName: shippingAddress.fullName,
-        customerPhone: shippingAddress.phone,
-        address: shippingAddress.addressLine,
-        city: shippingAddress.city,
-        state: shippingAddress.state,
-        pincode: shippingAddress.pincode,
-        productName: shippingAddress.productName,
-        productImg: fallbackProduct?.images?.[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=150&auto=format&fit=crop&q=80',
-        sku: shippingAddress.productSku,
+      preparedItems.push({
+        item,
+        baseWholesale,
         qty,
-        wholesaleCost: baseWholesale * qty,
-        customerPrice: selling,
-        shippingFee: shipping,
+        selling,
+        shipping,
         margin,
-        paymentMode: shippingAddress.paymentMode,
-        status: 'DISPATCHED',
-        courier: shippingAddress.courier,
-        awb: shippingAddress.awb
+        shippingAddress,
+        itemPaymentMode,
       });
     }
+
+    const runBatch = (fn) =>
+      wantsBatchWallet && totalWalletDebit > 0 && typeof prisma.$transaction === 'function'
+        ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
+        : fn(prisma);
+
+    await runBatch(async (tx) => {
+      let debitedWalletId = null;
+      if (wantsBatchWallet && totalWalletDebit > 0) {
+        if (typeof tx?.wallet?.updateMany !== 'function') {
+          throw new HttpDropshipperOrderError(402, 'Insufficient withdrawable wallet balance for bulk prepaid settlement.');
+        }
+        const upd = await tx.wallet.updateMany({
+          where: { userId: firebaseUid, balance: { gte: totalWalletDebit + SECURITY_RESERVE_TARGET } },
+          data: { balance: { decrement: totalWalletDebit } },
+        });
+        if (!upd || upd.count === 0) {
+          throw new HttpDropshipperOrderError(
+            402,
+            'Insufficient withdrawable wallet balance (after ₹5,000 security reserve) for bulk prepaid settlement.'
+          );
+        }
+        const wallet = tx.wallet.findUnique ? await tx.wallet.findUnique({ where: { userId: firebaseUid } }) : null;
+        debitedWalletId = wallet?.id || null;
+        if (debitedWalletId && tx.walletTransaction?.create) {
+          await tx.walletTransaction.create({
+            data: {
+              walletId: debitedWalletId,
+              amount: totalWalletDebit,
+              type: 'debit',
+              description: `Dropshipper Bulk Prepaid Settlement (${preparedItems.length} orders)`,
+            },
+          });
+        }
+      }
+
+      for (const prep of preparedItems) {
+        let resolvedMethod = prep.itemPaymentMode === 'COD' ? 'COD' : 'UPI';
+        let resolvedStatus = 'PENDING';
+        let paymentMeta = null;
+
+        if (prep.itemPaymentMode !== 'COD') {
+          if (wantsBatchWallet && debitedWalletId) {
+            resolvedMethod = 'WALLET';
+            resolvedStatus = 'PAID';
+            paymentMeta = { paymentGateway: 'WALLET' };
+          } else {
+            const pRes = await resolveDropshipperPaymentInTx(tx, {
+              userId: firebaseUid,
+              paymentMode: prep.itemPaymentMode,
+              debitAmount: 0,
+              body: prep.item,
+            });
+            resolvedMethod = pRes.paymentMethod;
+            resolvedStatus = pRes.paymentStatus;
+            paymentMeta = pRes.paymentMeta;
+          }
+        }
+
+        const order = await tx.order.create({
+          data: {
+            userId: firebaseUid,
+            totalAmount: prep.selling,
+            shippingAddress: {
+              ...prep.shippingAddress,
+              ...(paymentMeta || {}),
+            },
+            paymentMethod: resolvedMethod,
+            paymentStatus: resolvedStatus,
+            orderStatus: 'ORDERED',
+            ...(fallbackProduct && {
+              items: {
+                create: {
+                  productId: fallbackProduct.id,
+                  quantity: prep.qty,
+                  price: prep.selling
+                }
+              }
+            })
+          }
+        });
+
+        createdOrders.push({
+          id: `DSP-${order.id.slice(0, 8).toUpperCase()}`,
+          dbId: order.id,
+          date: new Date(order.createdAt).toLocaleString('en-IN', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+          }),
+          customerName: prep.shippingAddress.fullName,
+          customerPhone: prep.shippingAddress.phone,
+          address: prep.shippingAddress.addressLine,
+          city: prep.shippingAddress.city,
+          state: prep.shippingAddress.state,
+          pincode: prep.shippingAddress.pincode,
+          productName: prep.shippingAddress.productName,
+          productImg: fallbackProduct?.images?.[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=150&auto=format&fit=crop&q=80',
+          sku: prep.shippingAddress.productSku,
+          qty: prep.qty,
+          wholesaleCost: prep.baseWholesale * prep.qty,
+          customerPrice: prep.selling,
+          shippingFee: prep.shipping,
+          margin: prep.margin,
+          paymentMode: prep.shippingAddress.paymentMode,
+          status: 'DISPATCHED',
+          courier: prep.shippingAddress.courier,
+          awb: prep.shippingAddress.awb
+        });
+      }
+    });
 
     return res.status(201).json({
       success: true,
@@ -460,6 +678,12 @@ export const pushBulkDropshipperOrders = async (req, res) => {
     });
 
   } catch (error) {
+    if (error instanceof HttpDropshipperOrderError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error in pushBulkDropshipperOrders:', error);
     return res.status(500).json({
       success: false,
@@ -632,9 +856,6 @@ export const updateDropshipperOrder = async (req, res) => {
         ...(finalStatus && { orderStatus: finalStatus === 'IN_TRANSIT' ? 'SHIPPED' : finalStatus }),
         ...(paymentMode && {
           paymentMethod: paymentMode.toUpperCase() === 'COD' ? 'COD' : 'UPI',
-          ...(adminCaller && !finalPaymentStatus && {
-            paymentStatus: paymentMode.toUpperCase() === 'COD' ? 'PENDING' : 'PAID',
-          }),
         }),
         ...(finalPaymentStatus && { paymentStatus: finalPaymentStatus }),
       },
@@ -759,7 +980,9 @@ export const cancelDropshipperOrder = async (req, res) => {
     const { orderId } = req.params;
     const { cancellationReason = 'Customer requested cancellation via WhatsApp/Store' } = req.body;
 
-    const order = await resolveOwnedDropshipperOrder(req, res, orderId);
+    const order = await resolveOwnedDropshipperOrder(req, res, orderId, {
+      items: { include: { product: true } }
+    });
     if (!order) return;
     const dbOrderId = order.id;
 
@@ -781,12 +1004,34 @@ export const cancelDropshipperOrder = async (req, res) => {
       cancelledAt: new Date().toISOString()
     };
 
-    const cancelledOrder = await prisma.order.update({
-      where: { id: dbOrderId },
-      data: {
-        orderStatus: 'CANCELLED',
-        shippingAddress: updatedAddressPayload
+    const runCancelTx = (fn) =>
+      typeof prisma.$transaction === 'function'
+        ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
+        : fn(prisma);
+
+    const cancelledOrder = await runCancelTx(async (tx) => {
+      await cancelOrderShipmentsAndReleaseStockInTx(tx, dbOrderId, {
+        reason: cancellationReason,
+        items: order.items || [],
+      });
+
+      const upd = await tx.order.update({
+        where: { id: dbOrderId },
+        data: {
+          orderStatus: 'CANCELLED',
+          shippingAddress: updatedAddressPayload
+        }
+      });
+
+      if (tx.orderItem?.updateMany) {
+        await tx.orderItem.updateMany({
+          where: { orderId: dbOrderId },
+          data: { itemStatus: 'CANCELLED' },
+        });
       }
+
+      await clawbackAffiliateMarginInTx(tx, dbOrderId);
+      return upd;
     });
 
     return res.status(200).json({
@@ -797,6 +1042,12 @@ export const cancelDropshipperOrder = async (req, res) => {
     });
 
   } catch (error) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error in cancelDropshipperOrder:', error);
     return res.status(500).json({
       success: false,
@@ -1009,7 +1260,11 @@ export const simulateCourierStatus = async (req, res) => {
       currentAddr.deliveredAt = new Date().toISOString();
       currentAddr.deliveryVerified = true;
 
-      if (instantSettlement && netMargin > 0) {
+      const isCodOrder = String(order.paymentMethod || '').toUpperCase() === 'COD';
+      const isPaymentCollected = isCodOrder || order.paymentStatus === 'PAID';
+      const nextPaymentStatus = isPaymentCollected ? 'PAID' : order.paymentStatus;
+
+      if (instantSettlement && netMargin > 0 && isPaymentCollected) {
         // Double-credit prevention: Check if already credited for this orderId
         const existingTx = await prisma.walletTransaction.findFirst({
           where: {
@@ -1064,7 +1319,7 @@ export const simulateCourierStatus = async (req, res) => {
               where: { id: order.id },
               data: {
                 orderStatus: 'DELIVERED',
-                paymentStatus: 'PAID', // Cash collected on delivery
+                paymentStatus: nextPaymentStatus,
                 shippingAddress: currentAddr
               }
             });
@@ -1082,7 +1337,7 @@ export const simulateCourierStatus = async (req, res) => {
             where: { id: order.id },
             data: {
               orderStatus: 'DELIVERED',
-              paymentStatus: 'PAID',
+              paymentStatus: nextPaymentStatus,
               shippingAddress: currentAddr
             }
           });
@@ -1092,7 +1347,7 @@ export const simulateCourierStatus = async (req, res) => {
           where: { id: order.id },
           data: {
             orderStatus: 'DELIVERED',
-            paymentStatus: 'PAID',
+            paymentStatus: nextPaymentStatus,
             shippingAddress: currentAddr
           }
         });

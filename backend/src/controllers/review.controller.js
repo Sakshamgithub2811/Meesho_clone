@@ -1,24 +1,8 @@
 import prisma from '../config/prisma.js';
-
-const getUserId = (req) => {
-  return req.user?.id || req.headers['x-user-id'] || req.query.userId || req.body.userId || 'guest_customer';
-};
-
-const ensureProfile = async (userId) => {
-  if (!userId) return null;
-  const existing = await prisma.profile.findUnique({ where: { id: userId } });
-  if (!existing) {
-    return await prisma.profile.create({
-      data: {
-        id: userId,
-        fullName: 'Customer',
-        email: `${userId}@customer.meesho`,
-        role: 'CUSTOMER'
-      }
-    });
-  }
-  return existing;
-};
+import {
+  requireAuthenticatedUser,
+  ensureAuthenticatedProfile,
+} from '../middlewares/ownership.middleware.js';
 
 /**
  * Submit or update a product review
@@ -26,8 +10,14 @@ const ensureProfile = async (userId) => {
  */
 export const createReview = async (req, res) => {
   try {
-    const userId = getUserId(req);
-    await ensureProfile(userId);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    });
 
     const {
       productId,
@@ -297,7 +287,8 @@ export const getProductReviews = async (req, res) => {
  */
 export const checkCanReview = async (req, res) => {
   try {
-    const userId = getUserId(req);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
     const { productId } = req.params;
 
     // Check delivered order
@@ -353,8 +344,9 @@ const reviewHelpfulVotes = new Map();
 
 export const voteHelpfulReview = async (req, res) => {
   try {
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
     const { id } = req.params;
-    const userId = getUserId(req);
 
     if (!reviewHelpfulVotes.has(id)) {
       reviewHelpfulVotes.set(id, new Set());

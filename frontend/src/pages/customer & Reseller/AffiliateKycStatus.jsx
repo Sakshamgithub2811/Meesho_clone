@@ -8,7 +8,7 @@ import {
   subscribeAffiliateApp,
   clearAffiliateApp
 } from '../../services/affiliateSessionStore';
-import { getStoredCustomer } from '../../services/customerAuthService';
+import { getStoredCustomer, resolveClientAuthToken } from '../../services/customerAuthService';
 import { getStoredAffiliate } from '../../services/affiliateAuthService';
 
 export default function AffiliateKycStatus({ onNavigate }) {
@@ -88,7 +88,14 @@ export default function AffiliateKycStatus({ onNavigate }) {
         if (app?.applicationId) queryParams.push(`applicationId=${encodeURIComponent(app.applicationId)}`);
 
         const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
-        const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status${queryString}`);
+        const token = await resolveClientAuthToken();
+        if (!token) {
+          if (isMounted) setIsVerifying(false);
+          return;
+        }
+        const res = await fetch(`${API_V1_BASE}/admin-kyc/affiliate-status${queryString}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (!res.ok) {
           if (isMounted) setIsVerifying(false);
           return;

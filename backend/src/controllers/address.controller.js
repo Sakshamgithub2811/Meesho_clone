@@ -1,15 +1,20 @@
 import prisma from '../config/prisma.js';
 import {
-  getAuthenticatedUserId,
+  requireAuthenticatedUser,
   assertResourceOwnership,
-  resolveOptionalActorId,
-  ensureActorProfile,
+  ensureAuthenticatedProfile,
 } from '../middlewares/ownership.middleware.js';
 
 export const getAddresses = async (req, res) => {
   try {
-    const userId = resolveOptionalActorId(req);
-    await ensureActorProfile(prisma, req, userId);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    });
 
     const addresses = await prisma.address.findMany({
       where: { userId },
@@ -33,8 +38,14 @@ export const getAddresses = async (req, res) => {
 
 export const createAddress = async (req, res) => {
   try {
-    const userId = resolveOptionalActorId(req);
-    await ensureActorProfile(prisma, req, userId);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    });
 
     const fullName = req.body.fullName || req.body.name;
     const phone = req.body.phone || req.body.mobileNumber || req.body.phoneNumber;
@@ -128,31 +139,24 @@ export const createAddress = async (req, res) => {
 
 export const deleteAddress = async (req, res) => {
   try {
-    const userId = resolveOptionalActorId(req);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
     const { id } = req.params;
 
     const existing = await prisma.address.findUnique({
       where: { id }
     });
-    if (!existing) {
-      return res.status(404).json({
-        success: false,
-        message: 'Address not found'
+    if (!assertResourceOwnership(req, res, existing, { resourceName: 'Address' })) return;
+
+    if (typeof prisma.address.deleteMany === 'function') {
+      await prisma.address.deleteMany({
+        where: { id, userId: existing.userId }
+      });
+    } else {
+      await prisma.address.delete({
+        where: { id }
       });
     }
-
-    if (getAuthenticatedUserId(req)) {
-      if (!assertResourceOwnership(req, res, existing, { resourceName: 'Address' })) return;
-    } else if (existing.userId !== userId) {
-      return res.status(403).json({
-        success: false,
-        message: 'Forbidden: You do not have permission to delete this address'
-      });
-    }
-
-    await prisma.address.delete({
-      where: { id }
-    });
 
     return res.status(200).json({
       success: true,

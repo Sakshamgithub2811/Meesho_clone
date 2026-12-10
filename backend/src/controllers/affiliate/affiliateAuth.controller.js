@@ -101,7 +101,7 @@ export const registerAffiliate = async (req, res) => {
       stats: {
         totalEarnings: profile.wallet?.balance ?? 0.0,
         pendingPayout: profile.wallet?.pending ?? 0.0,
-        clicks: (profile._count?.orders ?? 0) * 3,
+        clicks: 0,
         conversions: profile._count?.orders ?? 0
       }
     };
@@ -192,7 +192,7 @@ export const loginAffiliate = async (req, res) => {
       stats: {
         totalEarnings: profile.wallet?.balance ?? 0.0,
         pendingPayout: profile.wallet?.pending ?? 0.0,
-        clicks: (profile._count?.orders ?? 0) * 3,
+        clicks: 0,
         conversions: profile._count?.orders ?? 0
       }
     };

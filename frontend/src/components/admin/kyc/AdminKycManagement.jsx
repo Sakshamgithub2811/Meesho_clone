@@ -2,7 +2,7 @@ import { API_V1_BASE } from '../../../config/apiConfig';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { auth } from '../../../utils/firebase';
-import { useSelector } from 'react-redux';
+import { resolveClientAuthToken } from '../../../utils/authToken';
 import { Button } from '../../ui/button';
 import { ShieldCheck, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
@@ -34,8 +34,6 @@ const STATUS_OPTIONS = [
  * KycStatsGrid, KycFilterBar, KycTable, and KycReviewModal.
  */
 export default function AdminKycManagement({ initialType = 'ALL' }) {
-  const currentUser = useSelector((state) => state.user?.currentUser);
-  
   const [applications, setApplications] = useState([]);
   const [stats, setStats] = useState({ total: 0, pending: 0, underReview: 0, approved: 0, rejected: 0 });
   const [loading, setLoading] = useState(true);
@@ -57,7 +55,7 @@ export default function AdminKycManagement({ initialType = 'ALL' }) {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
       if (!token) return;
       const params = new URLSearchParams();
       if (selectedStatus !== 'ALL') params.append('status', selectedStatus);
@@ -87,9 +85,7 @@ export default function AdminKycManagement({ initialType = 'ALL' }) {
   };
 
   useEffect(() => {
-    if (auth.currentUser || currentUser?.id) {
-      Promise.resolve().then(() => fetchApplications());
-    }
+    Promise.resolve().then(() => fetchApplications());
     const unsubscribe = auth.onAuthStateChanged((user) => {
       if (user) {
         fetchApplications();
@@ -122,7 +118,7 @@ export default function AdminKycManagement({ initialType = 'ALL' }) {
 
     try {
       setActionLoading(true);
-      const token = (await auth.currentUser?.getIdToken()) || currentUser?.id;
+      const token = await resolveClientAuthToken();
       if (!token) return;
       const res = await axios.put(
         `${API_V1_BASE}/admin-kyc/${reviewApp.id}/status`,

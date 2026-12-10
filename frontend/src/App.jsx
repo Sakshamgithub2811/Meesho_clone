@@ -100,16 +100,12 @@ const screenCatalog = [
   { path: '/dropshipper-login', name: 'Dropshipper B2B Login', icon: '🔐', group: 'Reseller & Shop' },
   { path: '/resell-earn', name: 'Resell & Earn', icon: '💰', group: 'Reseller & Shop' },
   { path: '/earnings-dashboard-1', name: 'Earnings Dashboard 1', icon: '📈', group: 'Reseller & Shop' },
-  { path: '/earnings-dashboard-2', name: 'Earnings Dashboard 2', icon: '📊', group: 'Reseller & Shop' },
   { path: '/dropshipper-register', name: 'Become Dropshipper (KYC)', icon: '🚀', group: 'Reseller & Shop' },
   { path: '/payout-confirmation', name: 'Payout Confirmation', icon: '✅', group: 'Reseller & Shop' },
   { path: '/affiliate-program', name: 'Affiliate Program', icon: '🤝', group: 'Reseller & Shop' },
   { path: '/affiliate-panel', name: 'Affiliate Panel', icon: '👑', group: 'Reseller & Shop' },
   { path: '/affiliate-kyc', name: 'Become Affiliate (KYC)', icon: '🪪', group: 'Reseller & Shop' },
   { path: '/affiliate-kyc-status', name: 'Affiliate KYC Status', icon: '⏳', group: 'Reseller & Shop' },
-  { path: '/community-hub', name: 'Community Hub', icon: '👥', group: 'Reseller & Shop' },
-  { path: '/messenger', name: 'Messenger Hub', icon: '💬', group: 'Reseller & Shop' },
-  { path: '/conversation', name: 'Conversation Screen', icon: '🗨️', group: 'Reseller & Shop' },
   { path: '/notifications', name: 'Notification Center', icon: '🔔', group: 'Reseller & Shop' },
   { path: '/login', name: 'Login / Sign Up', icon: '🔐', group: 'Reseller & Shop' },
 
@@ -126,7 +122,6 @@ const screenCatalog = [
   { path: '/western', name: 'Women Western', icon: '👗', group: 'Shopping' },
   // { path: '/spotlight', name: 'Curated Spotlight', icon: '🌟', group: 'Shopping' },
   { path: '/flash', name: 'Flash Sale Landing', icon: '⚡', group: 'Shopping' },
-  { path: '/luxe', name: 'Flutter Luxe Theme', icon: '✨', group: 'Shopping' },
   { path: '/reviews', name: 'Ratings & Reviews', icon: '⭐', group: 'Shopping' },
   { path: '/write-review', name: 'Write a Review', icon: '✍️', group: 'Shopping' },
   { path: '/user-dashboard1', name: 'User Dashboard (Live Theme)', icon: '🛍️', group: 'Shopping' },
@@ -144,8 +139,6 @@ const screenCatalog = [
   { path: '/track', name: 'Live AWB Tracking', icon: '📍', group: 'Logistics' },
 
   // 5. Supplier Hub
-  { path: '/supplier-dashboard-2', name: 'Supplier Dashboard 2', icon: '📈', group: 'Supplier' },
-  { path: '/supplier-dashboard-1', name: 'Supplier Dashboard 1', icon: '📉', group: 'Supplier' },
   { path: '/supplier-inventory', name: 'Inventory Management', icon: '📦', group: 'Supplier' },
   { path: '/supplier-orders', name: 'Supplier Orders List', icon: '📑', group: 'Supplier' },
   { path: '/add-product', name: 'Add New Product', icon: '➕', group: 'Supplier' },

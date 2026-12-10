@@ -1,12 +1,13 @@
 import { Router } from 'express';
-import { verifyAuth } from '../../middlewares/auth.middleware.js';
+import { verifyAuth, authorizeRole } from '../../middlewares/auth.middleware.js';
 import { getMyProfile, updateMyProfile, changePassword } from '../../controllers/admin/adminProfile.controller.js';
 
 const router = Router();
 
-// Teeno routes token protected hain
-router.get('/me', verifyAuth, getMyProfile);
-router.put('/update', verifyAuth, updateMyProfile);
-router.post('/change-password', verifyAuth, changePassword);
+// Teeno routes token + ADMIN role protected hain
+router.use(verifyAuth, authorizeRole('ADMIN'));
+router.get('/me', getMyProfile);
+router.put('/update', updateMyProfile);
+router.post('/change-password', changePassword);
 
 export default router;

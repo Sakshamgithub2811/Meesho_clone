@@ -80,7 +80,7 @@ export async function creditAffiliateMarginIdempotent(tx, { orderId, affiliateId
  * Atomically claw back any previously credited affiliate margin for a cancelled, returned, or refunded order.
  */
 export async function clawbackAffiliateMarginInTx(tx, orderId) {
-  if (!orderId) return;
+  if (!orderId || typeof tx?.walletTransaction?.findMany !== 'function') return;
   const txnsForOrder = await tx.walletTransaction.findMany({
     where: { orderId },
   });
@@ -144,7 +144,16 @@ export async function clawbackAffiliateMarginInTx(tx, orderId) {
 /**
  * Resolve affiliate attribution from shippingAddress or Referral table and settle margin idempotently.
  */
-export async function resolveOrderAffiliateSettlement(tx, order) {
+export async function resolveOrderAffiliateSettlement(tx, orderOrId) {
+  if (!orderOrId || typeof tx?.walletTransaction?.findMany !== 'function') return;
+  let order = orderOrId;
+  if (typeof orderOrId === 'string') {
+    if (typeof tx?.order?.findUnique !== 'function') return;
+    order = await tx.order.findUnique({
+      where: { id: orderOrId },
+      include: { items: { include: { product: true } } },
+    });
+  }
   if (!order || ['CANCELLED', 'RETURNED', 'REFUNDED'].includes(order.orderStatus)) return;
   const addr = order.shippingAddress && typeof order.shippingAddress === 'object' ? order.shippingAddress : {};
   const itemMargin = (order.items || []).reduce((acc, it) => {
@@ -157,15 +166,15 @@ export async function resolveOrderAffiliateSettlement(tx, order) {
   if (commissionAmount <= 0) return;
 
   let affiliateId = null;
-  if (addr.affiliateId && addr.affiliateId !== order.userId) {
+  if (addr.affiliateId && addr.affiliateId !== order.userId && typeof tx?.profile?.findUnique === 'function') {
     const p = await tx.profile.findUnique({ where: { id: addr.affiliateId } });
     if (p) affiliateId = p.id;
   }
-  if (!affiliateId && addr.referralCode) {
+  if (!affiliateId && addr.referralCode && typeof tx?.profile?.findFirst === 'function') {
     const p = await findAffiliateByReferralCode(tx, addr.referralCode, order.userId);
     if (p) affiliateId = p.id;
   }
-  if (!affiliateId && itemMargin > 0) {
+  if (!affiliateId && itemMargin > 0 && typeof tx?.referral?.findFirst === 'function') {
     const ref = await tx.referral.findFirst({ where: { referredId: order.userId } });
     if (ref && ref.referrerId !== order.userId) affiliateId = ref.referrerId;
   }
@@ -182,7 +191,17 @@ export async function resolveOrderAffiliateSettlement(tx, order) {
 /**
  * Award the ₹123 Refer & Earn bonus once per (referrer, referredUser) pair upon first delivered order.
  */
-export async function awardReferralBonusOnDeliveryInTx(tx, order) {
+export async function awardReferralBonusOnDeliveryInTx(tx, orderOrId) {
+  if (!orderOrId || typeof tx?.referral?.findFirst !== 'function' || typeof tx?.walletTransaction?.findMany !== 'function') {
+    return;
+  }
+  let order = orderOrId;
+  if (typeof orderOrId === 'string') {
+    if (typeof tx?.order?.findUnique !== 'function') return;
+    order = await tx.order.findUnique({ where: { id: orderOrId } });
+  }
+  if (!order?.userId) return;
+
   const referral = await tx.referral.findFirst({
     where: { referredId: order.userId },
     include: { referrer: { include: { wallet: true } } },

@@ -56,6 +56,9 @@ export function buildFlashSaleUpdatePayload(current, body = {}, { trimStrings = 
   const norm = (val) => (trimStrings && typeof val === 'string' ? val.trim() : val);
 
   if (endTime !== undefined && endTime !== null && endTime !== '') {
+    if (typeof endTime !== 'string') {
+      return { error: 'endTime must be an ISO date string' };
+    }
     const parsed = new Date(endTime);
     if (Number.isNaN(parsed.getTime())) {
       return { error: 'Invalid endTime date format' };

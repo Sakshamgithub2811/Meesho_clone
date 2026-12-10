@@ -1,5 +1,9 @@
 import prisma from '../../config/prisma.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
+import {
+  requireAuthenticatedUser,
+  ensureAuthenticatedProfile,
+} from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. GET ALL SUPPORT TICKETS FOR ADMIN (With Filters, Search & Summary KPIs)
@@ -235,13 +239,8 @@ export const updateTicketStatus = async (req, res) => {
  */
 export const createSupportTicket = async (req, res) => {
   try {
-    const userId =
-      req.user?.id ||
-      req.headers['x-user-id'] ||
-      req.headers['x-customer-id'] ||
-      req.headers['x-affiliate-id'] ||
-      req.body.userId ||
-      'guest_customer';
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
 
     const { subject, description, category = 'Other Concerns', priority = 'normal', orderId } = req.body;
 
@@ -252,19 +251,13 @@ export const createSupportTicket = async (req, res) => {
       });
     }
 
-    // Ensure profile exists in DB
-    try {
-      await prisma.profile.upsert({
-        where: { id: userId },
-        update: {},
-        create: {
-          id: userId,
-          fullName: 'Customer',
-          email: `${userId}@customer.meesho`,
-          role: 'CUSTOMER'
-        }
-      });
-    } catch (_) {}
+    // Ensure profile exists in DB for authenticated caller
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER',
+    }).catch(() => {});
 
     const newTicket = await prisma.supportTicket.create({
       data: {
@@ -298,13 +291,8 @@ export const createSupportTicket = async (req, res) => {
  */
 export const getMySupportTickets = async (req, res) => {
   try {
-    const userId =
-      req.user?.id ||
-      req.headers['x-user-id'] ||
-      req.headers['x-customer-id'] ||
-      req.headers['x-affiliate-id'] ||
-      req.query.userId ||
-      'guest_customer';
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
 
     const tickets = await prisma.supportTicket.findMany({
       where: { userId },
