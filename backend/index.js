@@ -59,7 +59,14 @@ app.use(cors({
     'Origin'
   ],
 }));
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({
+  limit: '50mb',
+  verify: (req, _res, buf) => {
+    if (buf && buf.length) {
+      req.rawBody = buf;
+    }
+  }
+}));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // Static uploads directory for product images & SPF proofs (supports local, cwd, & Vercel /tmp)

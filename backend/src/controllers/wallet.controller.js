@@ -134,6 +134,14 @@ export const getMyWallet = async (req, res) => {
   }
 };
 
+class HttpWalletError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.name = 'HttpWalletError';
+    this.statusCode = statusCode;
+  }
+}
+
 /**
  * POST /api/v1/wallet/withdraw
  * Authenticated atomic withdrawal request with double-entry ledger transaction
@@ -149,7 +157,7 @@ export const requestWithdrawal = async (req, res) => {
     const minPayout = Number(currentSettings.minPayoutThreshold ?? 500);
 
     const numAmount = parseFloat(amount);
-    if (!numAmount || isNaN(numAmount) || numAmount < minPayout) {
+    if (!numAmount || !Number.isFinite(numAmount) || numAmount < minPayout) {
       return res.status(400).json({
         success: false,
         message: `Minimum withdrawal amount is ₹${minPayout.toFixed(2)}`
@@ -161,25 +169,48 @@ export const requestWithdrawal = async (req, res) => {
       return;
     }
 
-    if (wallet.balance < numAmount) {
-      return res.status(400).json({
-        success: false,
-        message: `Insufficient wallet balance. Available: ₹${wallet.balance.toFixed(2)}, Requested: ₹${numAmount.toFixed(2)}`
-      });
-    }
-
-    // Atomic withdrawal transaction
+    // Atomic withdrawal transaction with conditional balance guard
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Deduct available balance and hold in pending escrow
-      const updatedWallet = await tx.wallet.update({
-        where: { id: wallet.id },
-        data: {
-          balance: { decrement: numAmount },
-          pending: { increment: numAmount }
+      let updatedWallet;
+      if (typeof tx.wallet?.updateMany === 'function') {
+        const debited = await tx.wallet.updateMany({
+          where: {
+            id: wallet.id,
+            balance: { gte: numAmount }
+          },
+          data: {
+            balance: { decrement: numAmount },
+            pending: { increment: numAmount }
+          }
+        });
+        if (!debited || debited.count === 0) {
+          const latestWallet = await tx.wallet.findUnique({ where: { id: wallet.id } });
+          const avail = Number(latestWallet?.balance || 0);
+          throw new HttpWalletError(
+            400,
+            `Insufficient wallet balance. Available: ₹${avail.toFixed(2)}, Requested: ₹${numAmount.toFixed(2)}`
+          );
         }
-      });
+        updatedWallet = await tx.wallet.findUnique({ where: { id: wallet.id } });
+      } else {
+        const latestWallet = await tx.wallet.findUnique({ where: { id: wallet.id } });
+        const avail = Number(latestWallet?.balance || 0);
+        if (avail < numAmount) {
+          throw new HttpWalletError(
+            400,
+            `Insufficient wallet balance. Available: ₹${avail.toFixed(2)}, Requested: ₹${numAmount.toFixed(2)}`
+          );
+        }
+        updatedWallet = await tx.wallet.update({
+          where: { id: wallet.id },
+          data: {
+            balance: { decrement: numAmount },
+            pending: { increment: numAmount }
+          }
+        });
+      }
 
-      // 2. Record debit in transaction ledger marked as PENDING payout
+      // Record debit in transaction ledger marked as PENDING payout
       const txn = await tx.walletTransaction.create({
         data: {
           walletId: wallet.id,
@@ -189,7 +220,7 @@ export const requestWithdrawal = async (req, res) => {
         }
       });
 
-      // 3. Create persistent user notification
+      // Create persistent user notification
       await tx.notification.create({
         data: {
           userId,
@@ -206,7 +237,7 @@ export const requestWithdrawal = async (req, res) => {
       }).catch(() => {});
 
       return { updatedWallet, txn };
-    });
+    }, { isolationLevel: 'Serializable' });
 
     return res.status(200).json({
       success: true,
@@ -221,6 +252,12 @@ export const requestWithdrawal = async (req, res) => {
       }
     });
   } catch (error) {
+    if (error instanceof HttpWalletError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error processing withdrawal:', error);
     return res.status(500).json({
       success: false,

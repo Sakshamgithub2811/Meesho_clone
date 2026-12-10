@@ -34,7 +34,7 @@ setInterval(() => {
       activeCallSessions.delete(key);
     }
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref?.();
 
 /**
  * Initiate an encrypted Call Bridge between driver and customer

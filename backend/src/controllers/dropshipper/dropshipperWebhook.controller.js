@@ -1,4 +1,82 @@
+import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
+
+const WEBHOOK_TOKEN_PREFIX = 'wh_live_';
+const ALLOWED_DROPSHIPPER_ROLES = ['DROPSHIPPER', 'RESELLER', 'ADMIN'];
+
+function verifyWebhookHmac(rawPayload, incomingSig, secrets) {
+  if (typeof incomingSig !== 'string' || !incomingSig.trim() || !Array.isArray(secrets) || secrets.length === 0) {
+    return false;
+  }
+
+  const cleanSig = incomingSig.trim().replace(/^sha256=/i, '').trim();
+  if (!cleanSig) return false;
+
+  let actualBuf = null;
+  if (/^[0-9a-f]{64}$/i.test(cleanSig)) {
+    actualBuf = Buffer.from(cleanSig.toLowerCase(), 'hex');
+  } else {
+    const decoded = Buffer.from(cleanSig, 'base64');
+    if (decoded.length === 32 && decoded.toString('base64') === cleanSig) {
+      actualBuf = decoded;
+    }
+  }
+
+  if (!actualBuf || actualBuf.length !== 32) {
+    return false;
+  }
+
+  for (const secret of secrets) {
+    const expectedBuf = crypto.createHmac('sha256', secret).update(rawPayload).digest();
+    if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function resolveDropshipperByWebhookToken(webhookToken) {
+  const rawToken = typeof webhookToken === 'string' ? webhookToken.trim() : '';
+  if (!rawToken.startsWith(WEBHOOK_TOKEN_PREFIX)) {
+    return null;
+  }
+
+  const cleanUid = rawToken.slice(WEBHOOK_TOKEN_PREFIX.length).trim();
+  if (!cleanUid) {
+    return null;
+  }
+
+  const exactMatch = await prisma.profile.findFirst({
+    where: {
+      id: cleanUid,
+      role: { in: ALLOWED_DROPSHIPPER_ROLES },
+      isDeleted: false,
+      isActive: true,
+    },
+  });
+  if (exactMatch) {
+    return exactMatch;
+  }
+
+  // Allow 10+ char UI-truncated UID prefix ONLY if it uniquely identifies one dropshipper
+  if (cleanUid.length >= 10 && typeof prisma.profile.findMany === 'function') {
+    const matches = await prisma.profile.findMany({
+      where: {
+        id: { startsWith: cleanUid },
+        role: { in: ALLOWED_DROPSHIPPER_ROLES },
+        isDeleted: false,
+        isActive: true,
+      },
+      take: 2,
+    });
+    if (Array.isArray(matches) && matches.length === 1) {
+      return matches[0];
+    }
+  }
+
+  return null;
+}
 
 /**
  * 1. Live Inbound Webhook Receiver (Shopify / WooCommerce / Custom Bot)
@@ -11,8 +89,16 @@ export const receiveInboundWebhook = async (req, res) => {
 
     console.log(`[Inbound Webhook] Received event for token: ${webhookToken}`);
 
-    // If payload is empty or test ping
-    if (!payload || Object.keys(payload).length === 0) {
+    const profile = await resolveDropshipperByWebhookToken(webhookToken);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        message: 'No active dropshipper found for this webhook signature'
+      });
+    }
+
+    // If payload is empty or test ping for a valid tenant token
+    if (!payload || typeof payload !== 'object' || Object.keys(payload).length === 0) {
       return res.status(200).json({
         success: true,
         status: 200,
@@ -21,22 +107,54 @@ export const receiveInboundWebhook = async (req, res) => {
       });
     }
 
-    // Try to find dropshipper from webhookToken (token is typically prefix + uid)
-    const cleanUid = webhookToken.replace('wh_live_', '');
-    const profile = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: cleanUid },
-          { id: { startsWith: cleanUid } },
-          { role: 'DROPSHIPPER' }
-        ]
-      }
-    });
+    // Enforce tenant-scoped secret lookup and timing-safe HMAC verification on order ingestion
+    const integrations = prisma.storeIntegration?.findMany
+      ? await prisma.storeIntegration.findMany({
+          where: { userId: profile.id },
+        })
+      : [];
 
-    if (!profile) {
-      return res.status(404).json({
+    const shopDomainHeader = String(
+      req.headers?.['x-shopify-shop-domain'] || req.headers?.['x-wc-webhook-source'] || ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const scopedIntegrations = shopDomainHeader
+      ? integrations.filter(
+          (i) => !i.storeDomain || String(i.storeDomain).trim().toLowerCase() === shopDomainHeader
+        )
+      : integrations;
+
+    const configuredSecrets = [
+      ...scopedIntegrations.map((i) => (typeof i.webhookSecret === 'string' ? i.webhookSecret.trim() : '')),
+      typeof process.env.DROPSHIPPER_WEBHOOK_SECRET === 'string' ? process.env.DROPSHIPPER_WEBHOOK_SECRET.trim() : '',
+    ].filter(Boolean);
+
+    if (configuredSecrets.length === 0) {
+      return res.status(401).json({
         success: false,
-        message: 'No active dropshipper found for this webhook signature'
+        message: 'Webhook secret is not configured for this dropshipper store'
+      });
+    }
+
+    const incomingSig =
+      req.headers?.['x-shopify-hmac-sha256'] ||
+      req.headers?.['x-wc-webhook-signature'] ||
+      req.headers?.['x-mshoppy-signature'] ||
+      req.headers?.['x-webhook-signature'] ||
+      req.headers?.['x-hub-signature-256'];
+
+    const rawPayload = Buffer.isBuffer(req.rawBody)
+      ? req.rawBody
+      : typeof req.rawBody === 'string'
+      ? Buffer.from(req.rawBody, 'utf8')
+      : Buffer.from(JSON.stringify(payload), 'utf8');
+
+    if (!verifyWebhookHmac(rawPayload, incomingSig, configuredSecrets)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid or missing webhook HMAC signature'
       });
     }
 
@@ -59,7 +177,7 @@ export const receiveInboundWebhook = async (req, res) => {
     const fallbackProduct = await prisma.product.findFirst({
       where: { isDeleted: false, isActive: true }
     });
-    const randomAwb = `DEL-${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+    const randomAwb = `DEL-${crypto.randomInt(1000000000, 10000000000)}`;
 
     const shippingAddress = {
       fullName: customerName,

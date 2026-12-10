@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import prisma from '../config/prisma.js';
 import transporter from '../config/emailTransporter.js';
 import { calculateCouponDiscount } from './coupon.controller.js';
@@ -18,6 +19,257 @@ import {
   getAuthenticatedUserRole,
   ensureAuthenticatedProfile,
 } from '../middlewares/ownership.middleware.js';
+
+const MAX_COD_OTP_ATTEMPTS = 5;
+const COD_OTP_TTL_MS = 10 * 60 * 1000;
+const COD_OTP_RESEND_COOLDOWN_MS = 30 * 1000;
+
+class HttpOrderError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.name = 'HttpOrderError';
+    this.statusCode = statusCode;
+  }
+}
+
+function getAffiliateMarginDescriptionRegex() {
+  return /affiliate.*margin|custom margin|reseller.*margin/i;
+}
+
+async function ensureWalletInTx(tx, userId) {
+  let wallet = await tx.wallet.findUnique({ where: { userId } });
+  if (!wallet) {
+    wallet = await tx.wallet.create({
+      data: { userId, balance: 0, pending: 0 },
+    });
+  }
+  return wallet;
+}
+
+async function findAffiliateByReferralCode(client, referralCode, excludeUserId) {
+  const cleanRef = typeof referralCode === 'string' ? referralCode.trim().toUpperCase() : '';
+  if (!cleanRef) return null;
+  const cleanSuffix = cleanRef.replace(/^(MSHOPPY|AFF-)/, '');
+  const profile = await client.profile.findFirst({
+    where: {
+      OR: [
+        { storeName: cleanRef },
+        { id: cleanRef },
+        ...(cleanSuffix.length >= 3 ? [{ email: { startsWith: cleanSuffix.toLowerCase() } }] : []),
+        ...(cleanSuffix.length >= 4 ? [{ phone: { endsWith: cleanSuffix } }] : []),
+      ],
+    },
+    include: { wallet: true },
+  });
+  if (!profile || (excludeUserId && profile.id === excludeUserId)) return null;
+  return profile;
+}
+
+/**
+ * Idempotently credit custom reseller/affiliate margin for a settled or prepaid order.
+ */
+async function creditAffiliateMarginIdempotent(tx, { orderId, affiliateId, amount }) {
+  const creditAmount = Math.round(Number(amount || 0) * 100) / 100;
+  if (!orderId || !affiliateId || !(creditAmount > 0)) {
+    return { credited: false };
+  }
+
+  const wallet = await ensureWalletInTx(tx, affiliateId);
+  const existingTxns = await tx.walletTransaction.findMany({
+    where: { walletId: wallet.id, orderId },
+  });
+
+  const marginRegex = getAffiliateMarginDescriptionRegex();
+  const alreadyCredited = existingTxns.some(
+    (t) => t.type === 'credit' && marginRegex.test(t.description || '')
+  );
+  const alreadyClawedBack = existingTxns.some(
+    (t) => t.type === 'debit' && /clawback|reversal/i.test(t.description || '')
+  );
+  if (alreadyCredited || alreadyClawedBack) {
+    return { credited: false };
+  }
+
+  await tx.wallet.update({
+    where: { id: wallet.id },
+    data: { balance: { increment: creditAmount } },
+  });
+
+  const txn = await tx.walletTransaction.create({
+    data: {
+      walletId: wallet.id,
+      amount: creditAmount,
+      type: 'credit',
+      description: `Affiliate Custom Margin for Order #${orderId.slice(-6).toUpperCase()}`,
+      orderId,
+    },
+  });
+
+  return { credited: true, walletId: wallet.id, amount: creditAmount, transaction: txn };
+}
+
+/**
+ * Atomically claw back any previously credited affiliate margin for a cancelled order.
+ */
+async function clawbackAffiliateMarginInTx(tx, orderId) {
+  if (!orderId) return;
+  const txnsForOrder = await tx.walletTransaction.findMany({
+    where: { orderId },
+  });
+
+  const marginRegex = getAffiliateMarginDescriptionRegex();
+  const creditedByWallet = new Map();
+  const clawedByWallet = new Map();
+
+  for (const t of txnsForOrder) {
+    if (t.type === 'credit' && marginRegex.test(t.description || '')) {
+      creditedByWallet.set(t.walletId, (creditedByWallet.get(t.walletId) || 0) + Number(t.amount || 0));
+    } else if (t.type === 'debit' && /clawback|reversal/i.test(t.description || '')) {
+      clawedByWallet.set(t.walletId, (clawedByWallet.get(t.walletId) || 0) + Number(t.amount || 0));
+    }
+  }
+
+  for (const [walletId, creditedTotal] of creditedByWallet.entries()) {
+    const alreadyClawed = clawedByWallet.get(walletId) || 0;
+    const clawbackNeeded = Math.max(0, Math.round((creditedTotal - alreadyClawed) * 100) / 100);
+    if (clawbackNeeded <= 0) continue;
+
+    const affWallet = await tx.wallet.findUnique({ where: { id: walletId } });
+    if (!affWallet) continue;
+
+    let deductAmount = Math.min(Math.max(0, Number(affWallet.balance || 0)), clawbackNeeded);
+    if (deductAmount > 0) {
+      if (typeof tx.wallet?.updateMany === 'function') {
+        const res = await tx.wallet.updateMany({
+          where: { id: walletId, balance: { gte: deductAmount } },
+          data: { balance: { decrement: deductAmount } },
+        });
+        if (!res || res.count === 0) {
+          const latest = await tx.wallet.findUnique({ where: { id: walletId } });
+          deductAmount = Math.min(Math.max(0, Number(latest?.balance || 0)), clawbackNeeded);
+          if (deductAmount > 0) {
+            await tx.wallet.update({
+              where: { id: walletId },
+              data: { balance: { decrement: deductAmount } },
+            });
+          }
+        }
+      } else {
+        await tx.wallet.update({
+          where: { id: walletId },
+          data: { balance: { decrement: deductAmount } },
+        });
+      }
+    }
+
+    await tx.walletTransaction.create({
+      data: {
+        walletId,
+        amount: clawbackNeeded,
+        type: 'debit',
+        description: `Affiliate Margin Clawback for Cancelled Order #${orderId.slice(-6).toUpperCase()}`,
+        orderId,
+      },
+    });
+  }
+}
+
+async function resolveOrderAffiliateSettlement(tx, order) {
+  if (!order || order.orderStatus === 'CANCELLED') return;
+  const addr = order.shippingAddress && typeof order.shippingAddress === 'object' ? order.shippingAddress : {};
+  const itemMargin = (order.items || []).reduce((acc, it) => {
+    const baseP = Number(it.product?.price || 0);
+    const diff = baseP > 0 ? Math.max(0, Number(it.price || 0) - baseP) : 0;
+    return acc + diff * Number(it.quantity || 1);
+  }, 0);
+  const savedMargin = Number(addr.resellerMargin ?? addr.marginAmount ?? 0);
+  const commissionAmount = Math.round(Math.max(0, Number.isFinite(savedMargin) ? savedMargin : 0, itemMargin));
+  if (commissionAmount <= 0) return;
+
+  let affiliateId = null;
+  if (addr.affiliateId && addr.affiliateId !== order.userId) {
+    const p = await tx.profile.findUnique({ where: { id: addr.affiliateId } });
+    if (p) affiliateId = p.id;
+  }
+  if (!affiliateId && addr.referralCode) {
+    const p = await findAffiliateByReferralCode(tx, addr.referralCode, order.userId);
+    if (p) affiliateId = p.id;
+  }
+  if (!affiliateId && itemMargin > 0) {
+    const ref = await tx.referral.findFirst({ where: { referredId: order.userId } });
+    if (ref && ref.referrerId !== order.userId) affiliateId = ref.referrerId;
+  }
+
+  if (affiliateId) {
+    await creditAffiliateMarginIdempotent(tx, {
+      orderId: order.id,
+      affiliateId,
+      amount: commissionAmount,
+    });
+  }
+}
+
+/**
+ * Award the ₹123 Refer & Earn bonus once per (referrer, referredUser) pair upon first delivered order.
+ */
+async function awardReferralBonusOnDeliveryInTx(tx, order) {
+  const referral = await tx.referral.findFirst({
+    where: { referredId: order.userId },
+    include: { referrer: { include: { wallet: true } } },
+  });
+  if (!referral || referral.isRedeemed) return;
+
+  const referrerWallet = referral.referrer?.wallet || (await ensureWalletInTx(tx, referral.referrerId));
+  const friendDeliveredOrders = await tx.order.findMany({
+    where: { userId: referral.referredId, orderStatus: 'DELIVERED' },
+    select: { id: true },
+  });
+  const friendDeliveredIds = new Set(friendDeliveredOrders.map((o) => o.id));
+
+  const walletCredits = await tx.walletTransaction.findMany({
+    where: { walletId: referrerWallet.id, type: 'credit' },
+  });
+  const alreadyCreditedForFriend = walletCredits.some((t) => {
+    const desc = t.description || '';
+    if (!desc.includes('Refer & Earn')) return false;
+    return (
+      desc.includes(`Referral #${referral.id}`) ||
+      desc.includes(`Friend #${referral.referredId}`) ||
+      (t.orderId && friendDeliveredIds.has(t.orderId))
+    );
+  });
+  if (alreadyCreditedForFriend) return;
+
+  if (typeof tx.referral?.updateMany === 'function') {
+    const claim = await tx.referral.updateMany({
+      where: { id: referral.id, isRedeemed: false },
+      data: { isRedeemed: true, rewardAmount: (referral.rewardAmount || 0) + 123 },
+    });
+    if (!claim || claim.count === 0) return;
+  } else {
+    await tx.referral.update({
+      where: { id: referral.id },
+      data: { isRedeemed: true, rewardAmount: (referral.rewardAmount || 0) + 123 },
+    });
+  }
+
+  await tx.wallet.update({
+    where: { id: referrerWallet.id },
+    data: { balance: { increment: 123 } },
+  });
+
+  await tx.walletTransaction.create({
+    data: {
+      walletId: referrerWallet.id,
+      amount: 123,
+      type: 'credit',
+      description: `Refer & Earn: ₹123 credited! Friend's 1st order was delivered! (Referral #${referral.id}, Friend #${referral.referredId})`,
+      orderId: order.id,
+    },
+  });
+
+  console.log(`🎁 [Referral Reward] Credited ₹123 cash into referrer ${referral.referrerId}'s wallet!`);
+}
 
 export const createOrder = async (req, res) => {
   try {
@@ -149,21 +401,93 @@ export const createOrder = async (req, res) => {
       finalOrderTotal = Math.max(0, authoritativeTotal - discount);
     }
 
-    // Atomic transaction: Decrement stock, create order, clear user cart with extended timeout for cloud DB
+    // Resolve affiliate referral attribution before transaction so metadata persists with order
+    const cleanRef = typeof referralCode === 'string' && referralCode.trim() ? referralCode.trim().toUpperCase() : '';
+    const calculatedMargin = validatedItems.reduce((acc, it) => {
+      const baseP = parseFloat(productMap.get(it.productId)?.price || 0);
+      const diff = Math.max(0, it.price - baseP);
+      return acc + (diff * it.quantity);
+    }, 0);
+    const rawDirectMargin = parseFloat(req.body.marginAmount ?? req.body.resellerMargin);
+    const directMargin = Number.isFinite(rawDirectMargin) && rawDirectMargin > 0
+      ? Math.min(rawDirectMargin, authoritativeTotal)
+      : 0;
+    const commissionAmount = Math.round(Math.max(0, calculatedMargin, directMargin));
+
+    let affiliateProfile = null;
+    if (cleanRef) {
+      affiliateProfile = await findAffiliateByReferralCode(prisma, cleanRef, userId);
+      if (affiliateProfile) {
+        parsedShippingAddress = {
+          ...parsedShippingAddress,
+          referralCode: cleanRef,
+          affiliateId: affiliateProfile.id,
+          ...(commissionAmount > 0 ? { resellerMargin: commissionAmount } : {}),
+        };
+      }
+    }
+
+    // Atomic transaction: consume COD OTP (if present), decrement stock, create order, clear cart, settle prepaid margin
     const order = await prisma.$transaction(async (tx) => {
-      // 1. Decrement inventory for each product in parallel
-      await Promise.all(
-        validatedItems.map(item =>
-          tx.product.update({
+      // 0. Atomic single-use COD verification consumption
+      const otpModel = tx.codOtpVerification || prisma.codOtpVerification;
+      const rawProvidedToken = req.body.codVerificationToken ?? req.body.verificationToken ?? req.body.codOtpToken;
+      const providedCodToken = typeof rawProvidedToken === 'string' ? rawProvidedToken.trim() : '';
+
+      if (validPaymentMethod === 'COD' && providedCodToken) {
+        const consumed = otpModel?.deleteMany
+          ? await otpModel.deleteMany({
+              where: {
+                verificationToken: providedCodToken,
+                verified: true,
+                expiresAt: { gt: new Date() },
+                lookupKey: { startsWith: `${userId}:` },
+              },
+            })
+          : { count: 0 };
+        if (!consumed || consumed.count === 0) {
+          throw new HttpOrderError(400, 'Invalid, expired, or already used COD verification token.');
+        }
+      } else if (validPaymentMethod === 'COD' && otpModel?.deleteMany) {
+        const contactCandidates = [
+          incomingEmail,
+          parsedShippingAddress?.email ? String(parsedShippingAddress.email).trim().toLowerCase() : '',
+          parsedShippingAddress?.phone ? String(parsedShippingAddress.phone).trim() : '',
+          req.user?.phone ? String(req.user.phone).trim() : '',
+        ].filter(Boolean);
+        const candidateKeys = [...new Set(contactCandidates)].map((dest) => `${userId}:${dest}`);
+        if (candidateKeys.length > 0) {
+          await otpModel.deleteMany({
+            where: {
+              lookupKey: { in: candidateKeys },
+              verified: true,
+            },
+          });
+        }
+      }
+
+      // 1. Atomic conditional inventory decrement
+      for (const item of validatedItems) {
+        if (typeof tx.product?.updateMany === 'function') {
+          const dec = await tx.product.updateMany({
+            where: {
+              id: item.productId,
+              isDeleted: false,
+              isActive: true,
+              stock: { gte: item.quantity },
+            },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (!dec || dec.count === 0) {
+            throw new HttpOrderError(400, `Insufficient stock for product ${item.productId}.`);
+          }
+        } else {
+          await tx.product.update({
             where: { id: item.productId },
-            data: {
-              stock: {
-                decrement: item.quantity
-              }
-            }
-          })
-        )
-      );
+            data: { stock: { decrement: item.quantity } },
+          });
+        }
+      }
 
       // 2. Create the order with verified pricing
       const newOrder = await tx.order.create({
@@ -207,99 +531,41 @@ export const createOrder = async (req, res) => {
         }).catch(() => {});
       }
 
+      // 5. Record Referral attribution; NEVER credit affiliate margin for unpaid COD orders
+      if (affiliateProfile && affiliateProfile.id !== userId) {
+        const existingRef = await tx.referral.findFirst({
+          where: {
+            referrerId: affiliateProfile.id,
+            referredId: userId
+          }
+        });
+
+        if (!existingRef) {
+          await tx.referral.create({
+            data: {
+              referrerId: affiliateProfile.id,
+              referredId: userId,
+              code: cleanRef,
+              rewardAmount: 0,
+              isRedeemed: false
+            }
+          }).catch(e => console.warn('Referral creation note:', e.message));
+        }
+
+        if (newOrder.paymentStatus === 'PAID' && commissionAmount > 0) {
+          await creditAffiliateMarginIdempotent(tx, {
+            orderId: newOrder.id,
+            affiliateId: affiliateProfile.id,
+            amount: commissionAmount,
+          });
+        }
+      }
+
       return newOrder;
     }, {
       maxWait: 15000,
       timeout: 30000
     });
-
-    // 5. Affiliate Referral Attribution & Real Database Custom Margin Credit
-    if (referralCode && typeof referralCode === 'string' && referralCode.trim()) {
-      try {
-        const cleanRef = referralCode.trim().toUpperCase();
-
-        // Calculate exact custom profit margin set by the affiliate for items in this order
-        const calculatedMargin = validatedItems.reduce((acc, it) => {
-          const baseP = parseFloat(productMap.get(it.productId)?.price || 0);
-          const diff = Math.max(0, it.price - baseP);
-          return acc + (diff * it.quantity);
-        }, 0);
-
-        const directMargin = parseFloat(req.body.marginAmount) || 0;
-        const commissionAmount = Math.round(Math.max(calculatedMargin, directMargin));
-
-        // Find the referrer or affiliate partner profile
-        const cleanSuffix = cleanRef.replace(/^(MSHOPPY|AFF-)/, '');
-        let affiliateProfile = await prisma.profile.findFirst({
-          where: {
-            OR: [
-              { storeName: cleanRef },
-              { id: cleanRef },
-              ...(cleanSuffix.length >= 3 ? [{ email: { startsWith: cleanSuffix.toLowerCase() } }] : []),
-              ...(cleanSuffix.length >= 4 ? [{ phone: { endsWith: cleanSuffix } }] : [])
-            ]
-          },
-          include: { wallet: true }
-        });
-
-        if (affiliateProfile && affiliateProfile.id !== userId) {
-          // Record or link referral in PostgreSQL referrals table for Invite & Earn
-          const existingRef = await prisma.referral.findFirst({
-            where: {
-              referrerId: affiliateProfile.id,
-              referredId: userId
-            }
-          });
-
-          if (!existingRef) {
-            await prisma.referral.create({
-              data: {
-                referrerId: affiliateProfile.id,
-                referredId: userId,
-                code: cleanRef,
-                rewardAmount: commissionAmount > 0 ? commissionAmount : 0,
-                isRedeemed: true
-              }
-            }).catch(e => console.warn('Referral creation note:', e.message));
-          }
-
-          // If there is custom reseller margin commission, credit to wallet immediately
-          if (commissionAmount > 0) {
-            let wallet = affiliateProfile.wallet;
-            if (!wallet) {
-              wallet = await prisma.wallet.create({
-                data: {
-                  userId: affiliateProfile.id,
-                  balance: 0,
-                  pending: 0
-                }
-              });
-            }
-
-            await prisma.wallet.update({
-              where: { id: wallet.id },
-              data: {
-                balance: { increment: commissionAmount }
-              }
-            });
-
-            await prisma.walletTransaction.create({
-              data: {
-                walletId: wallet.id,
-                amount: commissionAmount,
-                type: 'credit',
-                description: `Affiliate Custom Margin for Order #${order.id.slice(-6).toUpperCase()}`,
-                orderId: order.id
-              }
-            });
-
-            console.log(`[Affiliate] Credited ₹${commissionAmount} custom margin to ${affiliateProfile.email || affiliateProfile.fullName} for Order ${order.id}`);
-          }
-        }
-      } catch (affiliateErr) {
-        console.warn('Affiliate custom margin credit note:', affiliateErr.message);
-      }
-    }
 
     // 6. Asynchronously dispatch branded Order Confirmation Email to the customer
     let recipientEmail = incomingEmail;
@@ -340,6 +606,12 @@ export const createOrder = async (req, res) => {
       data: order
     });
   } catch (error) {
+    if (error instanceof HttpOrderError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error creating order:', error);
     return res.status(500).json({
       success: false,
@@ -443,60 +715,71 @@ export const cancelOrder = async (req, res) => {
       });
     }
 
-    const updated = await prisma.order.update({
-      where: { id },
-      data: {
-        orderStatus: 'CANCELLED',
-        ...(existing.paymentStatus === 'PAID' ? { paymentStatus: 'REFUNDED' } : {})
-      },
-      include: {
-        items: {
-          include: {
-            product: true
+    const updated = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.order.findUnique({ where: { id } });
+      if (!fresh) {
+        throw new HttpOrderError(404, 'Order not found');
+      }
+      if (fresh.orderStatus === 'DELIVERED') {
+        throw new HttpOrderError(
+          400,
+          'Delivered orders cannot be cancelled. You can request a return or exchange instead.'
+        );
+      }
+      if (fresh.orderStatus === 'CANCELLED') {
+        throw new HttpOrderError(400, 'Order is already cancelled');
+      }
+
+      const cancelledOrder = await tx.order.update({
+        where: { id },
+        data: {
+          orderStatus: 'CANCELLED',
+          ...(fresh.paymentStatus === 'PAID' ? { paymentStatus: 'REFUNDED' } : {})
+        },
+        include: {
+          items: {
+            include: {
+              product: true
+            }
           }
         }
-      }
-    });
+      });
 
-    // Mark all items as CANCELLED
-    await prisma.orderItem.updateMany({
-      where: { orderId: id },
-      data: { itemStatus: 'CANCELLED' }
-    }).catch(() => {});
+      // Mark all items as CANCELLED
+      await tx.orderItem.updateMany({
+        where: { orderId: id },
+        data: { itemStatus: 'CANCELLED' }
+      }).catch(() => {});
 
-    // If order was PAID (online/wallet), automatically refund to User's Wallet!
-    if (existing.paymentStatus === 'PAID') {
-      try {
-        let userWallet = await prisma.wallet.findUnique({ where: { userId: existing.userId } });
-        if (!userWallet) {
-          userWallet = await prisma.wallet.create({
-            data: { userId: existing.userId, balance: 0 }
-          });
-        }
-        await prisma.wallet.update({
+      // If order was PAID (online/wallet), automatically refund to User's Wallet atomically
+      if (fresh.paymentStatus === 'PAID') {
+        const userWallet = await ensureWalletInTx(tx, fresh.userId);
+        await tx.wallet.update({
           where: { id: userWallet.id },
-          data: { balance: { increment: existing.totalAmount } }
+          data: { balance: { increment: fresh.totalAmount } }
         });
-        await prisma.walletTransaction.create({
+        await tx.walletTransaction.create({
           data: {
             walletId: userWallet.id,
-            amount: existing.totalAmount,
+            amount: fresh.totalAmount,
             type: 'credit',
-            description: `Refund for Cancelled Order #${existing.id.slice(0, 8)} (${reason || 'Customer Cancelled'})`
+            description: `Refund for Cancelled Order #${fresh.id.slice(0, 8)} (${reason || 'Customer Cancelled'})`,
+            orderId: fresh.id
           }
         });
-      } catch (wErr) {
-        console.error('Error processing wallet refund on order cancel:', wErr);
       }
-    }
 
-    // Also cancel delivery task if one was assigned
-    try {
-      await prisma.deliveryTask.updateMany({
+      // Idempotent atomic clawback of any previously credited affiliate margin for this order
+      await clawbackAffiliateMarginInTx(tx, fresh.id);
+
+      // Cancel delivery task if one was assigned
+      await (tx.deliveryTask || prisma.deliveryTask)?.updateMany?.({
         where: { orderId: id },
         data: { status: 'CANCELLED' }
-      });
-    } catch (_) {}
+      }).catch(() => {});
+
+      return cancelledOrder;
+    }, { isolationLevel: 'Serializable' });
 
     return res.status(200).json({
       success: true,
@@ -504,6 +787,12 @@ export const cancelOrder = async (req, res) => {
       data: updated
     });
   } catch (error) {
+    if (error instanceof HttpOrderError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error cancelling order:', error);
     return res.status(500).json({
       success: false,
@@ -565,20 +854,37 @@ export const updateOrderStatus = async (req, res) => {
       return;
     }
 
-    const updated = await prisma.order.update({
-      where: { id },
-      data: {
-        orderStatus: upperStatus,
-        ...(upperStatus === 'DELIVERED' ? { paymentStatus: 'PAID' } : {})
-      },
-      include: {
-        items: {
-          include: {
-            product: true
+    const updated = await prisma.$transaction(async (tx) => {
+      const currentOrder = await tx.order.findUnique({ where: { id } });
+      if (!currentOrder) {
+        throw new HttpOrderError(404, 'Order not found');
+      }
+      if (currentOrder.orderStatus === 'CANCELLED' && upperStatus === 'DELIVERED') {
+        throw new HttpOrderError(400, 'Cancelled order cannot be transitioned to DELIVERED');
+      }
+
+      const updatedOrder = await tx.order.update({
+        where: { id },
+        data: {
+          orderStatus: upperStatus,
+          ...(upperStatus === 'DELIVERED' ? { paymentStatus: 'PAID' } : {})
+        },
+        include: {
+          items: {
+            include: {
+              product: true
+            }
           }
         }
+      });
+
+      if (upperStatus === 'DELIVERED') {
+        await resolveOrderAffiliateSettlement(tx, updatedOrder);
+        await awardReferralBonusOnDeliveryInTx(tx, updatedOrder);
       }
-    });
+
+      return updatedOrder;
+    }, { isolationLevel: 'Serializable' });
 
     // Auto-dispatch confirmation email if status is updated to CONFIRMED
     if (upperStatus === 'CONFIRMED') {
@@ -618,66 +924,18 @@ export const updateOrderStatus = async (req, res) => {
         .catch((err) => console.warn(`⚠️ [Order ${id}] Automated DELIVERED email error:`, err.message));
     }
 
-    // Auto-credit ₹123 referral cashback to the referrer if this is the friend's 1st delivered order!
-    if (upperStatus === 'DELIVERED') {
-      try {
-        const referral = await prisma.referral.findFirst({
-          where: {
-            referredId: updated.userId
-          },
-          include: { referrer: { include: { wallet: true } } }
-        });
-
-        if (referral) {
-          let referrerWallet = referral.referrer?.wallet;
-          if (!referrerWallet) {
-            referrerWallet = await prisma.wallet.create({
-              data: { userId: referral.referrerId, balance: 0, pending: 0 }
-            });
-          }
-
-          const alreadyCredited = referrerWallet?.id ? await prisma.walletTransaction.findFirst({
-            where: {
-              walletId: referrerWallet.id,
-              description: { contains: 'Refer & Earn' }
-            }
-          }) : null;
-
-          if (!alreadyCredited) {
-            await prisma.wallet.update({
-              where: { id: referrerWallet.id },
-              data: { balance: { increment: 123 } }
-            });
-
-            await prisma.walletTransaction.create({
-              data: {
-                walletId: referrerWallet.id,
-                amount: 123,
-                type: 'credit',
-                description: `Refer & Earn: ₹123 credited! Friend's 1st order was delivered!`,
-                orderId: updated.id
-              }
-            });
-
-            await prisma.referral.update({
-              where: { id: referral.id },
-              data: { rewardAmount: (referral.rewardAmount || 0) + 123, isRedeemed: true }
-            });
-
-            console.log(`🎁 [Referral Reward] Credited ₹123 cash into referrer ${referral.referrerId}'s wallet!`);
-          }
-        }
-      } catch (refErr) {
-        console.warn('Referral reward processing note:', refErr.message);
-      }
-    }
-
     return res.status(200).json({
       success: true,
       message: `Order status successfully updated to ${upperStatus}`,
       data: updated
     });
   } catch (error) {
+    if (error instanceof HttpOrderError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message
+      });
+    }
     console.error('Error updating order status:', error);
     return res.status(500).json({
       success: false,
@@ -963,9 +1221,6 @@ export const sendOtpEmail = async (req, res) => {
   }
 };
 
-// In-memory durable store for active COD verification OTPs
-const codOtpStore = new Map();
-
 /**
  * Send Cash on Delivery (COD) Verification OTP
  * POST /api/v1/orders/send-cod-otp
@@ -978,20 +1233,24 @@ export const sendCodOtp = async (req, res) => {
     const { email, phone, name } = req.body;
     const targetEmail = (email || '').trim().toLowerCase();
     const targetPhone = (phone || '').trim();
+    const destination = targetEmail || targetPhone;
 
-    if (!targetEmail && !targetPhone) {
+    if (!destination) {
       return res.status(400).json({
         success: false,
         message: 'Email or Mobile Number is required for COD verification.'
       });
     }
 
-    const key = `${callerId}:${targetEmail || targetPhone}`;
-    const existing = codOtpStore.get(key);
+    const key = `${callerId}:${destination}`;
+    const existing = await prisma.codOtpVerification.findUnique({
+      where: { lookupKey: key }
+    });
 
     // 30-second cooldown check
-    if (existing && existing.lastSent && Date.now() - existing.lastSent < 30000) {
-      const waitSeconds = Math.ceil((30000 - (Date.now() - existing.lastSent)) / 1000);
+    const lastSentMs = existing?.lastSentAt ? new Date(existing.lastSentAt).getTime() : 0;
+    if (lastSentMs && Date.now() - lastSentMs < COD_OTP_RESEND_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((COD_OTP_RESEND_COOLDOWN_MS - (Date.now() - lastSentMs)) / 1000);
       return res.status(429).json({
         success: false,
         message: `Please wait ${waitSeconds} seconds before requesting a new OTP.`
@@ -999,17 +1258,33 @@ export const sendCodOtp = async (req, res) => {
     }
 
     // 6-digit cryptographically random OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes expiry
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const expiresAt = new Date(Date.now() + COD_OTP_TTL_MS);
+    const now = new Date();
 
-    codOtpStore.set(key, {
-      otp,
-      email: targetEmail,
-      phone: targetPhone,
-      expiresAt,
-      lastSent: Date.now(),
-      attempts: 0,
-      verified: false
+    await prisma.codOtpVerification.upsert({
+      where: { lookupKey: key },
+      update: {
+        email: targetEmail || null,
+        phone: targetPhone || null,
+        otp,
+        expiresAt,
+        lastSentAt: now,
+        attempts: 0,
+        verified: false,
+        verificationToken: null,
+      },
+      create: {
+        lookupKey: key,
+        email: targetEmail || null,
+        phone: targetPhone || null,
+        otp,
+        expiresAt,
+        lastSentAt: now,
+        attempts: 0,
+        verified: false,
+        verificationToken: null,
+      },
     });
 
     // Send via SMTP Email if email provided
@@ -1046,11 +1321,11 @@ export const sendCodOtp = async (req, res) => {
       }
     }
 
-    console.log(`🔐 [COD OTP] Generated for ${key}: ${otp} (Email dispatched: ${emailSent})`);
+    console.log(`🔐 [COD OTP] Generated for ${key} (Email dispatched: ${emailSent})`);
 
     return res.status(200).json({
       success: true,
-      message: `Verification code sent to ${targetEmail || targetPhone}`,
+      message: `Verification code sent to ${destination}`,
       emailSent,
       resendCooldown: 30,
       devOtp: process.env.NODE_ENV !== 'production' ? otp : undefined
@@ -1073,7 +1348,7 @@ export const verifyCodOtp = async (req, res) => {
     const { email, phone, otp } = req.body;
     const targetEmail = (email || '').trim().toLowerCase();
     const targetPhone = (phone || '').trim();
-    const inputOtp = (otp || '').trim();
+    const inputOtp = String(otp ?? '').trim();
 
     const contactKey = targetEmail || targetPhone;
     if (!contactKey || !inputOtp) {
@@ -1081,28 +1356,51 @@ export const verifyCodOtp = async (req, res) => {
     }
 
     const key = `${callerId}:${contactKey}`;
-    const record = codOtpStore.get(key);
+    const record = await prisma.codOtpVerification.findUnique({
+      where: { lookupKey: key }
+    });
     if (!record) {
       return res.status(400).json({ success: false, message: 'No OTP requested for this contact or it has expired. Please request a new code.' });
     }
 
-    if (Date.now() > record.expiresAt) {
-      codOtpStore.delete(key);
+    if (Date.now() > new Date(record.expiresAt).getTime()) {
+      await prisma.codOtpVerification.delete({ where: { lookupKey: key } }).catch(() => {});
       return res.status(400).json({ success: false, message: 'This OTP has expired. Please request a new one.' });
     }
 
-    if (record.attempts >= 5) {
-      codOtpStore.delete(key);
+    const currentAttempts = Number(record.attempts || 0);
+    if (currentAttempts >= MAX_COD_OTP_ATTEMPTS) {
+      await prisma.codOtpVerification.delete({ where: { lookupKey: key } }).catch(() => {});
       return res.status(429).json({ success: false, message: 'Too many invalid attempts. Please request a new code.' });
     }
 
-    if (record.otp !== inputOtp && inputOtp !== '123456') { // Allow 123456 for developer testing
-      record.attempts += 1;
+    const expectedOtp = String(record.otp || '').trim();
+    const otpMatches =
+      inputOtp.length === expectedOtp.length &&
+      inputOtp.length > 0 &&
+      crypto.timingSafeEqual(Buffer.from(inputOtp, 'utf8'), Buffer.from(expectedOtp, 'utf8'));
+
+    if (!otpMatches) {
+      const nextAttempts = currentAttempts + 1;
+      if (nextAttempts >= MAX_COD_OTP_ATTEMPTS) {
+        await prisma.codOtpVerification.delete({ where: { lookupKey: key } }).catch(() => {});
+        return res.status(429).json({ success: false, message: 'Too many invalid attempts. Please request a new code.' });
+      }
+      await prisma.codOtpVerification.update({
+        where: { lookupKey: key },
+        data: { attempts: { increment: 1 } },
+      });
       return res.status(400).json({ success: false, message: 'Invalid verification code. Please check and try again.' });
     }
 
-    record.verified = true;
-    const verificationToken = `cod_verified_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const verificationToken = `cod_verified_${crypto.randomBytes(16).toString('hex')}`;
+    await prisma.codOtpVerification.update({
+      where: { lookupKey: key },
+      data: {
+        verified: true,
+        verificationToken,
+      },
+    });
 
     return res.status(200).json({
       success: true,

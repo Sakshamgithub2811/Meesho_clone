@@ -1,6 +1,108 @@
+import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
 import { sendSupportTicketActivityEmail } from '../../services/dropshipperEmail.service.js';
 import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
+
+const SECURITY_RESERVE_TARGET = 5000;
+
+class HttpSettlementError extends Error {
+  constructor(statusCode, payload) {
+    super(payload?.message || 'Settlement request failed');
+    this.name = 'HttpSettlementError';
+    this.statusCode = statusCode;
+    this.payload = payload;
+  }
+}
+
+function computeDropshipperOrderMargin(order, nowMs = Date.now()) {
+  const addr = order.shippingAddress && typeof order.shippingAddress === 'object' ? order.shippingAddress : {};
+  const orderCreatedTime = new Date(order.createdAt).getTime();
+  const daysSinceCreation = Math.floor((nowMs - orderCreatedTime) / (1000 * 60 * 60 * 24));
+  const sellingPrice = Number(order.totalAmount || addr.customerPrice || 999);
+  const supplierBasePrice = Number(addr.wholesaleCost || sellingPrice * 0.65);
+  const shippingFee = Number(addr.shippingFee || 60);
+  const tdsDeduction = Math.round(sellingPrice * 0.01);
+  const normalMargin = Math.max(0, sellingPrice - supplierBasePrice - shippingFee - tdsDeduction);
+  return {
+    addr,
+    orderCreatedTime,
+    daysSinceCreation,
+    sellingPrice,
+    supplierBasePrice,
+    shippingFee,
+    tdsDeduction,
+    normalMargin,
+  };
+}
+
+/**
+ * Idempotently settle matured DELIVERED dropshipper orders (>= 7 days old) into wallet.balance
+ * inside the active Prisma transaction, deduplicated by orderId / settlement transaction reference.
+ */
+async function syncSettledDropshipperMargins(tx, userId, wallet, nowMs = Date.now()) {
+  const deliveredOrders = await tx.order.findMany({
+    where: {
+      userId,
+      isDeleted: false,
+      orderStatus: 'DELIVERED',
+    },
+  });
+
+  if (!deliveredOrders.length) return wallet;
+
+  const existingCredits = await tx.walletTransaction.findMany({
+    where: { walletId: wallet.id, type: 'credit' },
+  });
+  const creditedOrderIds = new Set();
+  for (const t of existingCredits) {
+    if (t.orderId) creditedOrderIds.add(t.orderId);
+  }
+
+  let currentWallet = wallet;
+  for (const order of deliveredOrders) {
+    const { addr, daysSinceCreation, normalMargin } = computeDropshipperOrderMargin(order, nowMs);
+    if (daysSinceCreation < 7) continue;
+    if (addr.isMarginSettled === true) continue;
+    if (normalMargin <= 0) continue;
+
+    const shortCode = `DSP-${order.id.slice(0, 8).toUpperCase()}`;
+    const alreadyInLedger =
+      creditedOrderIds.has(order.id) ||
+      existingCredits.some((t) => (t.description || '').toUpperCase().includes(shortCode));
+    if (alreadyInLedger) continue;
+
+    currentWallet = await tx.wallet.update({
+      where: { id: currentWallet.id },
+      data: { balance: { increment: normalMargin } },
+    });
+
+    await tx.walletTransaction.create({
+      data: {
+        walletId: currentWallet.id,
+        orderId: order.id,
+        amount: normalMargin,
+        type: 'credit',
+        description: `Settled Margin for Order #${shortCode}`,
+      },
+    });
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        shippingAddress: {
+          ...addr,
+          isMarginSettled: true,
+          settledAt: new Date(nowMs).toISOString(),
+          settledMargin: normalMargin,
+        },
+      },
+    });
+
+    creditedOrderIds.add(order.id);
+  }
+
+  return currentWallet;
+}
 
 /**
  * Helper to determine courier logo
@@ -23,8 +125,8 @@ export const getDropshipperSettlements = async (req, res) => {
     const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
     if (!firebaseUid) return;
 
-    // 1. Verify User Profile & Wallet with Transactions
-    const user = await prisma.profile.findUnique({
+    // 1. Verify User Profile & Sync Newly Matured Orders into Wallet Ledger
+    let user = await prisma.profile.findUnique({
       where: { id: firebaseUid },
       include: {
         wallet: {
@@ -43,6 +145,32 @@ export const getDropshipperSettlements = async (req, res) => {
     if (!user) {
       return res.status(404).json({ success: false, message: 'Dropshipper profile not found in database' });
     }
+
+    await prisma.$transaction(async (tx) => {
+      let wallet = await tx.wallet.findUnique({ where: { userId: firebaseUid } });
+      if (!wallet) {
+        wallet = await tx.wallet.create({
+          data: { userId: firebaseUid, balance: 0, pending: 0 }
+        });
+      }
+      await syncSettledDropshipperMargins(tx, firebaseUid, wallet);
+    }, { isolationLevel: 'Serializable' });
+
+    user = await prisma.profile.findUnique({
+      where: { id: firebaseUid },
+      include: {
+        wallet: {
+          include: {
+            transactions: {
+              orderBy: { createdAt: 'desc' }
+            }
+          }
+        },
+        supportTickets: {
+          where: { category: 'DISPUTE_CLAIM' }
+        }
+      }
+    });
 
     // 2. Fetch Orders for Dropshipper from Database
     const rawOrders = await prisma.order.findMany({
@@ -68,16 +196,16 @@ export const getDropshipperSettlements = async (req, res) => {
 
     // 3. Format Real Database Orders with Lifecycle & Settlement Math
     const formattedOrders = rawOrders.map((o) => {
-      const addr = (o.shippingAddress && typeof o.shippingAddress === 'object') ? o.shippingAddress : {};
-      const orderCreatedTime = new Date(o.createdAt).getTime();
-      const daysSinceCreation = Math.floor((now - orderCreatedTime) / (1000 * 60 * 60 * 24));
-
-      // Financials
-      const sellingPrice = Number(o.totalAmount || addr.customerPrice || 999);
-      const supplierBasePrice = Number(addr.wholesaleCost || (sellingPrice * 0.65));
-      const shippingFee = Number(addr.shippingFee || 60);
-      const tdsDeduction = Math.round(sellingPrice * 0.01); // 1% Government TDS
-      const normalMargin = Math.max(0, sellingPrice - supplierBasePrice - shippingFee - tdsDeduction);
+      const {
+        addr,
+        orderCreatedTime,
+        daysSinceCreation,
+        sellingPrice,
+        supplierBasePrice,
+        shippingFee,
+        tdsDeduction,
+        normalMargin,
+      } = computeDropshipperOrderMargin(o, now);
 
       // Status resolution
       const rawStatus = (o.orderStatus || 'ORDERED').toUpperCase();
@@ -260,7 +388,6 @@ export const getDropshipperSettlements = async (req, res) => {
     const totalCashoutPaid = cashouts.reduce((sum, c) => sum + c.amount, 0);
 
     // ₹5,000 Auto-Accumulating RTO Security Cushion Calculation
-    const SECURITY_RESERVE_TARGET = 5000;
     const effectiveWalletBalance = Number(user.wallet?.balance || 0);
     const reservedBalance = Math.min(effectiveWalletBalance, SECURITY_RESERVE_TARGET);
     const withdrawableBalance = Math.max(0, effectiveWalletBalance - SECURITY_RESERVE_TARGET);
@@ -384,209 +511,123 @@ export const requestDropshipperWithdrawal = async (req, res) => {
     const { amount } = req.body;
     const withdrawAmount = Number(amount);
 
-    if (!withdrawAmount || isNaN(withdrawAmount) || withdrawAmount < 100) {
+    if (!withdrawAmount || !Number.isFinite(withdrawAmount) || withdrawAmount < 100) {
       return res.status(400).json({ success: false, message: 'Minimum withdrawal amount is ₹100' });
     }
 
-    // 1. Fetch user and wallet
+    // 1. Fetch user and validate Bank Details
     const user = await prisma.profile.findUnique({
       where: { id: firebaseUid },
-      include: { wallet: true }
     });
 
     if (!user) {
       return res.status(404).json({ success: false, message: 'Dropshipper profile not found in database' });
     }
 
-    // 2. Validate Bank Details
     const bank = (user.bankDetails && typeof user.bankDetails === 'object') ? user.bankDetails : {};
     if (!bank.accountNumber || !bank.ifscCode) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'No verified bank account found. Please configure your bank details in Store & Profile Settings.' 
+      return res.status(400).json({
+        success: false,
+        message: 'No verified bank account found. Please configure your bank details in Store & Profile Settings.'
       });
     }
 
-    // 3. Ensure Wallet exists
-    let wallet = user.wallet;
-    if (!wallet) {
-      wallet = await prisma.wallet.create({
-        data: {
-          userId: firebaseUid,
-          balance: 0,
-          pending: 0
-        }
-      });
-    }
-
-    // 4. Calculate Available Settled Margin from Delivered orders (> 7 days) if wallet balance is lower
-    const deliveredOrders = await prisma.order.findMany({
-      where: {
-        userId: firebaseUid,
-        isDeleted: false,
-        orderStatus: 'DELIVERED'
-      }
-    });
-
-    const now = Date.now();
-    let settledOrderMargin = 0;
-    deliveredOrders.forEach((o) => {
-      const orderCreatedTime = new Date(o.createdAt).getTime();
-      const daysSinceCreation = Math.floor((now - orderCreatedTime) / (1000 * 60 * 60 * 24));
-      if (daysSinceCreation >= 7) {
-        const addr = (o.shippingAddress && typeof o.shippingAddress === 'object') ? o.shippingAddress : {};
-        const sellingPrice = Number(o.totalAmount || addr.customerPrice || 999);
-        const supplierBasePrice = Number(addr.wholesaleCost || (sellingPrice * 0.65));
-        const shippingFee = Number(addr.shippingFee || 60);
-        const tdsDeduction = Math.round(sellingPrice * 0.01);
-        settledOrderMargin += Math.max(0, sellingPrice - supplierBasePrice - shippingFee - tdsDeduction);
-      }
-    });
-
-    // Total available settled funds in wallet/orders
-    const availableBalance = Math.max(wallet.balance, settledOrderMargin);
-
-    // Enforcement of ₹5,000 Mandatory Auto-Accumulating RTO Security Cushion
-    const SECURITY_RESERVE_TARGET = 5000;
-    const withdrawableBalance = Math.max(0, availableBalance - SECURITY_RESERVE_TARGET);
-
-    if (withdrawableBalance < withdrawAmount) {
-      return res.status(400).json({ 
-        success: false, 
-        message: `Withdrawal restricted by ₹5,000 RTO Security Cushion. Your total wallet balance is ₹${availableBalance.toLocaleString('en-IN')}, of which ₹${Math.min(availableBalance, SECURITY_RESERVE_TARGET).toLocaleString('en-IN')} is reserved to protect active courier dispatches. Maximum withdrawable right now: ₹${withdrawableBalance.toLocaleString('en-IN')}.`,
-        totalBalance: availableBalance,
-        reservedBalance: Math.min(availableBalance, SECURITY_RESERVE_TARGET),
-        withdrawableBalance
-      });
-    }
-
-    // 5. Create Transaction Record
-    const utrNumber = `UTR-CMS-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const utrNumber = `UTR-CMS-${Date.now()}-${crypto.randomInt(1000, 10000)}`;
     const maskedAcc = `****${String(bank.accountNumber).slice(-4)}`;
     const bankDesc = `Instant Bank Payout to ${bank.bankName || 'Bank'} (${maskedAcc}) - UTR: ${utrNumber}`;
 
-    const newBalance = Math.max(0, availableBalance - withdrawAmount);
-
-    await prisma.wallet.update({
-      where: { id: wallet.id },
-      data: {
-        balance: newBalance
+    // 2. Atomic ledger settlement sync + conditional wallet decrement inside $transaction
+    const result = await prisma.$transaction(async (tx) => {
+      let wallet = await tx.wallet.findUnique({ where: { userId: firebaseUid } });
+      if (!wallet) {
+        wallet = await tx.wallet.create({
+          data: {
+            userId: firebaseUid,
+            balance: 0,
+            pending: 0
+          }
+        });
       }
-    });
 
-    const tx = await prisma.walletTransaction.create({
-      data: {
-        walletId: wallet.id,
-        amount: withdrawAmount,
-        type: 'debit',
-        description: bankDesc
+      wallet = await syncSettledDropshipperMargins(tx, firebaseUid, wallet);
+
+      const requiredBalance = withdrawAmount + SECURITY_RESERVE_TARGET;
+      let updatedWallet;
+
+      if (typeof tx.wallet?.updateMany === 'function') {
+        const debited = await tx.wallet.updateMany({
+          where: {
+            id: wallet.id,
+            balance: { gte: requiredBalance }
+          },
+          data: {
+            balance: { decrement: withdrawAmount }
+          }
+        });
+
+        if (!debited || debited.count === 0) {
+          const latestWallet = await tx.wallet.findUnique({ where: { id: wallet.id } });
+          const availableBalance = Number(latestWallet?.balance || 0);
+          const withdrawableBalance = Math.max(0, availableBalance - SECURITY_RESERVE_TARGET);
+          throw new HttpSettlementError(400, {
+            success: false,
+            message: `Withdrawal restricted by ₹5,000 RTO Security Cushion. Your total wallet balance is ₹${availableBalance.toLocaleString('en-IN')}, of which ₹${Math.min(availableBalance, SECURITY_RESERVE_TARGET).toLocaleString('en-IN')} is reserved to protect active courier dispatches. Maximum withdrawable right now: ₹${withdrawableBalance.toLocaleString('en-IN')}.`,
+            totalBalance: availableBalance,
+            reservedBalance: Math.min(availableBalance, SECURITY_RESERVE_TARGET),
+            withdrawableBalance
+          });
+        }
+        updatedWallet = await tx.wallet.findUnique({ where: { id: wallet.id } });
+      } else {
+        const latestWallet = await tx.wallet.findUnique({ where: { id: wallet.id } });
+        const availableBalance = Number(latestWallet?.balance || 0);
+        const withdrawableBalance = Math.max(0, availableBalance - SECURITY_RESERVE_TARGET);
+        if (withdrawableBalance < withdrawAmount) {
+          throw new HttpSettlementError(400, {
+            success: false,
+            message: `Withdrawal restricted by ₹5,000 RTO Security Cushion. Your total wallet balance is ₹${availableBalance.toLocaleString('en-IN')}, of which ₹${Math.min(availableBalance, SECURITY_RESERVE_TARGET).toLocaleString('en-IN')} is reserved to protect active courier dispatches. Maximum withdrawable right now: ₹${withdrawableBalance.toLocaleString('en-IN')}.`,
+            totalBalance: availableBalance,
+            reservedBalance: Math.min(availableBalance, SECURITY_RESERVE_TARGET),
+            withdrawableBalance
+          });
+        }
+        updatedWallet = await tx.wallet.update({
+          where: { id: wallet.id },
+          data: { balance: { decrement: withdrawAmount } }
+        });
       }
-    });
+
+      const txRecord = await tx.walletTransaction.create({
+        data: {
+          walletId: wallet.id,
+          amount: withdrawAmount,
+          type: 'debit',
+          description: bankDesc
+        }
+      });
+
+      return { updatedWallet, txRecord };
+    }, { isolationLevel: 'Serializable' });
 
     return res.status(200).json({
       success: true,
       message: `₹${withdrawAmount.toLocaleString('en-IN')} transferred successfully to ${bank.bankName || 'Bank'} (${maskedAcc})`,
       utrNumber,
       amount: withdrawAmount,
-      newBalance,
+      newBalance: result.updatedWallet.balance,
       bankAccount: `${bank.bankName || 'Bank'} ${maskedAcc}`,
       beneficiary: bank.accountHolderName || user.fullName,
-      transaction: tx
-    });
-
-  } catch (error) {
-    console.error('Error in requestDropshipperWithdrawal:', error);
-    return res.status(500).json({
-      success: false,
-      message: 'Failed to process bank withdrawal request',
-      error: error.message
-    });
-  }
-};
-
-/**
- * 4. RECHARGE WALLET / TOP-UP SECURITY RESERVE
- * Route: POST /api/v1/dropshipper/settlements/recharge-wallet
- */
-export const rechargeDropshipperWallet = async (req, res) => {
-  try {
-    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
-    if (!firebaseUid) return;
-
-    const { amount, paymentMethod = 'UPI' } = req.body;
-    const rechargeAmount = Number(amount);
-
-    if (!rechargeAmount || isNaN(rechargeAmount) || rechargeAmount < 100) {
-      return res.status(400).json({ success: false, message: 'Minimum recharge amount is ₹100' });
-    }
-
-    const user = await prisma.profile.findUnique({
-      where: { id: firebaseUid },
-      include: { wallet: true }
-    });
-
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'Dropshipper profile not found' });
-    }
-
-    let wallet = user.wallet;
-    if (!wallet) {
-      wallet = await prisma.wallet.create({
-        data: {
-          userId: firebaseUid,
-          balance: 0,
-          pending: 0
-        }
-      });
-    }
-
-    const refNumber = `TOPUP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const txDesc = `Security Reserve Top-Up via ${paymentMethod.toUpperCase()} (Ref: ${refNumber})`;
-
-    const result = await prisma.$transaction(async (tx) => {
-      const updatedWallet = await tx.wallet.update({
-        where: { id: wallet.id },
-        data: {
-          balance: { increment: rechargeAmount }
-        }
-      });
-
-      const txRecord = await tx.walletTransaction.create({
-        data: {
-          walletId: wallet.id,
-          amount: rechargeAmount,
-          type: 'credit',
-          description: txDesc
-        }
-      });
-
-      return { updatedWallet, txRecord };
-    });
-
-    const newBalance = result.updatedWallet.balance;
-    const SECURITY_RESERVE_TARGET = 5000;
-    const reservedBalance = Math.min(newBalance, SECURITY_RESERVE_TARGET);
-    const withdrawableBalance = Math.max(0, newBalance - SECURITY_RESERVE_TARGET);
-    const reserveProgress = Math.min(100, Math.round((newBalance / SECURITY_RESERVE_TARGET) * 100));
-
-    return res.status(200).json({
-      success: true,
-      message: `🎉 ₹${rechargeAmount.toLocaleString('en-IN')} added successfully to your wallet balance!`,
-      amount: rechargeAmount,
-      newBalance,
-      reservedBalance,
-      withdrawableBalance,
-      reserveProgress,
-      isReserveFulfilled: newBalance >= SECURITY_RESERVE_TARGET,
-      referenceNumber: refNumber,
       transaction: result.txRecord
     });
 
   } catch (error) {
-    console.error('Error in rechargeDropshipperWallet:', error);
+    if (error instanceof HttpSettlementError) {
+      return res.status(error.statusCode).json(error.payload);
+    }
+    console.error('Error in requestDropshipperWithdrawal:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to process wallet recharge',
+      message: 'Failed to process bank withdrawal request',
       error: error.message
     });
   }

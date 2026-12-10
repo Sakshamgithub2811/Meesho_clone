@@ -45,8 +45,7 @@ import {
 import {
   getDropshipperSettlements,
   submitSettlementClaim,
-  requestDropshipperWithdrawal,
-  rechargeDropshipperWallet
+  requestDropshipperWithdrawal
 } from '../../controllers/dropshipper/dropshipperSettlement.controller.js';
 import {
   getDropshipperRotData,
@@ -136,7 +135,6 @@ router.delete('/margin-config/:firebaseUid', requireParamOwner, resetDropshipper
 router.get('/settlements/:firebaseUid', requireParamOwner, getDropshipperSettlements);
 router.post('/settlements/claim', requireBodyOwner, submitSettlementClaim);
 router.post('/settlements/withdraw', requireBodyOwner, requestDropshipperWithdrawal);
-router.post('/settlements/recharge-wallet', requireBodyOwner, rechargeDropshipperWallet);
 
 // 10. ROT Liability & Return Protection Plan Endpoints (Database Integrated)
 router.get('/rot/:firebaseUid', requireParamOwner, getDropshipperRotData);

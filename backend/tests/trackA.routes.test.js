@@ -1140,6 +1140,16 @@ async function withMockServer(fn) {
       }
       return null;
     },
+    deleteMany: async ({ where } = {}) => {
+      let count = 0;
+      for (const [k, rec] of Array.from(state.codOtps.entries())) {
+        if (matchesWhere(rec, where)) {
+          state.codOtps.delete(k);
+          count += 1;
+        }
+      }
+      return { count };
+    },
   };
 
   txClient.profile = prisma.profile;
@@ -1152,6 +1162,7 @@ async function withMockServer(fn) {
   txClient.notification = prisma.notification;
   txClient.coupon = prisma.coupon;
   txClient.referral = prisma.referral;
+  txClient.codOtpVerification = prisma.codOtpVerification;
 
   prisma.$transaction = async (cb) => cb(txClient);
   prisma.$executeRaw = async () => 1;
@@ -1613,7 +1624,6 @@ test('dropshipper routes: preserve public landing/webhook boundaries, reject una
       ['DELETE', '/dropshipper/margin-config/drop_b'],
       ['GET', '/dropshipper/settlements/drop_b'],
       ['POST', '/dropshipper/settlements/withdraw', { firebaseUid: 'drop_b', amount: 500 }],
-      ['POST', '/dropshipper/settlements/recharge-wallet', { firebaseUid: 'drop_b', amount: 500 }],
       ['POST', '/dropshipper/upload/asset', { firebaseUid: 'drop_b', base64Data: 'data:image/png;base64,AA==' }],
       ['GET', '/dropshipper/rot/drop_b'],
       ['POST', '/dropshipper/rot/plan', { firebaseUid: 'drop_b', planName: 'Zero-Risk Lite' }],
@@ -1628,8 +1638,15 @@ test('dropshipper routes: preserve public landing/webhook boundaries, reject una
       assert.equal(r.status, 403, `${method} ${path} must return 403 when drop_a accesses drop_b resource`);
     }
 
-    // Nonexistent order returns 404
+    // Nonexistent order & removed free-credit route return 404
     assert.equal((await request('DELETE', '/dropshipper/orders/missing_order_uuid', { token: dropAToken })).status, 404);
+    assert.equal(
+      (await request('POST', '/dropshipper/settlements/recharge-wallet', {
+        token: dropAToken,
+        body: { firebaseUid: 'drop_a', amount: 500 },
+      })).status,
+      404
+    );
 
     // 5. Own dropshipper access succeeds (200/201)
     assert.equal((await request('GET', '/dropshipper/dashboard/overview/drop_a', { token: dropAToken })).status, 200);

@@ -1720,6 +1720,99 @@ export const updateOrderStatus = async (req, res, next) => {
   }
 };
 
+class HttpSupplierPayoutError extends Error {
+  constructor(statusCode, payload) {
+    super(payload?.message || 'Supplier payout error');
+    this.name = 'HttpSupplierPayoutError';
+    this.statusCode = statusCode;
+    this.payload = payload;
+  }
+}
+
+/**
+ * Shared authoritative supplier settlement & withdrawable balance calculator.
+ * Excludes un-delivered escrowBalance strictly from withdrawable funds:
+ * availableWithdrawable = max(0, settledAmount + totalSpfCredited - totalWithdrawn)
+ */
+async function computeSupplierFinancials(client, supplierId, { includeOrderProduct = false } = {}) {
+  const orderItems = await client.orderItem.findMany({
+    where: {
+      product: { supplierId },
+    },
+    include: {
+      order: true,
+      ...(includeOrderProduct ? { product: true } : {}),
+    },
+    ...(includeOrderProduct ? { orderBy: { order: { createdAt: 'desc' } } } : {}),
+  });
+
+  let grossRevenue = 0;
+  let settledAmount = 0;
+  let escrowBalance = 0;
+  let totalDeductions = 0;
+
+  orderItems.forEach((item) => {
+    const itemTotal = (item.price || 0) * (item.quantity || 1);
+    grossRevenue += itemTotal;
+
+    // Meesho Model: 0% Platform Commission, 1% TDS u/s 194O
+    const tds = Math.round(itemTotal * 0.01 * 100) / 100;
+    totalDeductions += tds;
+    const net = itemTotal - tds;
+
+    const itemStatus = (item.itemStatus || item.order?.orderStatus || '').toUpperCase();
+    if (['DELIVERED', 'COMPLETED'].includes(itemStatus)) {
+      settledAmount += net;
+    } else if (['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(itemStatus)) {
+      escrowBalance += net;
+    }
+  });
+
+  let wallet = await client.wallet.findUnique({
+    where: { userId: supplierId },
+    include: {
+      transactions: {
+        orderBy: { createdAt: 'desc' },
+      },
+    },
+  });
+
+  if (!wallet) {
+    wallet = await client.wallet.create({
+      data: { userId: supplierId, balance: 0, pending: 0 },
+      include: { transactions: true },
+    }).catch(() => null);
+  }
+
+  const txns = wallet?.transactions || [];
+  const spfCredits = txns.filter(
+    (t) => t.type === 'credit' && (t.description || '').toLowerCase().includes('spf')
+  );
+  const totalSpfCredited = spfCredits.reduce((acc, t) => acc + (t.amount || 0), 0);
+
+  const withdrawalTxns = txns.filter((t) => t.type === 'debit');
+  const totalWithdrawn = withdrawalTxns.reduce((acc, t) => acc + (t.amount || 0), 0);
+
+  const availableWithdrawable = Math.max(
+    0,
+    Math.round(((settledAmount + totalSpfCredited) - totalWithdrawn) * 100) / 100
+  );
+
+  return {
+    orderItems,
+    wallet,
+    grossRevenue,
+    settledAmount,
+    escrowBalance,
+    totalDeductions,
+    spfCredits,
+    totalSpfCredited,
+    withdrawalTxns,
+    totalWithdrawn,
+    availableWithdrawable,
+  };
+}
+
 /**
  * 9. Get Supplier Settlements & Payouts
  * GET /api/supplier/finance-settlements
@@ -1748,70 +1841,18 @@ export const getSupplierSettlements = async (req, res, next) => {
       },
     });
 
-    // 2. Fetch order items for this supplier from database
-    const orderItems = await prisma.orderItem.findMany({
-      where: {
-        product: { supplierId },
-      },
-      include: {
-        order: true,
-        product: true,
-      },
-      orderBy: {
-        order: { createdAt: 'desc' },
-      },
-    });
-
-    // 3. Compute live financial numbers strictly from real database rows
-    let grossRevenue = 0;
-    let settledAmount = 0;
-    let escrowBalance = 0;
-    let totalDeductions = 0;
-
-    orderItems.forEach((item) => {
-      const itemTotal = (item.price || 0) * (item.quantity || 1);
-      grossRevenue += itemTotal;
-
-      // Meesho Model: 0% Platform Commission, 1% TDS u/s 194O
-      const tds = Math.round(itemTotal * 0.01 * 100) / 100;
-      totalDeductions += tds;
-
-      const itemStatus = (item.itemStatus || item.order?.orderStatus || '').toUpperCase();
-      if (['DELIVERED', 'COMPLETED'].includes(itemStatus)) {
-        settledAmount += (itemTotal - tds);
-      } else if (['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(itemStatus)) {
-        escrowBalance += (itemTotal - tds);
-      }
-    });
-
-    // 4. Fetch supplier wallet and past withdrawal transactions
-    let wallet = await prisma.wallet.findUnique({
-      where: { userId: supplierId },
-      include: {
-        transactions: {
-          orderBy: { createdAt: 'desc' },
-        },
-      },
-    });
-
-    if (!wallet) {
-      wallet = await prisma.wallet.create({
-        data: { userId: supplierId, balance: 0, pending: 0 },
-        include: { transactions: true },
-      }).catch(() => null);
-    }
-
-    const spfCredits = (wallet?.transactions || []).filter(
-      (t) => t.type === 'credit' && (t.description || '').toLowerCase().includes('spf')
-    );
-    const totalSpfCredited = spfCredits.reduce((acc, t) => acc + (t.amount || 0), 0);
-
-    const withdrawalTxns = (wallet?.transactions || []).filter((t) => t.type === 'debit');
-    const totalWithdrawn = withdrawalTxns.reduce((acc, t) => acc + (t.amount || 0), 0);
-    const availableWithdrawable = Math.max(
-      0,
-      Math.round(((settledAmount + escrowBalance + totalSpfCredited) - totalWithdrawn) * 100) / 100
-    );
+    // 2. Compute authoritative financials excluding escrowBalance from withdrawable funds
+    const {
+      orderItems,
+      grossRevenue,
+      settledAmount,
+      escrowBalance,
+      totalDeductions,
+      spfCredits,
+      withdrawalTxns,
+      totalWithdrawn,
+      availableWithdrawable,
+    } = await computeSupplierFinancials(prisma, supplierId, { includeOrderProduct: true });
 
     const now = new Date();
     const daysUntilNextPayout = ((2 - now.getDay() + 7) % 7) || 7;
@@ -3102,74 +3143,34 @@ export const requestSupplierPayout = async (req, res, next) => {
     const { amount, payoutType = 'ON_DEMAND', notes } = req.body;
     const numAmount = parseFloat(amount);
 
-    if (!numAmount || isNaN(numAmount) || numAmount < 100) {
+    if (!numAmount || !Number.isFinite(numAmount) || numAmount < 100) {
       return res.status(400).json({
         success: false,
         message: 'Minimum payout withdrawal amount is ₹100.00',
       });
     }
 
-    // 2. Fetch order items to calculate live real balance
-    const orderItems = await prisma.orderItem.findMany({
-      where: { product: { supplierId } },
-      include: { order: true },
-    });
-
-    let settledAmount = 0;
-    let escrowBalance = 0;
-
-    orderItems.forEach((item) => {
-      const itemTotal = (item.price || 0) * (item.quantity || 1);
-      const tds = Math.round(itemTotal * 0.01 * 100) / 100;
-      const net = itemTotal - tds;
-
-      const itemStatus = (item.itemStatus || item.order?.orderStatus || '').toUpperCase();
-      if (['DELIVERED', 'COMPLETED'].includes(itemStatus)) {
-        settledAmount += net;
-      } else if (['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(itemStatus)) {
-        escrowBalance += net;
-      }
-    });
-
-    // 3. Fetch past withdrawal transactions
-    let wallet = await prisma.wallet.findUnique({
-      where: { userId: supplierId },
-      include: { transactions: true },
-    });
-
-    if (!wallet) {
-      wallet = await prisma.wallet.create({
-        data: { userId: supplierId, balance: 0, pending: 0 },
-        include: { transactions: true },
-      });
-    }
-
-    const totalSpfCredited = (wallet.transactions || [])
-      .filter((t) => t.type === 'credit' && (t.description || '').toLowerCase().includes('spf'))
-      .reduce((sum, t) => sum + (t.amount || 0), 0);
-
-    const pastWithdrawals = (wallet.transactions || [])
-      .filter((t) => t.type === 'debit')
-      .reduce((sum, t) => sum + (t.amount || 0), 0);
-
-    const maxEligible = Math.max(
-      0,
-      Math.round(((settledAmount + escrowBalance + totalSpfCredited) - pastWithdrawals) * 100) / 100
-    );
-
-    if (numAmount > maxEligible) {
-      return res.status(400).json({
-        success: false,
-        message: `Insufficient balance for payout. Available: ₹${maxEligible.toLocaleString('en-IN')}, Requested: ₹${numAmount.toLocaleString('en-IN')}`,
-        availableBalance: maxEligible,
-      });
-    }
-
-    // 4. Atomic transaction to create payout withdrawal record (Status: PENDING for Admin Review)
+    // 2. Atomic Serializable transaction: compute eligible settled cap (excluding escrow) and create payout
     const maskedAcc = `•••• ${String(bank.accountNumber).slice(-4)}`;
     const destinationStr = `${bank.bankName || 'Bank Account'} (${maskedAcc}, IFSC: ${bank.ifsc})`;
 
     const result = await prisma.$transaction(async (tx) => {
+      const { wallet, availableWithdrawable } = await computeSupplierFinancials(tx, supplierId);
+      if (!wallet) {
+        throw new HttpSupplierPayoutError(500, {
+          success: false,
+          message: 'Unable to initialize supplier wallet for payout',
+        });
+      }
+
+      if (numAmount > availableWithdrawable) {
+        throw new HttpSupplierPayoutError(400, {
+          success: false,
+          message: `Insufficient balance for payout. Available: ₹${availableWithdrawable.toLocaleString('en-IN')}, Requested: ₹${numAmount.toLocaleString('en-IN')}`,
+          availableBalance: availableWithdrawable,
+        });
+      }
+
       // Create debit record in WalletTransaction with Status: PENDING (Admin approval required)
       const txn = await tx.walletTransaction.create({
         data: {
@@ -3180,7 +3181,7 @@ export const requestSupplierPayout = async (req, res, next) => {
         },
       });
 
-      // Update wallet pending / balance counters
+      // Update wallet pending counters
       await tx.wallet.update({
         where: { id: wallet.id },
         data: {
@@ -3205,7 +3206,7 @@ export const requestSupplierPayout = async (req, res, next) => {
       }).catch(() => {});
 
       return txn;
-    });
+    }, { isolationLevel: 'Serializable' });
 
     // Staff Activity & Audit Trail Recording
     const staffName = req.user?.fullName || req.user?.name || 'Finance Specialist';
@@ -3240,6 +3241,9 @@ export const requestSupplierPayout = async (req, res, next) => {
       },
     });
   } catch (error) {
+    if (error instanceof HttpSupplierPayoutError) {
+      return res.status(error.statusCode).json(error.payload);
+    }
     console.error('Error requesting supplier payout:', error);
     next(error);
   }
