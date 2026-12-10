@@ -51,6 +51,7 @@ jobs:
       - name: Run backend test suite
         env:
           NODE_ENV: test
+          ENABLE_REDIS: 'false'
         run: npm test
 
       - name: Backend security audit (high/critical advisories)
