@@ -8,61 +8,21 @@ import {
   sendOrderDeliveredEmail
 } from '../utils/emailTemplates.js';
 import { broadcastNewOrderToSuppliers } from '../utils/orderBroadcaster.util.js';
-
-const getUserId = (req) => {
-  return req.user?.id || req.headers['x-user-id'] || req.query.userId || 'guest_customer';
-};
-
-const ensureProfile = async (userId, incomingEmail = null, fullName = null, phone = null) => {
-  if (!userId) return null;
-  const cleanEmail = (incomingEmail && incomingEmail.includes('@') && !incomingEmail.endsWith('@customer.meesho'))
-    ? incomingEmail.toLowerCase().trim()
-    : `${userId}@customer.meesho`;
-
-  try {
-    if (incomingEmail && incomingEmail.includes('@') && !incomingEmail.endsWith('@customer.meesho')) {
-      const existing = await prisma.profile.findFirst({
-        where: { email: { equals: incomingEmail.toLowerCase().trim(), mode: 'insensitive' } }
-      });
-      if (existing) return existing;
-    }
-
-    return await prisma.profile.upsert({
-      where: { id: userId },
-      update: {},
-      create: {
-        id: userId,
-        fullName: fullName || 'Customer',
-        email: cleanEmail,
-        phone: phone || null,
-        role: 'CUSTOMER'
-      }
-    });
-  } catch (err) {
-    if (err.code === 'P2002') {
-      try {
-        return await prisma.profile.upsert({
-          where: { id: userId },
-          update: {},
-          create: {
-            id: userId,
-            fullName: fullName || 'Customer',
-            email: `${userId}@customer.meesho`,
-            phone: phone || null,
-            role: 'CUSTOMER'
-          }
-        });
-      } catch (_) {
-        return await prisma.profile.findFirst({ where: { OR: [{ id: userId }, { email: cleanEmail }] } });
-      }
-    }
-    throw err;
-  }
-};
+import {
+  requireAuthenticatedUser,
+  resolveTargetUserId,
+  assertHasRole,
+  assertOrderAccess,
+  assertOperationalOrderAccess,
+  isAdminUser,
+  getAuthenticatedUserRole,
+  ensureAuthenticatedProfile,
+} from '../middlewares/ownership.middleware.js';
 
 export const createOrder = async (req, res) => {
   try {
-    let userId = getUserId(req);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
 
     const {
       items, // array of { productId, quantity, size }
@@ -93,31 +53,24 @@ export const createOrder = async (req, res) => {
 
     let parsedShippingAddress = typeof shippingAddress === 'string' ? JSON.parse(shippingAddress) : shippingAddress;
 
-    const incomingEmail = (req.body.customerEmail || req.headers['x-user-email'] || req.user?.email || parsedShippingAddress?.email || '').trim().toLowerCase();
-    const incomingPhone = (parsedShippingAddress?.phone || parsedShippingAddress?.mobileNumber || req.headers['x-user-phone'] || '').trim();
+    const authEmail = (req.user?.email || '').trim().toLowerCase();
+    const hasRealAuthEmail = Boolean(
+      authEmail &&
+        authEmail.includes('@') &&
+        !authEmail.endsWith('@customer.meesho') &&
+        !authEmail.endsWith('@meesho.clone') &&
+        !authEmail.endsWith('@customer.mshoppy')
+    );
+    const incomingEmail = hasRealAuthEmail
+      ? authEmail
+      : (req.body.customerEmail || parsedShippingAddress?.email || '').trim().toLowerCase();
 
-    // If userId is unauthenticated/guest or customer_..., automatically link to real profile if email/phone matches
-    if (!req.user?.id || userId.startsWith('guest_') || userId.startsWith('customer_')) {
-      if (incomingEmail && incomingEmail.includes('@') && !incomingEmail.endsWith('@customer.meesho')) {
-        const existingUser = await prisma.profile.findFirst({
-          where: { email: { equals: incomingEmail, mode: 'insensitive' } },
-          orderBy: { createdAt: 'asc' }
-        });
-        if (existingUser) {
-          userId = existingUser.id;
-        }
-      } else if (incomingPhone && incomingPhone.length === 10) {
-        const existingUser = await prisma.profile.findFirst({
-          where: { phone: incomingPhone },
-          orderBy: { createdAt: 'asc' }
-        });
-        if (existingUser) {
-          userId = existingUser.id;
-        }
-      }
-    }
-
-    await ensureProfile(userId, incomingEmail, parsedShippingAddress?.name, incomingPhone);
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: parsedShippingAddress?.name || req.user?.fullName,
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER'
+    });
 
     if (parsedShippingAddress) {
       const name = (parsedShippingAddress.name || parsedShippingAddress.fullName || '').trim();
@@ -133,15 +86,10 @@ export const createOrder = async (req, res) => {
         ...(incomingEmail && incomingEmail.includes('@') ? { email: incomingEmail } : {})
       };
 
-      const profileUpdates = {};
-      if (name) profileUpdates.fullName = name;
-      if (incomingEmail && incomingEmail.includes('@') && !incomingEmail.endsWith('@customer.meesho')) {
-        profileUpdates.email = incomingEmail.toLowerCase();
-      }
-      if (Object.keys(profileUpdates).length > 0) {
+      if (name) {
         await prisma.profile.update({
           where: { id: userId },
-          data: profileUpdates
+          data: { fullName: name }
         }).catch(() => {});
       }
     }
@@ -403,30 +351,11 @@ export const createOrder = async (req, res) => {
 
 export const getOrders = async (req, res) => {
   try {
-    let userId = getUserId(req);
-    await ensureProfile(userId);
-
-    const userIds = [userId];
-    const profile = await prisma.profile.findUnique({ where: { id: userId } });
-
-    // Link orders across matching email or phone so customer never loses visibility
-    if (profile?.email && !profile.email.endsWith('@customer.meesho')) {
-      const peers = await prisma.profile.findMany({
-        where: { email: { equals: profile.email, mode: 'insensitive' } },
-        select: { id: true }
-      });
-      peers.forEach(p => { if (!userIds.includes(p.id)) userIds.push(p.id); });
-    }
-    if (profile?.phone) {
-      const peers = await prisma.profile.findMany({
-        where: { phone: profile.phone },
-        select: { id: true }
-      });
-      peers.forEach(p => { if (!userIds.includes(p.id)) userIds.push(p.id); });
-    }
+    const targetUserId = resolveTargetUserId(req, res, { queryKey: 'userId' });
+    if (!targetUserId) return;
 
     const orders = await prisma.order.findMany({
-      where: { userId: { in: userIds } },
+      where: { userId: targetUserId },
       include: {
         items: {
           include: {
@@ -473,12 +402,7 @@ export const getOrderById = async (req, res) => {
       }
     });
 
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
-    }
+    if (!assertOrderAccess(req, res, order, { allowSupplierOwner: true })) return;
 
     return res.status(200).json({
       success: true,
@@ -503,9 +427,7 @@ export const cancelOrder = async (req, res) => {
       where: { id },
       include: { user: true }
     });
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
+    if (!assertOrderAccess(req, res, existing)) return;
 
     if (existing.orderStatus === 'DELIVERED') {
       return res.status(400).json({
@@ -597,6 +519,10 @@ export const cancelOrder = async (req, res) => {
  */
 export const updateOrderStatus = async (req, res) => {
   try {
+    if (!assertHasRole(req, res, ['ADMIN', 'SUPPLIER', 'DRIVER', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'])) {
+      return;
+    }
+
     const { id } = req.params;
     const { status } = req.body;
 
@@ -618,6 +544,25 @@ export const updateOrderStatus = async (req, res) => {
         success: false,
         message: `Invalid order status '${status}'. Must be one of: ${validStatuses.join(', ')}`
       });
+    }
+
+    const existing = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        items: { include: { product: true } },
+        deliveryTask: true,
+        logisticsShipments: true
+      }
+    });
+
+    if (
+      !assertOperationalOrderAccess(req, res, existing, {
+        allowSupplierOwner: true,
+        allowAssignedDriver: true,
+        allowLogisticsManager: true
+      })
+    ) {
+      return;
     }
 
     const updated = await prisma.order.update({
@@ -913,7 +858,60 @@ export const dispatchDeliveryOtpEmail = async ({
 
 export const sendOtpEmail = async (req, res) => {
   try {
-    const result = await dispatchDeliveryOtpEmail(req.body);
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
+    const { orderId, email } = req.body || {};
+    const role = getAuthenticatedUserRole(req);
+    const isOpsUser = isAdminUser(req) || ['LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(role);
+
+    if (orderId) {
+      const order = await prisma.order.findUnique({
+        where: { id: orderId },
+        include: {
+          items: { include: { product: true } },
+          deliveryTask: true,
+          logisticsShipments: true,
+          user: true
+        }
+      });
+
+      if (
+        !assertOrderAccess(req, res, order, {
+          allowSupplierOwner: true,
+          allowAssignedDriver: true,
+          allowLogisticsManager: true
+        })
+      ) {
+        return;
+      }
+
+      if (!isOpsUser && email && typeof email === 'string') {
+        const requested = email.trim().toLowerCase();
+        const allowedEmails = [req.user?.email, order.user?.email, order.shippingAddress?.email]
+          .filter(Boolean)
+          .map((e) => String(e).trim().toLowerCase());
+        if (allowedEmails.length > 0 && !allowedEmails.includes(requested)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: Cannot dispatch order OTP to an unrelated email address'
+          });
+        }
+      }
+    } else if (!isOpsUser) {
+      if (email && req.user?.email && String(email).trim().toLowerCase() !== req.user.email.trim().toLowerCase()) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Cannot dispatch OTP email to another user without order ownership'
+        });
+      }
+    }
+
+    const payload = isOpsUser
+      ? req.body
+      : { ...req.body, email: req.body?.email || req.user?.email };
+
+    const result = await dispatchDeliveryOtpEmail(payload);
     return res.status(200).json(result);
   } catch (error) {
     console.error('Error sending OTP email:', error);
@@ -934,6 +932,9 @@ const codOtpStore = new Map();
  */
 export const sendCodOtp = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const { email, phone, name } = req.body;
     const targetEmail = (email || '').trim().toLowerCase();
     const targetPhone = (phone || '').trim();
@@ -945,7 +946,7 @@ export const sendCodOtp = async (req, res) => {
       });
     }
 
-    const key = targetEmail || targetPhone;
+    const key = `${callerId}:${targetEmail || targetPhone}`;
     const existing = codOtpStore.get(key);
 
     // 30-second cooldown check
@@ -1026,16 +1027,20 @@ export const sendCodOtp = async (req, res) => {
  */
 export const verifyCodOtp = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const { email, phone, otp } = req.body;
     const targetEmail = (email || '').trim().toLowerCase();
     const targetPhone = (phone || '').trim();
     const inputOtp = (otp || '').trim();
 
-    const key = targetEmail || targetPhone;
-    if (!key || !inputOtp) {
+    const contactKey = targetEmail || targetPhone;
+    if (!contactKey || !inputOtp) {
       return res.status(400).json({ success: false, message: 'Contact info and 6-digit OTP are required.' });
     }
 
+    const key = `${callerId}:${contactKey}`;
     const record = codOtpStore.get(key);
     if (!record) {
       return res.status(400).json({ success: false, message: 'No OTP requested for this contact or it has expired. Please request a new code.' });
@@ -1077,15 +1082,29 @@ export const verifyCodOtp = async (req, res) => {
  */
 export const resendDispatchEmail = async (req, res) => {
   try {
+    if (!assertHasRole(req, res, ['ADMIN', 'SUPPLIER', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'])) {
+      return;
+    }
+
     const { id } = req.params;
-    const { customEmail, courierPartner, trackingNumber, trackingUrl, recipientName } = req.body;
+    const { customEmail, courierPartner, trackingNumber, trackingUrl, recipientName } = req.body || {};
+
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: { items: { include: { product: true } } }
+    });
+    if (!assertOperationalOrderAccess(req, res, order, { allowSupplierOwner: true, allowLogisticsManager: true })) {
+      return;
+    }
+
+    const allowCustomEmail = isAdminUser(req) || ['LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(getAuthenticatedUserRole(req));
 
     const result = await sendOrderDispatchedEmail({
       orderId: id,
       courierPartner,
       trackingNumber,
       trackingUrl,
-      customEmail,
+      customEmail: allowCustomEmail ? customEmail : undefined,
       recipientName
     });
 
@@ -1114,13 +1133,27 @@ export const resendDispatchEmail = async (req, res) => {
  */
 export const resendDeliveryOtpEmail = async (req, res) => {
   try {
+    if (!assertHasRole(req, res, ['ADMIN', 'DRIVER', 'LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'])) {
+      return;
+    }
+
     const { id } = req.params;
-    const { customEmail, otp, recipientName, slotLabel } = req.body;
+    const { customEmail, otp, recipientName, slotLabel } = req.body || {};
+
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: { deliveryTask: true, logisticsShipments: true }
+    });
+    if (!assertOperationalOrderAccess(req, res, order, { allowAssignedDriver: true, allowLogisticsManager: true })) {
+      return;
+    }
+
+    const allowCustomEmail = isAdminUser(req) || ['LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(getAuthenticatedUserRole(req));
 
     const result = await sendOrderOutForDeliveryEmail({
       orderId: id,
       otp,
-      customEmail,
+      customEmail: allowCustomEmail ? customEmail : undefined,
       recipientName,
       slotLabel
     });
@@ -1146,6 +1179,9 @@ export const resendDeliveryOtpEmail = async (req, res) => {
 
 export const submitReturnRequest = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
     const {
       orderId,
       reason,
@@ -1167,9 +1203,7 @@ export const submitReturnRequest = async (req, res) => {
       where: { id: orderId }
     });
 
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
+    if (!assertOrderAccess(req, res, order)) return;
 
     const reasonParts = [];
     if (reason) reasonParts.push(reason);

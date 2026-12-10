@@ -1,6 +1,7 @@
 import prisma from '../../config/prisma.js';
 import { sendRotWaiverAlertEmail } from '../../services/dropshipperEmail.service.js';
 import { sendRotDisputePush } from '../../services/fcm.service.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. GET ALL ROT LIABILITY & RETURN ORDERS FOR DROPSHIPPER
@@ -8,10 +9,8 @@ import { sendRotDisputePush } from '../../services/fcm.service.js';
  */
 export const getDropshipperRotData = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     // 1. Fetch Dropshipper Profile & Wallet
     const user = await prisma.profile.findUnique({
@@ -173,10 +172,13 @@ export const getDropshipperRotData = async (req, res) => {
  */
 export const updateDropshipperRotPlan = async (req, res) => {
   try {
-    const { firebaseUid, planName } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
-    if (!firebaseUid || !planName) {
-      return res.status(400).json({ success: false, message: 'firebaseUid and planName are required' });
+    const { planName } = req.body;
+
+    if (!planName) {
+      return res.status(400).json({ success: false, message: 'planName is required' });
     }
 
     const validPlans = ['Zero-Risk Lite', 'Shared Shield', 'High Margin Pro'];
@@ -223,10 +225,13 @@ export const updateDropshipperRotPlan = async (req, res) => {
  */
 export const submitRotDispute = async (req, res) => {
   try {
-    const { firebaseUid, orderId, returnId, reason, description } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
-    if (!firebaseUid || !orderId) {
-      return res.status(400).json({ success: false, message: 'firebaseUid and orderId are required' });
+    const { orderId, returnId, reason, description } = req.body;
+
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'orderId is required' });
     }
 
     const newTicket = await prisma.supportTicket.create({

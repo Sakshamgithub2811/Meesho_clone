@@ -2,10 +2,10 @@ import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import prisma from '../config/prisma.js';
 import { sendOrderConfirmationEmail } from '../utils/emailTemplates.js';
-
-const getUserId = (req) => {
-  return req.user?.id || req.headers['x-user-id'] || req.query.userId || 'guest_customer';
-};
+import {
+  requireAuthenticatedUser,
+  ensureAuthenticatedProfile,
+} from '../middlewares/ownership.middleware.js';
 
 const getRazorpayInstance = () => {
   const keyId = process.env.RAZORPAY_KEY_ID;
@@ -48,6 +48,9 @@ export const getRazorpayConfig = async (req, res) => {
  */
 export const createRazorpayOrder = async (req, res) => {
   try {
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+
     const { amount, currency = 'INR', receipt, notes = {} } = req.body;
 
     if (!amount || isNaN(amount) || parseFloat(amount) <= 0) {
@@ -72,7 +75,10 @@ export const createRazorpayOrder = async (req, res) => {
       amount: amountInPaise,
       currency: currency.toUpperCase(),
       receipt: receipt || `rcpt_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-      notes
+      notes: {
+        ...(notes && typeof notes === 'object' ? notes : {}),
+        userId
+      }
     };
 
     const order = await rzp.orders.create(options);
@@ -102,6 +108,9 @@ export const createRazorpayOrder = async (req, res) => {
  */
 export const verifyRazorpayPayment = async (req, res) => {
   try {
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+
     const {
       razorpay_order_id,
       razorpay_payment_id,
@@ -137,19 +146,12 @@ export const verifyRazorpayPayment = async (req, res) => {
       });
     }
 
-    // Payment signature is valid! Persist order into database
-    const userId = getUserId(req);
-
-    // Ensure customer profile exists atomically
-    await prisma.profile.upsert({
-      where: { id: userId },
-      update: {},
-      create: {
-        id: userId,
-        fullName: 'Customer',
-        email: `${userId}@customer.meesho`,
-        role: 'CUSTOMER'
-      }
+    // Payment signature is valid! Persist order strictly under authenticated req.user.id
+    await ensureAuthenticatedProfile(prisma, userId, {
+      email: req.user?.email,
+      fullName: req.user?.fullName || 'Customer',
+      phone: req.user?.phone,
+      role: req.user?.role || 'CUSTOMER'
     });
 
     const {
@@ -163,19 +165,22 @@ export const verifyRazorpayPayment = async (req, res) => {
       ? JSON.parse(shippingAddress)
       : (shippingAddress || {});
 
-    const incomingEmail = (customerEmail || req.headers['x-user-email'] || req.user?.email || parsedAddress?.email || '').trim();
+    const authEmail = (req.user?.email || '').trim().toLowerCase();
+    const hasRealAuthEmail = Boolean(
+      authEmail &&
+        authEmail.includes('@') &&
+        !authEmail.endsWith('@customer.meesho') &&
+        !authEmail.endsWith('@meesho.clone') &&
+        !authEmail.endsWith('@customer.mshoppy')
+    );
+    const incomingEmail = hasRealAuthEmail
+      ? authEmail
+      : (customerEmail || parsedAddress?.email || '').trim();
 
     if (parsedAddress && typeof parsedAddress === 'object') {
       if (incomingEmail && incomingEmail.includes('@') && !incomingEmail.endsWith('@customer.meesho')) {
         parsedAddress.email = incomingEmail;
       }
-    }
-
-    if (incomingEmail && incomingEmail.includes('@') && !incomingEmail.endsWith('@customer.meesho')) {
-      await prisma.profile.update({
-        where: { id: userId },
-        data: { email: incomingEmail.toLowerCase() }
-      }).catch(() => {});
     }
 
     // Verify product IDs and calculate verified total

@@ -1,5 +1,6 @@
 import prisma from '../../config/prisma.js';
 import bcrypt from 'bcryptjs';
+import { signServerToken, signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
 
 // 1. REGISTER SUPPLIER (Firebase UID Based with Pre-Authorized Staff Linking & Super Admin Approval Gate)
 export const registerSupplier = async (req, res) => {
@@ -257,10 +258,31 @@ export const loginSupplier = async (req, res) => {
       });
     }
 
+    const tokenClaims = {
+      uid: profile.id,
+      sub: profile.id,
+      email: profile.email || undefined,
+      role: profile.role,
+      supplierRole: profile.supplierRole || 'OWNER',
+    };
+
+    let signedToken;
+    if (!firebaseUid) {
+      if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
+        return res.status(500).json({
+          success: false,
+          error: 'Server authentication is not configured (JWT_SECRET missing).',
+        });
+      }
+      signedToken = signServerToken(tokenClaims);
+    } else {
+      signedToken = signOptionalServerToken(tokenClaims);
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Login Success',
-      token: profile.id,
+      ...(signedToken ? { token: signedToken } : {}),
       user: {
         ...profile,
         approvalStatus: ownApprovalStatus,

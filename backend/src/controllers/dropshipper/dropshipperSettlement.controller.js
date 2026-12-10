@@ -1,5 +1,6 @@
 import prisma from '../../config/prisma.js';
 import { sendSupportTicketActivityEmail } from '../../services/dropshipperEmail.service.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 /**
  * Helper to determine courier logo
@@ -19,10 +20,8 @@ const getCourierLogo = (courierName = '') => {
  */
 export const getDropshipperSettlements = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     // 1. Verify User Profile & Wallet with Transactions
     const user = await prisma.profile.findUnique({
@@ -309,10 +308,13 @@ export const getDropshipperSettlements = async (req, res) => {
  */
 export const submitSettlementClaim = async (req, res) => {
   try {
-    const { firebaseUid, orderId, claimReason, description, proofUrl } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
-    if (!firebaseUid || !orderId) {
-      return res.status(400).json({ success: false, message: 'firebaseUid and orderId are required' });
+    const { orderId, claimReason, description, proofUrl } = req.body;
+
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'orderId is required' });
     }
 
     const proofNote = proofUrl ? `\nProof Attachment (Supabase CDN): ${proofUrl}` : '';
@@ -376,12 +378,12 @@ export const submitSettlementClaim = async (req, res) => {
  */
 export const requestDropshipperWithdrawal = async (req, res) => {
   try {
-    const { firebaseUid, amount } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
+    const { amount } = req.body;
     const withdrawAmount = Number(amount);
 
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
     if (!withdrawAmount || isNaN(withdrawAmount) || withdrawAmount < 100) {
       return res.status(400).json({ success: false, message: 'Minimum withdrawal amount is ₹100' });
     }
@@ -508,12 +510,12 @@ export const requestDropshipperWithdrawal = async (req, res) => {
  */
 export const rechargeDropshipperWallet = async (req, res) => {
   try {
-    const { firebaseUid, amount, paymentMethod = 'UPI' } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
+    const { amount, paymentMethod = 'UPI' } = req.body;
     const rechargeAmount = Number(amount);
 
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
     if (!rechargeAmount || isNaN(rechargeAmount) || rechargeAmount < 100) {
       return res.status(400).json({ success: false, message: 'Minimum recharge amount is ₹100' });
     }

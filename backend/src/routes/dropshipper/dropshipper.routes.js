@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { verifyAuth, authorizeRole } from '../../middlewares/auth.middleware.js';
+import { requireSelfOrAdmin } from '../../middlewares/ownership.middleware.js';
 import { getDropshipperLandingMetrics } from '../../controllers/dropshipper/dropshipperLanding.controller.js';
 import { registerDropshipper, loginDropshipper } from '../../controllers/dropshipper/dropshipperAuth.controller.js';
 import { 
@@ -66,33 +68,41 @@ import {
 } from '../../controllers/dropshipper/dropshipperFcm.controller.js';
 
 const router = Router();
+const requireParamOwner = requireSelfOrAdmin({ paramKey: 'firebaseUid' });
+const requireBodyOwner = requireSelfOrAdmin({ bodyKey: 'firebaseUid' });
 
 // 0. Public Dynamic Landing Page Metrics & Wholesale Preview
 router.get('/landing-metrics', getDropshipperLandingMetrics);
 
-// 0.1 Master Executive Dashboard Overview
-router.get('/dashboard/overview/:firebaseUid', getDropshipperDashboardOverview);
-
-// 1. Authentication Endpoints
+// 1. Public Authentication Endpoints
 router.post('/auth/register', registerDropshipper);
 router.post('/auth/login', loginDropshipper);
 
+// 6. Public Inbound Sales-Channel Webhook Receiver (signature verified in controller)
+router.post('/webhook/orders/:webhookToken', receiveInboundWebhook);
+
+// Apply Strict Authentication & Dropshipper Role Guard to all Protected Dropshipper Endpoints
+router.use(verifyAuth, authorizeRole('DROPSHIPPER', 'RESELLER', 'ADMIN'));
+
+// 0.1 Master Executive Dashboard Overview
+router.get('/dashboard/overview/:firebaseUid', requireParamOwner, getDropshipperDashboardOverview);
+
 // 2. Profile Management & Soft Delete Endpoints
-router.get('/profile/:firebaseUid', getDropshipperProfile);
-router.put('/profile', updateDropshipperProfile);
+router.get('/profile/:firebaseUid', requireParamOwner, getDropshipperProfile);
+router.put('/profile', requireBodyOwner, updateDropshipperProfile);
 router.post('/profile/avatar', uploadAvatar.single('avatar'), uploadDropshipperAvatar);
 router.post('/upload/asset', uploadAssetMedia.single('file'), uploadDropshipperAsset);
-router.post('/profile/deactivate', deactivateDropshipperAccount);
-router.post('/profile/restore', restoreDropshipperAccount);
+router.post('/profile/deactivate', requireBodyOwner, deactivateDropshipperAccount);
+router.post('/profile/restore', authorizeRole('ADMIN'), restoreDropshipperAccount);
 
 // 3. 4-Step KYC Onboarding & Status Endpoints
-router.post('/kyc', submitDropshipperKyc);
-router.get('/kyc/:firebaseUid', getDropshipperKycStatus);
+router.post('/kyc', requireBodyOwner, submitDropshipperKyc);
+router.get('/kyc/:firebaseUid', requireParamOwner, getDropshipperKycStatus);
 
 // 4. Order Push Hub Endpoints (Database Integrated)
-router.post('/orders/push', pushDropshipperOrder);
-router.post('/orders/bulk-push', pushBulkDropshipperOrders);
-router.get('/orders/:firebaseUid', getDropshipperOrders);
+router.post('/orders/push', requireBodyOwner, pushDropshipperOrder);
+router.post('/orders/bulk-push', requireBodyOwner, pushBulkDropshipperOrders);
+router.get('/orders/:firebaseUid', requireParamOwner, getDropshipperOrders);
 router.put('/orders/:orderId', updateDropshipperOrder);
 router.put('/orders/:orderId/cancel', cancelDropshipperOrder);
 router.put('/orders/:orderId/archive', archiveDropshipperOrder);
@@ -101,51 +111,50 @@ router.post('/orders/:orderId/send-tracking-alert', sendOrderTrackingAlert);
 router.post('/orders/:orderId/simulate-status', simulateCourierStatus);
 
 // 5. Helpdesk & Support Dispute Endpoints (Database Integrated)
-router.post('/tickets', createDropshipperTicket);
-router.get('/tickets/:firebaseUid', getDropshipperTickets);
+router.post('/tickets', requireBodyOwner, createDropshipperTicket);
+router.get('/tickets/:firebaseUid', requireParamOwner, getDropshipperTickets);
 router.post('/tickets/:ticketId/reply', replyDropshipperTicket);
 router.put('/tickets/:ticketId/status', updateDropshipperTicketStatus);
 
-// 6. Webhooks & Omnichannel Ingestion Endpoints
-router.post('/webhook/orders/:webhookToken', receiveInboundWebhook);
+// 6.1 Authenticated Webhook Test Ping
 router.post('/webhook/test-ping', testWebhookPing);
 
 // 7. Store Channel Integrations & Database Webhook Logs
-router.get('/integrations/:firebaseUid', getDropshipperIntegrations);
-router.post('/integrations/save', saveDropshipperIntegration);
-router.post('/integrations/sync-product', syncProductToChannel);
-router.get('/integrations/logs/:firebaseUid', getDropshipperWebhookLogs);
-router.post('/integrations/test-ping', createTestWebhookPing);
-router.delete('/integrations/logs/:firebaseUid', clearDropshipperWebhookLogs);
+router.get('/integrations/:firebaseUid', requireParamOwner, getDropshipperIntegrations);
+router.post('/integrations/save', requireBodyOwner, saveDropshipperIntegration);
+router.post('/integrations/sync-product', requireBodyOwner, syncProductToChannel);
+router.get('/integrations/logs/:firebaseUid', requireParamOwner, getDropshipperWebhookLogs);
+router.post('/integrations/test-ping', requireBodyOwner, createTestWebhookPing);
+router.delete('/integrations/logs/:firebaseUid', requireParamOwner, clearDropshipperWebhookLogs);
 
 // 8. Profit Margin & Markup Engine Endpoints (Database Integrated)
-router.get('/margin-config/:firebaseUid', getDropshipperMarginConfig);
-router.post('/margin-config/save', saveDropshipperMarginConfig);
-router.delete('/margin-config/:firebaseUid', resetDropshipperMarginConfig);
+router.get('/margin-config/:firebaseUid', requireParamOwner, getDropshipperMarginConfig);
+router.post('/margin-config/save', requireBodyOwner, saveDropshipperMarginConfig);
+router.delete('/margin-config/:firebaseUid', requireParamOwner, resetDropshipperMarginConfig);
 
 // 9. Order Settlement & Logistics Tracking Endpoints (Database Integrated)
-router.get('/settlements/:firebaseUid', getDropshipperSettlements);
-router.post('/settlements/claim', submitSettlementClaim);
-router.post('/settlements/withdraw', requestDropshipperWithdrawal);
-router.post('/settlements/recharge-wallet', rechargeDropshipperWallet);
+router.get('/settlements/:firebaseUid', requireParamOwner, getDropshipperSettlements);
+router.post('/settlements/claim', requireBodyOwner, submitSettlementClaim);
+router.post('/settlements/withdraw', requireBodyOwner, requestDropshipperWithdrawal);
+router.post('/settlements/recharge-wallet', requireBodyOwner, rechargeDropshipperWallet);
 
 // 10. ROT Liability & Return Protection Plan Endpoints (Database Integrated)
-router.get('/rot/:firebaseUid', getDropshipperRotData);
-router.post('/rot/plan', updateDropshipperRotPlan);
-router.post('/rot/dispute', submitRotDispute);
+router.get('/rot/:firebaseUid', requireParamOwner, getDropshipperRotData);
+router.post('/rot/plan', requireBodyOwner, updateDropshipperRotPlan);
+router.post('/rot/dispute', requireBodyOwner, submitRotDispute);
 
 // 11. Automated Email Notification & Live Preview Testing
 router.post('/email/test', testDropshipperEmail);
 
 // 12. FCM WebPush & In-App Notification Center Endpoints
-router.post('/fcm/register', registerDropshipperFcmToken);
-router.post('/fcm/unregister', unregisterDropshipperFcmToken);
-router.get('/fcm/status/:firebaseUid', getDropshipperFcmStatus);
-router.post('/fcm/test-push', sendDropshipperTestPush);
+router.post('/fcm/register', requireBodyOwner, registerDropshipperFcmToken);
+router.post('/fcm/unregister', requireBodyOwner, unregisterDropshipperFcmToken);
+router.get('/fcm/status/:firebaseUid', requireParamOwner, getDropshipperFcmStatus);
+router.post('/fcm/test-push', requireBodyOwner, sendDropshipperTestPush);
 
 // 13. Notification Center (Bell Dropdown) History & Read Status
-router.get('/notifications/:firebaseUid', getDropshipperNotifications);
+router.get('/notifications/:firebaseUid', requireParamOwner, getDropshipperNotifications);
 router.patch('/notifications/:id/read', markNotificationRead);
-router.post('/notifications/:firebaseUid/read-all', markAllNotificationsRead);
+router.post('/notifications/:firebaseUid/read-all', requireParamOwner, markAllNotificationsRead);
 
 export default router;

@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. GET ALL INTEGRATIONS FOR DROPSHIPPER
@@ -6,10 +7,8 @@ import prisma from '../../config/prisma.js';
  */
 export const getDropshipperIntegrations = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     // Verify user exists
     const user = await prisma.profile.findUnique({
@@ -40,8 +39,10 @@ export const getDropshipperIntegrations = async (req, res) => {
  */
 export const saveDropshipperIntegration = async (req, res) => {
   try {
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
     const { 
-      firebaseUid, 
       platform, 
       storeDomain, 
       accessToken, 
@@ -52,8 +53,8 @@ export const saveDropshipperIntegration = async (req, res) => {
       inventorySync 
     } = req.body;
 
-    if (!firebaseUid || !platform) {
-      return res.status(400).json({ error: "Missing required fields: firebaseUid and platform" });
+    if (!platform) {
+      return res.status(400).json({ error: "Missing required field: platform" });
     }
 
     const user = await prisma.profile.findUnique({
@@ -111,10 +112,8 @@ export const saveDropshipperIntegration = async (req, res) => {
  */
 export const getDropshipperWebhookLogs = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const user = await prisma.profile.findUnique({
       where: { id: firebaseUid }
@@ -146,11 +145,10 @@ export const getDropshipperWebhookLogs = async (req, res) => {
  */
 export const createTestWebhookPing = async (req, res) => {
   try {
-    const { firebaseUid, channel = 'Shopify Store', event = 'orders/create', payload } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
+    const { channel = 'Shopify Store', event = 'orders/create', payload } = req.body;
 
     const user = await prisma.profile.findUnique({
       where: { id: firebaseUid }
@@ -198,10 +196,8 @@ export const createTestWebhookPing = async (req, res) => {
  */
 export const clearDropshipperWebhookLogs = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     await prisma.webhookLog.deleteMany({
       where: { userId: firebaseUid }
@@ -223,8 +219,10 @@ export const clearDropshipperWebhookLogs = async (req, res) => {
  */
 export const syncProductToChannel = async (req, res) => {
   try {
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
     const { 
-      firebaseUid, 
       productId, 
       productTitle, 
       productImage, 
@@ -234,10 +232,6 @@ export const syncProductToChannel = async (req, res) => {
       sku, 
       category 
     } = req.body;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: "Missing Firebase UID" });
-    }
 
     const user = await prisma.profile.findUnique({
       where: { id: firebaseUid }

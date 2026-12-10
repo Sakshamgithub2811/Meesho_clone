@@ -1,19 +1,17 @@
 import admin from '../config/firebaseAdmin.js';
 import prisma from '../config/prisma.js';
+import { signServerToken } from '../utils/tokenVerifier.util.js';
 
 /**
- * Generate a Firebase custom token for user or return authenticated session identifier
+ * Issue a cryptographically signed HS256 server session JWT for authenticated logins.
+ * Never returns raw profile IDs or unsigned tokens.
  */
 const generateFirebaseToken = async (userId, claims = {}) => {
-  try {
-    const authInstance = admin?.auth ? admin.auth() : null;
-    if (authInstance) {
-      return await authInstance.createCustomToken(userId, claims);
-    }
-  } catch (error) {
-    console.warn('Firebase createCustomToken notice:', error.message);
-  }
-  return userId;
+  return signServerToken({
+    uid: userId,
+    sub: userId,
+    ...claims,
+  });
 };
 
 // Helper to sanitize phone number

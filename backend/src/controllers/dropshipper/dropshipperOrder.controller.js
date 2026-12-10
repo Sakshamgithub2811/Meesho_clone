@@ -10,8 +10,60 @@ import {
   sendOrderDeliveredPush,
   sendOrderDispatchedPush
 } from '../../services/fcm.service.js';
+import {
+  requireAuthenticatedUser,
+  resolveTargetUserId,
+  assertResourceOwnership,
+  isAdminUser,
+} from '../../middlewares/ownership.middleware.js';
 
+/**
+ * Shared ownership-enforcing order resolver for dropshipper order endpoints.
+ * Supports full UUIDs and `DSP-` short IDs without scanning unrelated tenants.
+ */
+async function resolveOwnedDropshipperOrder(req, res, orderId, include = undefined) {
+  const callerId = requireAuthenticatedUser(req, res);
+  if (!callerId) return null;
 
+  if (!orderId) {
+    res.status(400).json({ success: false, message: 'orderId param is required' });
+    return null;
+  }
+
+  let order = null;
+  if (orderId.startsWith('DSP-')) {
+    const hexSnippet = orderId.replace('DSP-', '').toLowerCase();
+    order = await prisma.order.findFirst({
+      where: {
+        id: { startsWith: hexSnippet, mode: 'insensitive' },
+        ...(isAdminUser(req) ? {} : { userId: callerId }),
+      },
+      ...(include ? { include } : {}),
+    });
+
+    if (!order && !isAdminUser(req)) {
+      const otherOrder = await prisma.order.findFirst({
+        where: { id: { startsWith: hexSnippet, mode: 'insensitive' } },
+        select: { id: true, userId: true },
+      });
+      if (otherOrder) {
+        res.status(403).json({ success: false, error: 'Forbidden: You do not have permission to access this order' });
+        return null;
+      }
+    }
+  } else {
+    order = await prisma.order.findUnique({
+      where: { id: orderId },
+      ...(include ? { include } : {}),
+    });
+  }
+
+  if (!assertResourceOwnership(req, res, order, { ownerField: 'userId', resourceName: 'Order' })) {
+    return null;
+  }
+
+  return order;
+}
 
 /**
  * 1. Push a Single Dropshipper Customer Order to Suppliers
@@ -19,8 +71,10 @@ import {
  */
 export const pushDropshipperOrder = async (req, res) => {
   try {
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
     const {
-      firebaseUid,
       customerName,
       customerPhone,
       altPhone,
@@ -41,9 +95,6 @@ export const pushDropshipperOrder = async (req, res) => {
       whiteLabelStoreName = 'Aura Boutique'
     } = req.body;
 
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
     if (!customerName || !customerPhone || !address || !pincode) {
       return res.status(400).json({ success: false, message: 'Customer name, phone, address, and pincode are required' });
     }
@@ -240,11 +291,11 @@ export const pushDropshipperOrder = async (req, res) => {
  */
 export const pushBulkDropshipperOrders = async (req, res) => {
   try {
-    const { firebaseUid, orders = [], whiteLabelStoreName } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
+    const { orders = [], whiteLabelStoreName } = req.body;
+
     if (!orders || orders.length === 0) {
       return res.status(400).json({ success: false, message: 'No orders provided in batch' });
     }
@@ -378,11 +429,8 @@ export const pushBulkDropshipperOrders = async (req, res) => {
  */
 export const getDropshipperOrders = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid param is required' });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const orders = await prisma.order.findMany({
       where: { userId: firebaseUid },
@@ -477,32 +525,11 @@ export const updateDropshipperOrder = async (req, res) => {
 
     const requestedStatus = (orderStatus || status || '').toUpperCase();
 
-    if (!orderId) {
-      return res.status(400).json({ success: false, message: 'orderId param is required' });
-    }
-
-    // Resolve order by DB id or DSP- prefix
-    let dbOrderId = orderId;
-    if (orderId.startsWith('DSP-')) {
-      const hexSnippet = orderId.replace('DSP-', '').toLowerCase();
-      const matched = await prisma.order.findFirst({
-        where: { id: { startsWith: hexSnippet, mode: 'insensitive' } },
-        include: { items: { include: { product: true } } }
-      });
-      if (!matched) {
-        return res.status(404).json({ success: false, message: 'Order not found' });
-      }
-      dbOrderId = matched.id;
-    }
-
-    const existingOrder = await prisma.order.findUnique({
-      where: { id: dbOrderId },
-      include: { items: { include: { product: true } } }
+    const existingOrder = await resolveOwnedDropshipperOrder(req, res, orderId, {
+      items: { include: { product: true } }
     });
-
-    if (!existingOrder) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
+    if (!existingOrder) return;
+    const dbOrderId = existingOrder.id;
 
     if (existingOrder.orderStatus === 'CANCELLED') {
       return res.status(400).json({ success: false, message: 'Cannot edit an order that has already been cancelled.' });
@@ -671,29 +698,9 @@ export const cancelDropshipperOrder = async (req, res) => {
     const { orderId } = req.params;
     const { cancellationReason = 'Customer requested cancellation via WhatsApp/Store' } = req.body;
 
-    if (!orderId) {
-      return res.status(400).json({ success: false, message: 'orderId param is required' });
-    }
-
-    let dbOrderId = orderId;
-    if (orderId.startsWith('DSP-')) {
-      const hexSnippet = orderId.replace('DSP-', '').toLowerCase();
-      const matched = await prisma.order.findFirst({
-        where: { id: { startsWith: hexSnippet, mode: 'insensitive' } }
-      });
-      if (!matched) {
-        return res.status(404).json({ success: false, message: 'Order not found' });
-      }
-      dbOrderId = matched.id;
-    }
-
-    const order = await prisma.order.findUnique({
-      where: { id: dbOrderId }
-    });
-
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
+    const order = await resolveOwnedDropshipperOrder(req, res, orderId);
+    if (!order) return;
+    const dbOrderId = order.id;
 
     if (order.orderStatus === 'CANCELLED') {
       return res.status(400).json({ success: false, message: 'Order is already cancelled' });
@@ -746,21 +753,9 @@ export const deleteDropshipperOrder = async (req, res) => {
   try {
     const { orderId } = req.params;
 
-    if (!orderId) {
-      return res.status(400).json({ success: false, message: 'orderId param is required' });
-    }
-
-    let dbOrderId = orderId;
-    if (orderId.startsWith('DSP-')) {
-      const hexSnippet = orderId.replace('DSP-', '').toLowerCase();
-      const matched = await prisma.order.findFirst({
-        where: { id: { startsWith: hexSnippet, mode: 'insensitive' } }
-      });
-      if (!matched) {
-        return res.status(404).json({ success: false, message: 'Order not found' });
-      }
-      dbOrderId = matched.id;
-    }
+    const order = await resolveOwnedDropshipperOrder(req, res, orderId);
+    if (!order) return;
+    const dbOrderId = order.id;
 
     // Delete associated order items first to satisfy foreign key constraints
     await prisma.orderItem.deleteMany({
@@ -795,29 +790,9 @@ export const archiveDropshipperOrder = async (req, res) => {
     const { orderId } = req.params;
     const { archive = true } = req.body;
 
-    if (!orderId) {
-      return res.status(400).json({ success: false, message: 'orderId param is required' });
-    }
-
-    let dbOrderId = orderId;
-    if (orderId.startsWith('DSP-')) {
-      const hexSnippet = orderId.replace('DSP-', '').toLowerCase();
-      const matched = await prisma.order.findFirst({
-        where: { id: { startsWith: hexSnippet, mode: 'insensitive' } }
-      });
-      if (!matched) {
-        return res.status(404).json({ success: false, message: 'Order not found' });
-      }
-      dbOrderId = matched.id;
-    }
-
-    const order = await prisma.order.findUnique({
-      where: { id: dbOrderId }
-    });
-
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
+    const order = await resolveOwnedDropshipperOrder(req, res, orderId);
+    if (!order) return;
+    const dbOrderId = order.id;
 
     const currentAddr = (typeof order.shippingAddress === 'object' && order.shippingAddress !== null)
       ? order.shippingAddress
@@ -864,20 +839,9 @@ export const sendOrderTrackingAlert = async (req, res) => {
     const { orderId } = req.params;
     const { channel = 'WHATSAPP', customMessage, storeBrandName } = req.body;
 
-    let dbOrderId = orderId;
-    if (orderId.startsWith('DSP-')) {
-      const allOrders = await prisma.order.findMany({ select: { id: true } });
-      const found = allOrders.find(o => `DSP-${o.id.slice(0, 8).toUpperCase()}` === orderId);
-      if (found) dbOrderId = found.id;
-    }
-
-    const order = await prisma.order.findUnique({
-      where: { id: dbOrderId }
-    });
-
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found in database' });
-    }
+    const order = await resolveOwnedDropshipperOrder(req, res, orderId);
+    if (!order) return;
+    const dbOrderId = order.id;
 
     const addr = typeof order.shippingAddress === 'string'
       ? JSON.parse(order.shippingAddress || '{}')
@@ -949,25 +913,12 @@ export const simulateCourierStatus = async (req, res) => {
       return res.status(400).json({ success: false, message: 'orderId and target status are required' });
     }
 
-    const cleanId = orderId.startsWith('DSP-') ? orderId.replace('DSP-', '').toLowerCase() : orderId;
-
-    let order = await prisma.order.findFirst({
-      where: {
-        OR: [
-          { id: orderId },
-          { id: { startsWith: cleanId, mode: 'insensitive' } }
-        ]
-      },
-      include: {
-        user: {
-          include: { wallet: true }
-        }
+    let order = await resolveOwnedDropshipperOrder(req, res, orderId, {
+      user: {
+        include: { wallet: true }
       }
     });
-
-    if (!order) {
-      return res.status(404).json({ success: false, message: `Order #${orderId} not found in database` });
-    }
+    if (!order) return;
 
     const validStatuses = ['ORDERED', 'CONFIRMED', 'SHIPPED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'RETURNED'];
     const targetStatus = status.toUpperCase();

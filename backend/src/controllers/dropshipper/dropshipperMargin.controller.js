@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 // Platform standard default template (Clean Enterprise Standard)
 export const DEFAULT_MARGIN_CONFIG = {
@@ -18,10 +19,8 @@ export const DEFAULT_MARGIN_CONFIG = {
  */
 export const getDropshipperMarginConfig = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const user = await prisma.profile.findUnique({
       where: { id: firebaseUid }
@@ -84,8 +83,10 @@ export const getDropshipperMarginConfig = async (req, res) => {
  */
 export const saveDropshipperMarginConfig = async (req, res) => {
   try {
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
     const { 
-      firebaseUid,
       pricingStrategy,
       fixedMarkup,
       percentageMarkup,
@@ -95,10 +96,6 @@ export const saveDropshipperMarginConfig = async (req, res) => {
       categoryRules,
       productRules
     } = req.body;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
 
     const user = await prisma.profile.findUnique({
       where: { id: firebaseUid }
@@ -176,10 +173,8 @@ export const saveDropshipperMarginConfig = async (req, res) => {
  */
 export const resetDropshipperMarginConfig = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     await prisma.dropshipperMarginConfig.deleteMany({
       where: { userId: firebaseUid }

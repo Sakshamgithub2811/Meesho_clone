@@ -2,6 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import prisma from '../../config/prisma.js';
 import { uploadFileToSupabase } from '../../services/supabaseStorage.service.js';
+import {
+  resolveTargetUserId,
+  assertHasRole,
+  isAdminUser,
+} from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. GET DROPSHIPPER PROFILE
@@ -9,11 +14,8 @@ import { uploadFileToSupabase } from '../../services/supabaseStorage.service.js'
  */
 export const getDropshipperProfile = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID in request parameters" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const profile = await prisma.profile.findUnique({
       where: { id: firebaseUid },
@@ -55,11 +57,10 @@ export const getDropshipperProfile = async (req, res) => {
  */
 export const updateDropshipperProfile = async (req, res) => {
   try {
-    const { firebaseUid, fullName, phone, avatarUrl, storeName, bankDetails, pan, gstin } = req.body;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID in request body" });
-    }
+    const { fullName, phone, avatarUrl, storeName, bankDetails, pan, gstin } = req.body;
 
     // Find existing profile
     const existingProfile = await prisma.profile.findUnique({
@@ -216,11 +217,8 @@ export const updateDropshipperProfile = async (req, res) => {
  */
 export const uploadDropshipperAvatar = async (req, res) => {
   try {
-    const { firebaseUid } = req.body;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ error: "Missing Firebase UID in request body" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     if (!req.file) {
       return res.status(400).json({ error: "No image file provided for avatar upload" });
@@ -296,20 +294,20 @@ export const uploadDropshipperAvatar = async (req, res) => {
  */
 export const deactivateDropshipperAccount = async (req, res) => {
   try {
-    const { firebaseUid, reason, email } = req.body;
+    const targetUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!targetUid) return;
 
-    if (!firebaseUid && !email) {
-      return res.status(400).json({ error: "Missing Firebase UID or email in request body" });
+    const { reason, email } = req.body || {};
+
+    if (!isAdminUser(req) && email && req.user?.email && String(email).trim().toLowerCase() !== req.user.email.trim().toLowerCase()) {
+      return res.status(403).json({ error: "Forbidden: Cannot deactivate another user's account" });
     }
 
-    let profile = null;
-    if (firebaseUid) {
-      profile = await prisma.profile.findUnique({
-        where: { id: firebaseUid }
-      });
-    }
+    let profile = await prisma.profile.findUnique({
+      where: { id: targetUid }
+    });
 
-    if (!profile && email) {
+    if (!profile && isAdminUser(req) && email) {
       profile = await prisma.profile.findFirst({
         where: { email: { equals: email.trim(), mode: 'insensitive' } }
       });
@@ -351,6 +349,8 @@ export const deactivateDropshipperAccount = async (req, res) => {
  */
 export const restoreDropshipperAccount = async (req, res) => {
   try {
+    if (!assertHasRole(req, res, ['ADMIN'])) return;
+
     const { firebaseUid, email } = req.body;
 
     if (!firebaseUid && !email) {

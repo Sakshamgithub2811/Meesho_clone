@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 /**
  * Consolidated Dropshipper Executive Dashboard Overview
@@ -6,11 +7,8 @@ import prisma from '../../config/prisma.js';
  */
 export const getDropshipperDashboardOverview = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid param is required' });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     // 1. Fetch Profile, Wallet & KYC
     const [profile, kycRecord, walletRecord] = await Promise.all([

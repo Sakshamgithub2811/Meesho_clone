@@ -1,5 +1,9 @@
 import prisma from '../../config/prisma.js';
 import { sendSupportTicketActivityEmail } from '../../services/dropshipperEmail.service.js';
+import {
+  resolveTargetUserId,
+  assertResourceOwnership,
+} from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. Create a Support Dispute / Ticket for Dropshipper
@@ -7,8 +11,10 @@ import { sendSupportTicketActivityEmail } from '../../services/dropshipperEmail.
  */
 export const createDropshipperTicket = async (req, res) => {
   try {
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
+
     const {
-      firebaseUid,
       subject,
       description,
       category = 'COURIER_DELAY',
@@ -21,9 +27,6 @@ export const createDropshipperTicket = async (req, res) => {
       unboxingLink = ''
     } = req.body;
 
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid is required' });
-    }
     if (!subject || !description) {
       return res.status(400).json({ success: false, message: 'Subject and description are required' });
     }
@@ -158,11 +161,8 @@ const resolveTicketDbId = async (ticketId) => {
  */
 export const getDropshipperTickets = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, message: 'firebaseUid param is required' });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const tickets = await prisma.supportTicket.findMany({
       where: { userId: firebaseUid },
@@ -269,8 +269,8 @@ export const replyDropshipperTicket = async (req, res) => {
       where: { id: dbId }
     });
 
-    if (!ticket) {
-      return res.status(404).json({ success: false, message: 'Ticket not found' });
+    if (!assertResourceOwnership(req, res, ticket, { ownerField: 'userId', resourceName: 'Ticket' })) {
+      return;
     }
 
     let meta = null;
@@ -382,6 +382,13 @@ export const updateDropshipperTicketStatus = async (req, res) => {
     const dbId = await resolveTicketDbId(ticketId);
     if (!dbId) {
       return res.status(404).json({ success: false, message: 'Ticket not found' });
+    }
+
+    const existing = await prisma.supportTicket.findUnique({
+      where: { id: dbId }
+    });
+    if (!assertResourceOwnership(req, res, existing, { ownerField: 'userId', resourceName: 'Ticket' })) {
+      return;
     }
 
     const updated = await prisma.supportTicket.update({

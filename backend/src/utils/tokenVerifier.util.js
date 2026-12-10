@@ -158,6 +158,19 @@ export function signServerToken(payload, options = {}) {
 }
 
 /**
+ * Sign a server-issued HS256 JWT when `JWT_SECRET` is configured, returning `undefined` otherwise.
+ * Never returns raw UIDs or unsigned tokens.
+ * @param {object} payload
+ * @param {{ jwtSecret?: string, expiresInSeconds?: number }} [options]
+ * @returns {string|undefined}
+ */
+export function signOptionalServerToken(payload, options = {}) {
+  const secret = resolveJwtSecret(options.jwtSecret);
+  if (!secret) return undefined;
+  return signServerToken(payload, { ...options, jwtSecret: secret });
+}
+
+/**
  * Strictly verify an HS256 server-signed JWT.
  * Rejects alg:none, algorithm confusion, invalid/missing signatures, expired tokens, and missing uid/sub.
  * @param {string} token
@@ -344,6 +357,7 @@ export default {
   TokenVerificationError,
   extractTokenFromRequest,
   signServerToken,
+  signOptionalServerToken,
   verifyBearerToken,
   authenticateRequestToken,
   buildVerifiedFallbackUser,

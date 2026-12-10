@@ -1,6 +1,7 @@
 import prisma from '../../config/prisma.js';
 import admin from '../../config/firebaseAdmin.js';
 import { sendVerificationEmail, sendLoginOtpEmail } from '../../utils/emailTemplates.js';
+import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
 
 // Ensure PostgreSQL login_otps table exists for durable multi-instance Serverless OTP storage
 let isOtpTableReady = false;
@@ -194,9 +195,17 @@ export const loginUser = async (req, res) => {
       });
     }
 
+    const token = signOptionalServerToken({
+      uid: profile.id,
+      sub: profile.id,
+      email: profile.email || undefined,
+      role: profile.role,
+    });
+
     return res.status(200).json({ 
       success: true, 
       message: 'User Login Success', 
+      ...(token ? { token } : {}),
       user: profile 
     });
 
@@ -362,9 +371,17 @@ export const verifyLoginOtp = async (req, res) => {
       return res.status(500).json({ error: "Database error while verifying login session." });
     }
 
+    const token = signOptionalServerToken({
+      uid: profile.id,
+      sub: profile.id,
+      email: profile.email || undefined,
+      role: profile.role,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Login OTP verified successfully",
+      ...(token ? { token } : {}),
       user: profile
     });
   } catch (error) {

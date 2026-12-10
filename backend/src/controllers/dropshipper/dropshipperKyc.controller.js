@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. SUBMIT DROPSHIPPER 4-STEP KYC APPLICATION
@@ -6,8 +7,10 @@ import prisma from '../../config/prisma.js';
  */
 export const submitDropshipperKyc = async (req, res) => {
   try {
+    const targetUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!targetUid) return;
+
     const {
-      firebaseUid,
       brandName,
       storeName,
       proprietorName,
@@ -30,11 +33,6 @@ export const submitDropshipperKyc = async (req, res) => {
       upiId,
       documents
     } = req.body;
-
-    const targetUid = firebaseUid || req.user?.id;
-    if (!targetUid) {
-      return res.status(400).json({ success: false, error: "Firebase UID is required to submit KYC application" });
-    }
 
     // 1. Verify or create user Profile in PostgreSQL
     let profile = await prisma.profile.findUnique({
@@ -173,11 +171,8 @@ export const submitDropshipperKyc = async (req, res) => {
  */
 export const getDropshipperKycStatus = async (req, res) => {
   try {
-    const { firebaseUid } = req.params;
-
-    if (!firebaseUid) {
-      return res.status(400).json({ success: false, error: "Firebase UID is required" });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const application = await prisma.kYCApplication.findFirst({
       where: {

@@ -7,6 +7,7 @@ import {
   sendSupportTicketActivityEmail,
   sendDropshipperKycStatusEmail
 } from '../../services/dropshipperEmail.service.js';
+import { requireAuthenticatedUser } from '../../middlewares/ownership.middleware.js';
 
 /**
  * Controller to trigger and test Dropshipper Email Templates live
@@ -14,6 +15,8 @@ import {
  */
 export const testDropshipperEmail = async (req, res) => {
   try {
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
     const {
       to,
       templateType = 'ORDER_PUSH',

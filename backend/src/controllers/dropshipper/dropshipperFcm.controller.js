@@ -5,6 +5,10 @@ import {
   getUserDeviceTokens,
   sendPushNotification
 } from '../../services/fcm.service.js';
+import {
+  resolveTargetUserId,
+  assertResourceOwnership,
+} from '../../middlewares/ownership.middleware.js';
 
 /**
  * 1. Register or Update FCM Device Push Token
@@ -13,14 +17,8 @@ import {
 export const registerDropshipperFcmToken = async (req, res) => {
   try {
     const { token, deviceType = 'web', userAgent = '' } = req.body;
-    const firebaseUid = req.body.firebaseUid || req.user?.uid || req.user?.id;
-
-    if (!firebaseUid) {
-      return res.status(400).json({
-        success: false,
-        message: 'firebaseUid or authenticated user is required'
-      });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     if (!token) {
       return res.status(400).json({
@@ -58,7 +56,8 @@ export const registerDropshipperFcmToken = async (req, res) => {
 export const unregisterDropshipperFcmToken = async (req, res) => {
   try {
     const { token } = req.body;
-    const firebaseUid = req.body.firebaseUid || req.user?.uid || req.user?.id;
+    const firebaseUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     if (!token) {
       return res.status(400).json({
@@ -93,14 +92,8 @@ export const unregisterDropshipperFcmToken = async (req, res) => {
  */
 export const getDropshipperFcmStatus = async (req, res) => {
   try {
-    const firebaseUid = req.params.firebaseUid || req.user?.uid;
-
-    if (!firebaseUid) {
-      return res.status(400).json({
-        success: false,
-        message: 'firebaseUid is required'
-      });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const tokens = await getUserDeviceTokens(firebaseUid);
 
@@ -127,20 +120,13 @@ export const getDropshipperFcmStatus = async (req, res) => {
 export const sendDropshipperTestPush = async (req, res) => {
   try {
     const {
-      firebaseUid,
       title = '⚡ Test Push: Dropshipper Notifications Active!',
       body = 'Instant browser alerts for orders, delivered margins, and dispute updates are fully configured.',
       clickAction = '/dropshipper/dashboard?tab=orders'
     } = req.body;
 
-    const targetUid = firebaseUid || req.user?.uid;
-
-    if (!targetUid) {
-      return res.status(400).json({
-        success: false,
-        message: 'firebaseUid is required to dispatch test push'
-      });
-    }
+    const targetUid = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!targetUid) return;
 
     const pushResult = await sendPushNotification({
       userId: targetUid,
@@ -179,15 +165,9 @@ export const sendDropshipperTestPush = async (req, res) => {
  */
 export const getDropshipperNotifications = async (req, res) => {
   try {
-    const firebaseUid = req.params.firebaseUid || req.user?.uid;
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
     const limit = parseInt(req.query.limit, 10) || 30;
-
-    if (!firebaseUid) {
-      return res.status(400).json({
-        success: false,
-        message: 'firebaseUid is required'
-      });
-    }
 
     const [notifications, unreadCount] = await Promise.all([
       prisma.notification.findMany({
@@ -227,6 +207,13 @@ export const markNotificationRead = async (req, res) => {
   try {
     const { id } = req.params;
 
+    const existing = await prisma.notification.findUnique({
+      where: { id }
+    });
+    if (!assertResourceOwnership(req, res, existing, { ownerField: 'userId', resourceName: 'Notification' })) {
+      return;
+    }
+
     const updated = await prisma.notification.update({
       where: { id },
       data: { isRead: true }
@@ -252,14 +239,8 @@ export const markNotificationRead = async (req, res) => {
  */
 export const markAllNotificationsRead = async (req, res) => {
   try {
-    const firebaseUid = req.params.firebaseUid || req.user?.uid;
-
-    if (!firebaseUid) {
-      return res.status(400).json({
-        success: false,
-        message: 'firebaseUid is required'
-      });
-    }
+    const firebaseUid = resolveTargetUserId(req, res, { paramKey: 'firebaseUid' });
+    if (!firebaseUid) return;
 
     const result = await prisma.notification.updateMany({
       where: {

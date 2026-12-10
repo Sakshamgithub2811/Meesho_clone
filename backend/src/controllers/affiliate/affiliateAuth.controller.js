@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
 
 // 1. REGISTER AFFILIATE PARTNER (100% PostgreSQL DB Driven)
 export const registerAffiliate = async (req, res) => {
@@ -182,9 +183,18 @@ export const loginAffiliate = async (req, res) => {
       }
     };
 
+    const token = signOptionalServerToken({
+      uid: profile.id,
+      sub: profile.id,
+      email: profile.email || undefined,
+      role: 'AFFILIATE',
+      referralCode: partnerCode,
+    });
+
     return res.status(200).json({ 
       success: true, 
       message: 'Affiliate Login Success from PostgreSQL database', 
+      ...(token ? { token } : {}),
       user: affiliateUser 
     });
 

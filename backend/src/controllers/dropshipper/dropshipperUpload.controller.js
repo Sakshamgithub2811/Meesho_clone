@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { uploadFileToSupabase, uploadBase64ToSupabase } from '../../services/supabaseStorage.service.js';
+import { resolveTargetUserId } from '../../middlewares/ownership.middleware.js';
 
 /**
  * Universal Dropshipper Asset Upload Controller (Supabase Storage)
@@ -8,7 +9,10 @@ import { uploadFileToSupabase, uploadBase64ToSupabase } from '../../services/sup
  */
 export const uploadDropshipperAsset = async (req, res) => {
   try {
-    const { folder = 'general', filename, base64Data, firebaseUid } = req.body;
+    const ownerId = resolveTargetUserId(req, res, { bodyKey: 'firebaseUid' });
+    if (!ownerId) return;
+
+    const { folder = 'general', filename, base64Data } = req.body;
 
     // A. Handle Multipart File Upload (req.file from multer)
     if (req.file) {

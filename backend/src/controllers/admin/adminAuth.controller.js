@@ -1,6 +1,7 @@
 import prisma from '../../config/prisma.js';
 import { getDirectStaff, saveStaff } from './adminStaff.controller.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
+import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
 
 export const ROOT_MASTER_EMAIL = 'sakshamshrivastava2811@gmail.com';
 
@@ -139,9 +140,17 @@ export const loginAdmin = async (req, res) => {
       }
     }
 
+    const token = signOptionalServerToken({
+      uid: profile.id,
+      sub: profile.id,
+      email: profile.email || undefined,
+      role: profile.role,
+    });
+
     return res.status(200).json({
       success: true,
       message: 'Login Success',
+      ...(token ? { token } : {}),
       user: profile
     });
 

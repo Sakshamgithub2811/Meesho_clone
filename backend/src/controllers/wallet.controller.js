@@ -1,59 +1,27 @@
 import prisma from '../config/prisma.js';
 import { getDirectSettings } from './admin/adminSettings.controller.js';
+import {
+  requireAuthenticatedUser,
+  resolveTargetUserId,
+  assertResourceOwnership,
+  isAdminUser,
+  ensureAuthenticatedProfile,
+} from '../middlewares/ownership.middleware.js';
 
-const getUserId = (req) => {
-  return (
-    req.user?.id ||
-    req.headers['x-user-id'] ||
-    req.headers['x-customer-id'] ||
-    req.headers['x-affiliate-id'] ||
-    req.headers['x-reseller-id'] ||
-    req.query.userId ||
-    'guest_customer'
-  );
-};
-
-const ensureWallet = async (userId, req = null) => {
+const ensureWallet = async (userId, req = null, { createProfileIfMissing = true } = {}) => {
   if (!userId) return null;
 
-  // 1. Direct match first
   let profile = await prisma.profile.findUnique({
     where: { id: userId }
   });
 
-  // 2. If not found or dummy affiliate/guest prefix, attempt smart matching via clean ID, phone, or email
-  if (!profile || String(userId).startsWith('affiliate_') || String(userId).startsWith('guest_')) {
-    const rawId = String(userId).replace(/^affiliate_/, '').replace(/^firebase_/, '');
-    const cleanPhone = (req?.headers?.['x-user-phone'] || userId || '').toString().replace(/\D/g, '').slice(-10);
-    const candidateEmail = (req?.headers?.['x-user-email'] || (String(userId).includes('@') ? userId : '')).toLowerCase();
-
-    const matched = await prisma.profile.findFirst({
-      where: {
-        OR: [
-          { id: rawId },
-          ...(cleanPhone && cleanPhone.length === 10 ? [{ phone: cleanPhone }] : []),
-          ...(candidateEmail ? [{ email: candidateEmail }] : [])
-        ]
-      }
-    });
-
-    if (matched) {
-      profile = matched;
-      userId = matched.id;
-    }
-  }
-
-  // Ensure user profile exists
   if (!profile) {
-    profile = await prisma.profile.upsert({
-      where: { id: userId },
-      update: {},
-      create: {
-        id: userId,
-        fullName: 'Customer',
-        email: `${userId}@customer.meesho`,
-        role: 'CUSTOMER'
-      }
+    if (!createProfileIfMissing) return null;
+    profile = await ensureAuthenticatedProfile(prisma, userId, {
+      email: req?.user?.email,
+      fullName: req?.user?.fullName || 'Customer',
+      phone: req?.user?.phone,
+      role: req?.user?.role || 'CUSTOMER'
     });
   }
 
@@ -104,8 +72,17 @@ const ensureWallet = async (userId, req = null) => {
  */
 export const getMyWallet = async (req, res) => {
   try {
-    const userId = getUserId(req);
-    const wallet = await ensureWallet(userId, req);
+    const callerId = requireAuthenticatedUser(req, res);
+    if (!callerId) return;
+
+    const userId = resolveTargetUserId(req, res, { queryKey: 'userId' });
+    if (!userId) return;
+
+    const isAdminTargetLookup = isAdminUser(req) && userId !== callerId;
+    const wallet = await ensureWallet(userId, req, { createProfileIfMissing: !isAdminTargetLookup });
+    if (!assertResourceOwnership(req, res, wallet, { ownerField: 'userId', resourceName: 'Wallet' })) {
+      return;
+    }
 
     const transactions = await prisma.walletTransaction.findMany({
       where: { walletId: wallet.id },
@@ -163,7 +140,9 @@ export const getMyWallet = async (req, res) => {
  */
 export const requestWithdrawal = async (req, res) => {
   try {
-    const userId = getUserId(req);
+    const userId = requireAuthenticatedUser(req, res);
+    if (!userId) return;
+
     const { amount, method = 'bank', destination = 'Bank Account' } = req.body;
 
     const currentSettings = getDirectSettings();
@@ -178,6 +157,9 @@ export const requestWithdrawal = async (req, res) => {
     }
 
     const wallet = await ensureWallet(userId, req);
+    if (!assertResourceOwnership(req, res, wallet, { ownerField: 'userId', resourceName: 'Wallet' })) {
+      return;
+    }
 
     if (wallet.balance < numAmount) {
       return res.status(400).json({

@@ -1,4 +1,5 @@
 import prisma from '../../config/prisma.js';
+import { signOptionalServerToken } from '../../utils/tokenVerifier.util.js';
 
 // 1. REGISTER DROPSHIPPER
 export const registerDropshipper = async (req, res) => {
@@ -155,9 +156,17 @@ export const loginDropshipper = async (req, res) => {
 
     const kycStatus = latestKycApp ? latestKycApp.status.toUpperCase() : 'NOT_SUBMITTED';
 
+    const token = signOptionalServerToken({
+      uid: profile.id,
+      sub: profile.id,
+      email: profile.email || undefined,
+      role: profile.role,
+    });
+
     return res.status(200).json({
       success: true,
       message: 'Dropshipper Login Success',
+      ...(token ? { token } : {}),
       user: {
         ...profile,
         kycStatus
