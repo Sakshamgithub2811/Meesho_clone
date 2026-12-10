@@ -793,18 +793,17 @@ test('Track D1: populated DB reconciles Admin Finance 0% commission, 1% TDS u/s 
     const overview5Pct = createMockRes();
     await getFinanceOverview({ query: {} }, overview5Pct);
     assert.equal(overview5Pct.statusCode, 200);
+    const sup1Fin5Pct = await supplierController.computeSupplierFinancials(prisma, 'sup_1');
+    const sup2Fin5Pct = await supplierController.computeSupplierFinancials(prisma, 'sup_2');
     assert.equal(overview5Pct.body.stats.activeCommissionRate, 5);
     assert.equal(
       overview5Pct.body.stats.platformCommissions,
-      Number((expectedGmv * (5 / 100)).toFixed(2))
+      Number((sup1Fin5Pct.commissionDeducted + sup2Fin5Pct.commissionDeducted).toFixed(2))
     );
     assert.equal(
       overview5Pct.body.stats.netPlatformCashflow,
       Number((overview5Pct.body.stats.platformCommissions + 158 + 40 - 97).toFixed(2))
     );
-
-    const sup1Fin5Pct = await supplierController.computeSupplierFinancials(prisma, 'sup_1');
-    const sup2Fin5Pct = await supplierController.computeSupplierFinancials(prisma, 'sup_2');
     assert.equal(
       overview5Pct.body.stats.supplierSettledNetPayable,
       Number((sup1Fin5Pct.availableWithdrawable + sup2Fin5Pct.availableWithdrawable).toFixed(2))
@@ -813,5 +812,213 @@ test('Track D1: populated DB reconciles Admin Finance 0% commission, 1% TDS u/s 
       overview5Pct.body.stats.supplierEscrowHeld,
       Number((sup1Fin5Pct.escrowBalance + sup2Fin5Pct.escrowBalance).toFixed(2))
     );
+  });
+});
+
+test('Fix Round 1: parent Order.orderStatus overrides default itemStatus, stringified shippingAddress, rejected withdrawal reversals & 1:1 commission reconciliation', async () => {
+  await withMockFinanceApp(async ({ state, request, tokenFor }) => {
+    const adminToken = tokenFor('admin_1', 'ADMIN');
+
+    state.products.set('prod_s1', { id: 'prod_s1', title: 'Silk Saree', price: 1000, supplierId: 'sup_1' });
+    state.products.set('prod_s2', { id: 'prod_s2', title: 'Cotton Kurta', price: 500, supplierId: 'sup_2' });
+
+    state.wallets.set('sup_1', { id: 'wal_sup_1', userId: 'sup_1', balance: 790, pending: 0 });
+    state.wallets.set('sup_2', { id: 'wal_sup_2', userId: 'sup_2', balance: 495, pending: 0 });
+
+    // Order A: parent REFUNDED while itemStatus still DELIVERED -> MUST be excluded
+    state.orders.push({
+      id: 'ord_parent_refunded',
+      userId: 'cust_1',
+      totalAmount: 1049,
+      shippingAddress: { shippingFee: 49 },
+      orderStatus: 'REFUNDED',
+      isDeleted: false,
+      createdAt: new Date('2026-11-10T10:00:00Z'),
+    });
+    state.orderItems.push({
+      id: 'oi_refunded',
+      orderId: 'ord_parent_refunded',
+      productId: 'prod_s1',
+      quantity: 1,
+      price: 1000,
+      itemStatus: 'DELIVERED',
+    });
+
+    // Order B: parent RETURNED while itemStatus still ORDERED -> MUST be excluded
+    state.orders.push({
+      id: 'ord_parent_returned',
+      userId: 'cust_1',
+      totalAmount: 800,
+      shippingAddress: { shippingFee: 0 },
+      orderStatus: 'RETURNED',
+      isDeleted: false,
+      createdAt: new Date('2026-11-11T10:00:00Z'),
+    });
+    state.orderItems.push({
+      id: 'oi_returned',
+      orderId: 'ord_parent_returned',
+      productId: 'prod_s1',
+      quantity: 1,
+      price: 800,
+      itemStatus: 'ORDERED',
+    });
+
+    // Order C: parent CANCELLED while itemStatus still ORDERED -> MUST be excluded
+    state.orders.push({
+      id: 'ord_parent_cancelled',
+      userId: 'cust_1',
+      totalAmount: 600,
+      shippingAddress: { shippingFee: 0 },
+      orderStatus: 'CANCELLED',
+      isDeleted: false,
+      createdAt: new Date('2026-11-12T10:00:00Z'),
+    });
+    state.orderItems.push({
+      id: 'oi_cancelled_ord',
+      orderId: 'ord_parent_cancelled',
+      productId: 'prod_s2',
+      quantity: 1,
+      price: 600,
+      itemStatus: 'ORDERED',
+    });
+
+    // Order D: parent DELIVERED while itemStatus still ORDERED + stringified shippingAddress -> settles cleanly
+    state.orders.push({
+      id: 'ord_parent_delivered',
+      userId: 'cust_1',
+      totalAmount: 1049,
+      shippingAddress: JSON.stringify({ fullName: 'Cust 1', shippingFee: 49 }),
+      orderStatus: 'DELIVERED',
+      isDeleted: false,
+      createdAt: new Date('2026-11-13T10:00:00Z'),
+    });
+    state.orderItems.push({
+      id: 'oi_parent_deliv',
+      orderId: 'ord_parent_delivered',
+      productId: 'prod_s1',
+      quantity: 1,
+      price: 1000,
+      itemStatus: 'ORDERED',
+    });
+
+    // Order E: sup_2 DELIVERED 500 -> TDS 5, net 495
+    state.orders.push({
+      id: 'ord_s2_deliv',
+      userId: 'cust_1',
+      totalAmount: 500,
+      shippingAddress: { shippingFee: 0 },
+      orderStatus: 'DELIVERED',
+      isDeleted: false,
+      createdAt: new Date('2026-11-14T10:00:00Z'),
+    });
+    state.orderItems.push({
+      id: 'oi_s2_deliv',
+      orderId: 'ord_s2_deliv',
+      productId: 'prod_s2',
+      quantity: 1,
+      price: 500,
+      itemStatus: 'DELIVERED',
+    });
+
+    // Wallet transactions:
+    // sup_1: 200 PAID debit + 300 REJECTED debit + 300 reversed refund -> net withdrawn = 200
+    // sup_2: 100 debit + 100 reversed -> net withdrawn = 0
+    state.walletTransactions.push(
+      {
+        id: 'wtx_s1_paid',
+        walletId: 'wal_sup_1',
+        amount: 200,
+        type: 'debit',
+        description: 'Withdrawal PAID (UTR: UTR999)',
+        createdAt: new Date('2026-11-15T10:00:00Z'),
+      },
+      {
+        id: 'wtx_s1_rej',
+        walletId: 'wal_sup_1',
+        amount: 300,
+        type: 'debit',
+        description: 'Withdrawal REJECTED: Invalid IFSC | Original: Payout Request',
+        createdAt: new Date('2026-11-15T11:00:00Z'),
+      },
+      {
+        id: 'wtx_s1_rev',
+        walletId: 'wal_sup_1',
+        amount: 300,
+        type: 'reversed',
+        description: 'Refund for Rejected Withdrawal: Invalid IFSC (Ref: wtx_s1_r)',
+        createdAt: new Date('2026-11-15T12:00:00Z'),
+      },
+      {
+        id: 'wtx_s2_deb',
+        walletId: 'wal_sup_2',
+        amount: 100,
+        type: 'debit',
+        description: 'Payout Request to HDFC | Status: PENDING',
+        createdAt: new Date('2026-11-15T10:00:00Z'),
+      },
+      {
+        id: 'wtx_s2_rev',
+        walletId: 'wal_sup_2',
+        amount: 100,
+        type: 'reversed',
+        description: 'Refund for Rejected Withdrawal',
+        createdAt: new Date('2026-11-15T11:00:00Z'),
+      }
+    );
+
+    const sup1Fin = await supplierController.computeSupplierFinancials(prisma, 'sup_1');
+    const sup2Fin = await supplierController.computeSupplierFinancials(prisma, 'sup_2');
+
+    assert.equal(sup1Fin.settledAmount, 990);
+    assert.equal(sup1Fin.escrowBalance, 0);
+    assert.equal(sup1Fin.tdsWithheld, 10);
+    assert.equal(sup1Fin.totalWithdrawn, 200);
+    assert.equal(sup1Fin.availableWithdrawable, 790);
+
+    assert.equal(sup2Fin.settledAmount, 495);
+    assert.equal(sup2Fin.escrowBalance, 0);
+    assert.equal(sup2Fin.tdsWithheld, 5);
+    assert.equal(sup2Fin.totalWithdrawn, 0);
+    assert.equal(sup2Fin.availableWithdrawable, 495);
+
+    const sup1SettlementRes = createMockRes();
+    await supplierController.getSupplierSettlements(
+      { supplierId: 'sup_1', user: { id: 'sup_1', role: 'SUPPLIER' } },
+      sup1SettlementRes,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.equal(sup1SettlementRes.statusCode, 200);
+    assert.equal(sup1SettlementRes.body.data.totalOrders, 1);
+    assert.equal(sup1SettlementRes.body.data.lifetimeSettled, 990);
+    assert.equal(sup1SettlementRes.body.data.escrowBalance, 0);
+    assert.equal(sup1SettlementRes.body.data.availableWithdrawable, 790);
+    const batchRow = sup1SettlementRes.body.data.settlements.find((s) => s.type === 'AUTOMATED_BATCH');
+    assert.ok(batchRow);
+    assert.equal(batchRow.grossAmount, 1000);
+    assert.equal(batchRow.tdsAmount, 10);
+
+    const adminRes = await request('GET', '/admin-finance', { token: adminToken });
+    assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.body.stats.grossMarketplaceVolume, 1549); // 1049 + 500
+    assert.equal(adminRes.body.stats.shippingRevenue, 49);
+    assert.equal(adminRes.body.stats.platformCommissions, 0);
+    assert.equal(adminRes.body.stats.tdsWithheld, 15);
+    assert.equal(adminRes.body.stats.supplierEscrowHeld, 0);
+    assert.equal(adminRes.body.stats.supplierSettledNetPayable, 1285); // 790 + 495
+
+    // Verify commissionRate: 5 reconciles platformCommissions 1:1 with settled supplierCommissionDeducted (50 + 25 = 75)
+    const updRes = await request('PUT', '/admin-settings', {
+      token: adminToken,
+      body: { commissionRate: 5 },
+    });
+    assert.equal(updRes.status, 200);
+
+    const admin5Res = await request('GET', '/admin-finance', { token: adminToken });
+    assert.equal(admin5Res.status, 200);
+    assert.equal(admin5Res.body.stats.activeCommissionRate, 5);
+    assert.equal(admin5Res.body.stats.platformCommissions, 75);
+    assert.equal(admin5Res.body.stats.netPlatformCashflow, 124); // 75 + 49 + 0 - 0
   });
 });

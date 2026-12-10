@@ -64,7 +64,7 @@ export default function FinancialSettingsCard({
               value={commissionRate}
               onChange={(e) => onChange('commissionRate', Number(e.target.value))}
               className="pr-10 text-sm font-semibold rounded-xl bg-gray-50/50 border-gray-200 focus-visible:ring-[#b7004d]/30"
-              placeholder="e.g. 5.0"
+              placeholder="e.g. 0.0"
             />
             <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-400">
               %

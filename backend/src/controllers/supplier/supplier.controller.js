@@ -23,6 +23,9 @@ import {
 } from '../../utils/affiliateSettlement.util.js';
 import {
   computeSupplierFinancials,
+  resolveEffectiveOrderItemStatus,
+  SETTLED_ITEM_STATUSES,
+  ESCROW_ITEM_STATUSES,
   roundPaise,
   STATUTORY_TDS_RATE_DECIMAL,
 } from '../../utils/supplierFinance.util.js';
@@ -1900,9 +1903,17 @@ export const getSupplierSettlements = async (req, res, next) => {
       });
     });
 
-    if (orderItems.length > 0) {
-      const deliveredItems = orderItems.filter(
-        (i) => (i.itemStatus || i.order?.orderStatus || '').toUpperCase() === 'DELIVERED'
+    const activeOrderItems = orderItems.filter((i) => {
+      const effectiveStatus = resolveEffectiveOrderItemStatus(i);
+      return (
+        Boolean(effectiveStatus) &&
+        (SETTLED_ITEM_STATUSES.has(effectiveStatus) || ESCROW_ITEM_STATUSES.has(effectiveStatus))
+      );
+    });
+
+    if (activeOrderItems.length > 0) {
+      const deliveredItems = activeOrderItems.filter((i) =>
+        SETTLED_ITEM_STATUSES.has(resolveEffectiveOrderItemStatus(i))
       );
       if (deliveredItems.length > 0) {
         const batchGross = roundPaise(
@@ -1930,10 +1941,8 @@ export const getSupplierSettlements = async (req, res, next) => {
       }
 
       if (escrowBalance > 0) {
-        const pendingItems = orderItems.filter((i) =>
-          ['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED'].includes(
-            (i.itemStatus || i.order?.orderStatus || '').toUpperCase()
-          )
+        const pendingItems = activeOrderItems.filter((i) =>
+          ESCROW_ITEM_STATUSES.has(resolveEffectiveOrderItemStatus(i))
         );
         settlements.push({
           id: `STL-PENDING-${now.getFullYear()}${now.getMonth() + 1}`,
@@ -1967,7 +1976,7 @@ export const getSupplierSettlements = async (req, res, next) => {
         totalDeductions: roundPaise(totalDeductions),
         tdsWithheld: roundPaise(tdsWithheld),
         commissionDeducted: roundPaise(commissionDeducted),
-        totalOrders: orderItems.length,
+        totalOrders: activeOrderItems.length,
         commissionRate,
         tdsRate,
         bankDetails: profile?.bankDetails || null,

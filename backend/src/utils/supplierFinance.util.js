@@ -4,6 +4,40 @@ export const STATUTORY_TDS_RATE_PERCENT = 1; // 1% TDS u/s 194O
 export const STATUTORY_TDS_RATE_DECIMAL = 0.01;
 export const SETTLED_ITEM_STATUSES = new Set(['DELIVERED', 'COMPLETED']);
 export const ESCROW_ITEM_STATUSES = new Set(['SHIPPED', 'CONFIRMED', 'OUT_FOR_DELIVERY', 'ORDERED']);
+export const TERMINAL_ORDER_STATUSES = new Set(['CANCELLED', 'RETURNED', 'REFUNDED']);
+export const PROGRESSED_PARENT_STATUSES = new Set([
+  'CONFIRMED',
+  'SHIPPED',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'COMPLETED',
+]);
+
+/**
+ * Resolve the effective lifecycle status of an OrderItem taking parent Order state
+ * into account so terminal or progressed parent statuses are never shadowed by default
+ * `itemStatus === 'ORDERED'` (or stale item status on cancelled/returned/refunded orders).
+ * Returns `null` when the item or its parent order is deleted/invalid.
+ *
+ * @param {object|null|undefined} item
+ * @returns {string|null}
+ */
+export function resolveEffectiveOrderItemStatus(item) {
+  if (!item || item.order?.isDeleted === true) return null;
+
+  const parentStatus = String(item.order?.orderStatus || '').trim().toUpperCase();
+  const itemStatus = String(item.itemStatus || '').trim().toUpperCase();
+
+  if (TERMINAL_ORDER_STATUSES.has(parentStatus)) {
+    return parentStatus;
+  }
+
+  if ((!itemStatus || itemStatus === 'ORDERED') && PROGRESSED_PARENT_STATUSES.has(parentStatus)) {
+    return parentStatus;
+  }
+
+  return itemStatus || parentStatus;
+}
 
 /**
  * Round a currency figure to 2 decimal places (paise precision).
@@ -66,9 +100,9 @@ export function computeSupplierFinancialsFromData({
   let commissionDeducted = 0;
 
   for (const item of orderItems) {
-    if (!item || item.order?.isDeleted === true) continue;
+    const itemStatus = resolveEffectiveOrderItemStatus(item);
+    if (!itemStatus) continue;
 
-    const itemStatus = String(item.itemStatus || item.order?.orderStatus || '').toUpperCase();
     const isSettled = SETTLED_ITEM_STATUSES.has(itemStatus);
     const isEscrow = ESCROW_ITEM_STATUSES.has(itemStatus);
     if (!isSettled && !isEscrow) continue;
@@ -98,8 +132,22 @@ export function computeSupplierFinancialsFromData({
   );
 
   const withdrawalTxns = txns.filter((t) => t.type === 'debit');
-  const totalWithdrawn = roundPaise(
+  const rawWithdrawn = roundPaise(
     withdrawalTxns.reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+  );
+  const rejectedDebitTotal = roundPaise(
+    withdrawalTxns
+      .filter((t) => (t.description || '').toLowerCase().includes('rejected'))
+      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+  );
+  const reversedTotal = roundPaise(
+    txns
+      .filter((t) => t.type === 'reversed')
+      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0)
+  );
+  const totalWithdrawn = Math.max(
+    0,
+    roundPaise(rawWithdrawn - Math.max(rejectedDebitTotal, reversedTotal))
   );
 
   const availableWithdrawable = Math.max(

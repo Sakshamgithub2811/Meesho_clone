@@ -8,6 +8,19 @@ import {
 
 const EXCLUDED_ORDER_STATUSES = new Set(['CANCELLED', 'REFUNDED', 'RETURNED']);
 
+function parseShippingAddress(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
 /**
  * 1. GET FINANCE OVERVIEW, WALLETS & TRANSACTIONS
  * Query Params: ?role=DROPSHIPPER&type=credit&search=Ramesh
@@ -118,7 +131,15 @@ export const getFinanceOverview = async (req, res) => {
           })
         : Promise.resolve([]),
       prisma.walletTransaction.findMany({
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          walletId: true,
+          amount: true,
+          type: true,
+          description: true,
+          createdAt: true
+        }
       }),
       prisma.logisticsExpense?.findMany
         ? prisma.logisticsExpense.findMany()
@@ -150,10 +171,7 @@ export const getFinanceOverview = async (req, res) => {
     for (const order of activeOrders) {
       grossVolume += Number(order.totalAmount) || 0;
 
-      const addr =
-        order.shippingAddress && typeof order.shippingAddress === 'object'
-          ? order.shippingAddress
-          : {};
+      const addr = parseShippingAddress(order.shippingAddress);
       shippingRevenue += Number(addr.shippingFee) || 0;
 
       const isDropshipperOrder =
@@ -170,10 +188,11 @@ export const getFinanceOverview = async (req, res) => {
     shippingRevenue = roundPaise(shippingRevenue);
     dropshipperFees = roundPaise(dropshipperFees);
 
-    const rawCommissionRate = Number(currentSettings?.commissionRate ?? 0);
-    const activeCommissionRate =
-      Number.isFinite(rawCommissionRate) && rawCommissionRate >= 0 ? rawCommissionRate : 0;
-    const platformCommissions = Number((grossVolume * (activeCommissionRate / 100)).toFixed(2));
+    const parsedCommission = Number(currentSettings?.commissionRate ?? 0);
+    const activeCommissionRate = Math.min(
+      100,
+      Math.max(0, Number.isFinite(parsedCommission) ? parsedCommission : 0)
+    );
 
     const logisticsFreightExpense = roundPaise(
       logisticsExpenses.reduce((acc, exp) => {
@@ -199,6 +218,8 @@ export const getFinanceOverview = async (req, res) => {
       walletTransactions: allWalletTxns,
       commissionRate: activeCommissionRate,
     });
+
+    const platformCommissions = roundPaise(supplierSummary.supplierCommissionDeducted);
 
     const netPlatformCashflow = roundPaise(
       platformCommissions + shippingRevenue + dropshipperFees - logisticsFreightExpense
