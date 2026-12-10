@@ -93,7 +93,7 @@ export default function AdminProductsManagement() {
 
     try {
       setBulkLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const res = await axios.patch(
         `${API_V1_BASE}/admin-products/bulk-status`,
@@ -135,7 +135,7 @@ export default function AdminProductsManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const params = new URLSearchParams();
 
@@ -201,7 +201,7 @@ export default function AdminProductsManagement() {
   const handleApproveProduct = async (productId) => {
     try {
       setActionLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const res = await axios.post(
         `${API_V1_BASE}/admin-products/${productId}/approve`,
@@ -240,7 +240,7 @@ export default function AdminProductsManagement() {
 
     try {
       setActionLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const res = await axios.post(
         `${API_V1_BASE}/admin-products/${productId}/reject`,
@@ -273,7 +273,7 @@ export default function AdminProductsManagement() {
   const handleUpdateStock = async (productId, newStock) => {
     try {
       setActionLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
 
       const res = await axios.patch(
@@ -319,7 +319,7 @@ export default function AdminProductsManagement() {
 
     try {
       setActionLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
 
       const res = await axios.delete(

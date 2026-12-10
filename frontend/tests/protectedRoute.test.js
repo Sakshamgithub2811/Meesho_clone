@@ -774,13 +774,66 @@ test('Final Review Wave: fail-closed allowedRoles=[], ROLE_MISMATCH fast-exit, s
   for (const relPath of [
     'src/services/uploadService.js',
     'src/components/delivery/SecureCallModal.jsx',
+  ]) {
+    const src = fs.readFileSync(path.join(FRONTEND_DIR, relPath), 'utf8');
+    assert.equal(src.includes('resolveClientAuthToken'), true, `${relPath} must use resolveClientAuthToken`);
+    assert.equal(src.includes('currentUser?.id'), false, `${relPath} must not fall back to raw currentUser?.id`);
+  }
+  for (const relPath of [
     'src/components/admin/kyc/AdminKycManagement.jsx',
     'src/components/admin/support/AdminSupportManagement.jsx',
     'src/components/admin/coupons/AdminCouponsManagement.jsx',
     'src/components/admin/products/AdminProductsManagement.jsx',
   ]) {
     const src = fs.readFileSync(path.join(FRONTEND_DIR, relPath), 'utf8');
-    assert.equal(src.includes('resolveClientAuthToken'), true, `${relPath} must use resolveClientAuthToken`);
+    assert.equal(src.includes("resolveClientAuthToken('admin')"), true, `${relPath} must pass 'admin' portal hint`);
     assert.equal(src.includes('currentUser?.id'), false, `${relPath} must not fall back to raw currentUser?.id`);
   }
+
+  // 8. Portal token isolation & precedence in authToken.js (admin/supplier/dropshipper/rider/consumer + Firebase precedence)
+  const authTokenRaw = fs.readFileSync(path.join(FRONTEND_DIR, 'src/utils/authToken.js'), 'utf8');
+  const authTokenBody = authTokenRaw
+    .replace(/import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];?/, '')
+    .replace(/export async function /g, 'async function ')
+    .replace(/export function /g, 'function ');
+  const harness = new Function(
+    'auth',
+    'localStorage',
+    'window',
+    `${authTokenBody}\nreturn { getStoredAuthTokenSync, resolveAdminAuthToken, resolveClientAuthToken };`
+  );
+
+  const mockStore = makeStorage({
+    mshoppy_customer_token: 'stale-cust-tok',
+    meesho_admin_token: 'real-admin-jwt',
+    meesho_supplier_token: 'real-sup-jwt',
+    dropshipperToken: 'real-drop-jwt',
+    riderToken: 'real-rider-jwt',
+  });
+  const mod = harness(
+    { currentUser: { getIdToken: async () => 'fresh-firebase-id-tok' } },
+    mockStore,
+    { location: { pathname: '/admin-panel' } }
+  );
+
+  assert.equal(await mod.resolveAdminAuthToken(), 'real-admin-jwt');
+  assert.equal(await mod.resolveClientAuthToken('admin'), 'real-admin-jwt');
+  assert.equal(await mod.resolveClientAuthToken(), 'real-admin-jwt');
+  assert.equal(await mod.resolveClientAuthToken('supplier'), 'real-sup-jwt');
+  assert.equal(await mod.resolveClientAuthToken('dropshipper'), 'real-drop-jwt');
+  assert.equal(await mod.resolveClientAuthToken('rider'), 'real-rider-jwt');
+
+  // Even without adminToken, resolveAdminAuthToken never leaks stale consumer token
+  const storeCustomerOnly = makeStorage({ mshoppy_customer_token: 'cust-only-tok' });
+  const modCustOnly = harness({ currentUser: null }, storeCustomerOnly, { location: { pathname: '/admin-panel' } });
+  assert.equal(await modCustOnly.resolveAdminAuthToken(), '');
+  assert.equal(await modCustOnly.resolveClientAuthToken('admin'), '');
+
+  // Storefront consumer prefers fresh Firebase ID token over stale consumer token
+  const modConsumer = harness(
+    { currentUser: { getIdToken: async () => 'fresh-fb-cust-tok' } },
+    storeCustomerOnly,
+    { location: { pathname: '/checkout' } }
+  );
+  assert.equal(await modConsumer.resolveClientAuthToken('consumer'), 'fresh-fb-cust-tok');
 });

@@ -41,7 +41,7 @@ export default function AdminCouponsManagement() {
 
   // Helper to obtain token
   const getAuthToken = async () => {
-    return await resolveClientAuthToken();
+    return await resolveClientAuthToken('admin');
   };
 
   // 1. Fetch Coupons from backend

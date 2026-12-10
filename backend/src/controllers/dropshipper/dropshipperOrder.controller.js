@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import prisma from '../../config/prisma.js';
 import { cancelOrderShipmentsAndReleaseStockInTx } from '../order.controller.js';
+import { paymentGateway } from '../payment.controller.js';
 import { clawbackAffiliateMarginInTx } from '../../utils/affiliateSettlement.util.js';
 import { 
   sendDropshipperOrderPushEmail, 
@@ -33,7 +34,18 @@ class HttpDropshipperOrderError extends Error {
   }
 }
 
-function verifyDropshipperRazorpayProof({ razorpayOrderId, razorpayPaymentId, razorpaySignature }) {
+async function verifyDropshipperRazorpayProof(
+  tx,
+  {
+    userId,
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+    expectedAmount,
+    seenOrderIds = null,
+    seenPaymentIds = null,
+  }
+) {
   const keySecret = typeof process.env.RAZORPAY_KEY_SECRET === 'string' ? process.env.RAZORPAY_KEY_SECRET.trim() : '';
   if (!keySecret) {
     throw new HttpDropshipperOrderError(400, 'Razorpay credentials not configured on server to verify prepaid payment.');
@@ -51,9 +63,90 @@ function verifyDropshipperRazorpayProof({ razorpayOrderId, razorpayPaymentId, ra
   if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
     throw new HttpDropshipperOrderError(400, 'Invalid Razorpay payment signature.');
   }
+
+  if (seenPaymentIds?.has(razorpayPaymentId) || seenOrderIds?.has(razorpayOrderId)) {
+    throw new HttpDropshipperOrderError(409, 'This Razorpay payment has already been applied to another order.');
+  }
+
+  if (typeof tx?.order?.findFirst === 'function') {
+    const existingReplay = await tx.order.findFirst({
+      where: {
+        OR: [
+          { shippingAddress: { path: ['razorpayPaymentId'], equals: razorpayPaymentId } },
+          { shippingAddress: { path: ['razorpayOrderId'], equals: razorpayOrderId } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (existingReplay) {
+      throw new HttpDropshipperOrderError(409, 'This Razorpay payment has already been used for an order.');
+    }
+  }
+
+  const rzp = paymentGateway?.getRazorpayClient?.();
+  if (!rzp || typeof rzp.orders?.fetch !== 'function') {
+    throw new HttpDropshipperOrderError(400, 'Razorpay gateway client not configured on server to verify payment state.');
+  }
+
+  let rzpOrder = null;
+  try {
+    rzpOrder = await rzp.orders.fetch(razorpayOrderId);
+  } catch (err) {
+    throw new HttpDropshipperOrderError(400, `Failed to verify Razorpay order: ${err?.error?.description || err?.message || 'Gateway error'}`);
+  }
+  if (!rzpOrder) {
+    throw new HttpDropshipperOrderError(400, 'Razorpay order record not found.');
+  }
+  if (rzpOrder.notes?.userId && userId && rzpOrder.notes.userId !== userId) {
+    throw new HttpDropshipperOrderError(403, 'Forbidden: Razorpay order belongs to a different user.');
+  }
+  if (rzpOrder.currency && String(rzpOrder.currency).toUpperCase() !== 'INR') {
+    throw new HttpDropshipperOrderError(400, `Unsupported Razorpay currency: ${rzpOrder.currency}`);
+  }
+
+  const expectedPaise = Math.max(100, Math.round(Number(expectedAmount || 0) * 100));
+  const paidPaise = Number(rzpOrder.amount_paid);
+  if (!Number.isFinite(paidPaise) || paidPaise < expectedPaise || String(rzpOrder.status || '').toLowerCase() !== 'paid') {
+    throw new HttpDropshipperOrderError(
+      400,
+      `Razorpay order payment incomplete or amount mismatch: paid ₹${(paidPaise || 0) / 100}, expected at least ₹${expectedPaise / 100}.`
+    );
+  }
+
+  if (typeof rzp.payments?.fetch === 'function') {
+    let rzpPayment = null;
+    try {
+      rzpPayment = await rzp.payments.fetch(razorpayPaymentId);
+    } catch (err) {
+      throw new HttpDropshipperOrderError(400, `Failed to verify Razorpay payment: ${err?.error?.description || err?.message || 'Gateway error'}`);
+    }
+    if (!rzpPayment) {
+      throw new HttpDropshipperOrderError(400, 'Razorpay payment record not found.');
+    }
+    if (rzpPayment.order_id && rzpPayment.order_id !== razorpayOrderId) {
+      throw new HttpDropshipperOrderError(400, 'Razorpay payment does not belong to the specified order.');
+    }
+    const paymentState = String(rzpPayment.status || '').toLowerCase();
+    if (paymentState !== 'captured' && paymentState !== 'authorized') {
+      throw new HttpDropshipperOrderError(400, `Razorpay payment is not captured or authorized (status: ${rzpPayment.status || 'unknown'}).`);
+    }
+    if (rzpPayment.currency && String(rzpPayment.currency).toUpperCase() !== 'INR') {
+      throw new HttpDropshipperOrderError(400, `Unsupported Razorpay payment currency: ${rzpPayment.currency}`);
+    }
+    if (rzpPayment.amount !== undefined && Number(rzpPayment.amount) < expectedPaise) {
+      throw new HttpDropshipperOrderError(400, 'Razorpay payment amount is below required wholesale settlement.');
+    }
+  }
+
+  seenOrderIds?.add(razorpayOrderId);
+  seenPaymentIds?.add(razorpayPaymentId);
+  return { paidPaise };
 }
 
-async function resolveDropshipperPaymentInTx(tx, { userId, paymentMode, debitAmount, body }) {
+async function resolveDropshipperPaymentInTx(
+  tx,
+  { userId, paymentMode, debitAmount, body, seenOrderIds = null, seenPaymentIds = null }
+) {
   const normalizedMode = String(paymentMode || 'COD').trim().toUpperCase();
   if (normalizedMode === 'COD') {
     return { paymentMethod: 'COD', paymentStatus: 'PENDING', debitedWalletId: null, debitAmount: 0, paymentMeta: null };
@@ -67,17 +160,26 @@ async function resolveDropshipperPaymentInTx(tx, { userId, paymentMode, debitAmo
     if (!rzpOrderId || !rzpPaymentId || !rzpSig) {
       throw new HttpDropshipperOrderError(400, 'Incomplete Razorpay payment verification parameters.');
     }
-    verifyDropshipperRazorpayProof({
+    const { paidPaise } = await verifyDropshipperRazorpayProof(tx, {
+      userId,
       razorpayOrderId: rzpOrderId,
       razorpayPaymentId: rzpPaymentId,
       razorpaySignature: rzpSig,
+      expectedAmount: debitAmount,
+      seenOrderIds,
+      seenPaymentIds,
     });
     return {
       paymentMethod: 'UPI',
       paymentStatus: 'PAID',
       debitedWalletId: null,
       debitAmount: 0,
-      paymentMeta: { razorpayOrderId: rzpOrderId, razorpayPaymentId: rzpPaymentId, paymentGateway: 'RAZORPAY' },
+      paymentMeta: {
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: rzpPaymentId,
+        razorpayAmountPaise: paidPaise,
+        paymentGateway: 'RAZORPAY',
+      },
     };
   }
 
@@ -106,7 +208,7 @@ async function resolveDropshipperPaymentInTx(tx, { userId, paymentMode, debitAmo
       paymentStatus: 'PAID',
       debitedWalletId: wallet?.id || null,
       debitAmount: cleanDebit,
-      paymentMeta: { paymentGateway: 'WALLET' },
+      paymentMeta: { paymentGateway: 'WALLET', walletDebitedAmount: cleanDebit },
     };
   }
 
@@ -304,8 +406,9 @@ export const pushDropshipperOrder = async (req, res) => {
     const wantsWalletDebit =
       req.body?.payWithWallet === true ||
       String(req.body?.prepaidSettlementMethod || '').trim().toUpperCase() === 'WALLET';
+    const hasRazorpayProof = Boolean(req.body?.razorpayPaymentId || req.body?.razorpayOrderId || req.body?.razorpaySignature);
     const runTx = (fn) =>
-      wantsWalletDebit && typeof prisma.$transaction === 'function'
+      (wantsWalletDebit || hasRazorpayProof) && typeof prisma.$transaction === 'function'
         ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
         : fn(prisma);
 
@@ -547,6 +650,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
       preparedItems.push({
         item,
         baseWholesale,
+        totalWholesale,
         qty,
         selling,
         shipping,
@@ -556,12 +660,17 @@ export const pushBulkDropshipperOrders = async (req, res) => {
       });
     }
 
+    const hasAnyRazorpayProof = preparedItems.some(
+      (p) => Boolean(p.item?.razorpayPaymentId || p.item?.razorpayOrderId || p.item?.razorpaySignature)
+    );
     const runBatch = (fn) =>
-      wantsBatchWallet && totalWalletDebit > 0 && typeof prisma.$transaction === 'function'
+      ((wantsBatchWallet && totalWalletDebit > 0) || hasAnyRazorpayProof) && typeof prisma.$transaction === 'function'
         ? prisma.$transaction(fn, { isolationLevel: 'Serializable' })
         : fn(prisma);
 
     await runBatch(async (tx) => {
+      const seenOrderIds = new Set();
+      const seenPaymentIds = new Set();
       let debitedWalletId = null;
       if (wantsBatchWallet && totalWalletDebit > 0) {
         if (typeof tx?.wallet?.updateMany !== 'function') {
@@ -600,13 +709,18 @@ export const pushBulkDropshipperOrders = async (req, res) => {
           if (wantsBatchWallet && debitedWalletId) {
             resolvedMethod = 'WALLET';
             resolvedStatus = 'PAID';
-            paymentMeta = { paymentGateway: 'WALLET' };
+            paymentMeta = {
+              paymentGateway: 'WALLET',
+              walletDebitedAmount: Math.round((prep.totalWholesale + prep.shipping) * 100) / 100,
+            };
           } else {
             const pRes = await resolveDropshipperPaymentInTx(tx, {
               userId: firebaseUid,
               paymentMode: prep.itemPaymentMode,
-              debitAmount: 0,
+              debitAmount: prep.totalWholesale + prep.shipping,
               body: prep.item,
+              seenOrderIds,
+              seenPaymentIds,
             });
             resolvedMethod = pRes.paymentMethod;
             resolvedStatus = pRes.paymentStatus;
@@ -1010,18 +1124,55 @@ export const cancelDropshipperOrder = async (req, res) => {
         : fn(prisma);
 
     const cancelledOrder = await runCancelTx(async (tx) => {
+      const freshOrder = tx.order?.findUnique
+        ? await tx.order.findUnique({ where: { id: dbOrderId } })
+        : order;
+      if (!freshOrder || freshOrder.orderStatus === 'CANCELLED') {
+        throw new HttpDropshipperOrderError(400, 'Order is already cancelled');
+      }
+
       await cancelOrderShipmentsAndReleaseStockInTx(tx, dbOrderId, {
         reason: cancellationReason,
         items: order.items || [],
       });
 
+      const shouldRefundPaid = freshOrder.paymentStatus === 'PAID' && freshOrder.paymentMethod !== 'COD';
       const upd = await tx.order.update({
         where: { id: dbOrderId },
         data: {
           orderStatus: 'CANCELLED',
+          ...(shouldRefundPaid ? { paymentStatus: 'REFUNDED' } : {}),
           shippingAddress: updatedAddressPayload
         }
       });
+
+      if (shouldRefundPaid && freshOrder.paymentMethod === 'WALLET' && tx.wallet?.findUnique) {
+        const debitMeta = Number(currentAddr.walletDebitedAmount);
+        const fallbackCost = Number(currentAddr.wholesaleCost || 0) + Number(currentAddr.shippingFee || 0);
+        const refundAmount = Math.max(0, Math.round((Number.isFinite(debitMeta) && debitMeta > 0 ? debitMeta : fallbackCost) * 100) / 100);
+        if (refundAmount > 0) {
+          let wallet = await tx.wallet.findUnique({ where: { userId: freshOrder.userId } });
+          if (!wallet && tx.wallet.create) {
+            wallet = await tx.wallet.create({ data: { userId: freshOrder.userId, balance: refundAmount, pending: 0 } });
+          } else if (wallet && tx.wallet.update) {
+            wallet = await tx.wallet.update({
+              where: { id: wallet.id },
+              data: { balance: { increment: refundAmount } },
+            });
+          }
+          if (wallet && tx.walletTransaction?.create) {
+            await tx.walletTransaction.create({
+              data: {
+                walletId: wallet.id,
+                orderId: dbOrderId,
+                amount: refundAmount,
+                type: 'credit',
+                description: `Prepaid Wallet Refund on Dropshipper Order Cancel #DSP-${dbOrderId.slice(0, 8).toUpperCase()}`,
+              },
+            });
+          }
+        }
+      }
 
       if (tx.orderItem?.updateMany) {
         await tx.orderItem.updateMany({

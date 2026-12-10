@@ -14,6 +14,7 @@ const AUTH_PROFILE_SELECT = {
   phone: true,
   avatarUrl: true,
   role: true,
+  storeName: true,
   supplierRole: true,
   parentSupplierId: true,
   approvalStatus: true,

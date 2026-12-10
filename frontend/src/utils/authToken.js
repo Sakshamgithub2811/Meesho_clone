@@ -1,7 +1,28 @@
 // frontend/src/utils/authToken.js
 import { auth } from './firebase';
 
-const CLIENT_TOKEN_KEYS = [
+const ADMIN_TOKEN_KEYS = [
+  'meesho_admin_token',
+  'adminToken',
+];
+
+const SUPPLIER_TOKEN_KEYS = [
+  'meesho_supplier_token',
+  'supplierToken',
+  'supplier_token',
+  'mshoppy_supplier_token',
+];
+
+const DROPSHIPPER_TOKEN_KEYS = [
+  'dropshipperToken',
+];
+
+const RIDER_TOKEN_KEYS = [
+  'riderToken',
+  ...ADMIN_TOKEN_KEYS,
+];
+
+const CONSUMER_TOKEN_KEYS = [
   'mshoppy_affiliate_token',
   'mshoppy_reseller_token',
   'mshoppy_customer_token',
@@ -10,17 +31,9 @@ const CLIENT_TOKEN_KEYS = [
   'token',
 ];
 
-const ADMIN_TOKEN_KEYS = [
-  'meesho_admin_token',
-  'adminToken',
-];
-
-/**
- * Synchronously resolve the best stored Bearer token from localStorage.
- */
-export function getStoredAuthTokenSync() {
+function readFirstValidToken(keys) {
   try {
-    for (const key of CLIENT_TOKEN_KEYS) {
+    for (const key of keys) {
       const tok = localStorage.getItem(key);
       if (tok && tok !== 'null' && tok !== 'undefined') {
         return tok;
@@ -32,32 +45,102 @@ export function getStoredAuthTokenSync() {
   return '';
 }
 
-/**
- * Resolve the best available Bearer token for authenticated consumer/partner/admin calls.
- * Checks stored portal JWT tokens first, falling back to active Firebase ID token, then admin tokens.
- */
-export async function resolveClientAuthToken() {
-  const stored = getStoredAuthTokenSync();
-  if (stored) {
-    return stored;
-  }
-  if (auth?.currentUser) {
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      if (idToken) return idToken;
-    } catch {
-      // ignore Firebase token retrieval error
-    }
-  }
+function readDropshipperSessionToken() {
+  const direct = readFirstValidToken(DROPSHIPPER_TOKEN_KEYS);
+  if (direct) return direct;
   try {
-    for (const key of ADMIN_TOKEN_KEYS) {
-      const tok = localStorage.getItem(key);
-      if (tok && tok !== 'null' && tok !== 'undefined') {
-        return tok;
+    const raw = localStorage.getItem('meesho_dropshipper_session');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.token && parsed.token !== 'null' && parsed.token !== 'undefined') {
+        return parsed.token;
       }
     }
   } catch {
-    // ignore storage access errors
+    // ignore storage/JSON parse errors
   }
   return '';
+}
+
+async function getActiveFirebaseIdToken() {
+  if (!auth?.currentUser) return '';
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    return idToken || '';
+  } catch {
+    return '';
+  }
+}
+
+function detectPortalFromPathname() {
+  try {
+    const p = typeof window !== 'undefined' ? String(window.location?.pathname || '').toLowerCase() : '';
+    if (p.startsWith('/admin')) return 'admin';
+    if (p.startsWith('/supplier')) return 'supplier';
+    if (p.startsWith('/dropshipper')) return 'dropshipper';
+    if (p.startsWith('/rider') || p.startsWith('/logistics')) return 'rider';
+  } catch {
+    // ignore window errors
+  }
+  return 'consumer';
+}
+
+/**
+ * Synchronously resolve the best stored consumer/portal Bearer token from localStorage.
+ * @param {string} [portalHint]
+ */
+export function getStoredAuthTokenSync(portalHint) {
+  const portal = portalHint || detectPortalFromPathname();
+  if (portal === 'admin') return readFirstValidToken(ADMIN_TOKEN_KEYS);
+  if (portal === 'supplier') return readFirstValidToken(SUPPLIER_TOKEN_KEYS);
+  if (portal === 'dropshipper') return readDropshipperSessionToken();
+  if (portal === 'rider') return readFirstValidToken(RIDER_TOKEN_KEYS);
+  return readFirstValidToken(CONSUMER_TOKEN_KEYS);
+}
+
+/**
+ * Resolve Admin Bearer token, prioritizing dedicated admin keys and Firebase ID token,
+ * without ever falling back to storefront consumer tokens.
+ */
+export async function resolveAdminAuthToken() {
+  const adminStored = readFirstValidToken(ADMIN_TOKEN_KEYS);
+  if (adminStored) return adminStored;
+  return getActiveFirebaseIdToken();
+}
+
+/**
+ * Resolve the best available Bearer token for the active portal/caller.
+ * Portal hints ('admin' | 'supplier' | 'dropshipper' | 'rider' | 'consumer') or window.location.pathname
+ * prevent consumer tokens from overriding admin/partner sessions and ensure active Firebase tokens
+ * take precedence over stale consumer storage tokens.
+ * @param {string} [portalHint]
+ */
+export async function resolveClientAuthToken(portalHint) {
+  const portal = portalHint || detectPortalFromPathname();
+
+  if (portal === 'admin') {
+    return resolveAdminAuthToken();
+  }
+  if (portal === 'supplier') {
+    return readFirstValidToken(SUPPLIER_TOKEN_KEYS) || getActiveFirebaseIdToken();
+  }
+  if (portal === 'dropshipper') {
+    return readDropshipperSessionToken() || getActiveFirebaseIdToken();
+  }
+  if (portal === 'rider') {
+    return readFirstValidToken(RIDER_TOKEN_KEYS) || getActiveFirebaseIdToken();
+  }
+
+  // Consumer / Affiliate / Reseller storefront: prefer fresh Firebase ID token if signed in via Firebase
+  const firebaseToken = await getActiveFirebaseIdToken();
+  if (firebaseToken) return firebaseToken;
+
+  const stored = readFirstValidToken(CONSUMER_TOKEN_KEYS);
+  if (stored) return stored;
+
+  return readFirstValidToken([
+    ...SUPPLIER_TOKEN_KEYS,
+    ...DROPSHIPPER_TOKEN_KEYS,
+    ...RIDER_TOKEN_KEYS,
+  ]);
 }

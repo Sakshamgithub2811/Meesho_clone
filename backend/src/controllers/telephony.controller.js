@@ -14,7 +14,7 @@ import {
 
 function verifyTwilioWebhookSignature(req) {
   const authToken = typeof process.env.TWILIO_AUTH_TOKEN === 'string' ? process.env.TWILIO_AUTH_TOKEN.trim() : '';
-  if (!authToken) return true;
+  if (!authToken) return false;
   const incomingSig = req.headers?.['x-twilio-signature'];
   if (typeof incomingSig !== 'string' || !incomingSig.trim()) return false;
 

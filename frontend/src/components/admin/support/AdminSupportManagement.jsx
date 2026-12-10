@@ -56,7 +56,7 @@ export default function AdminSupportManagement() {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const params = new URLSearchParams();
 
@@ -116,7 +116,7 @@ export default function AdminSupportManagement() {
   const handleUpdateStatus = async (ticketId, newStatus, adminNotes) => {
     try {
       setActionLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
 
       const res = await axios.patch(

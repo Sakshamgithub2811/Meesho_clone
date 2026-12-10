@@ -404,7 +404,7 @@ export const createOrder = async (req, res) => {
     }
 
     const extraDirectMargin = calculatedMargin === 0 && directMargin > 0 && cleanRef && affiliateProfile ? directMargin : 0;
-    const commissionAmount = affiliateProfile ? Math.round(Math.max(0, calculatedMargin, directMargin)) : 0;
+    const commissionAmount = affiliateProfile ? Math.round(Math.max(0, calculatedMargin + extraDirectMargin)) : 0;
 
     finalOrderTotal = Math.max(
       0,
@@ -944,7 +944,9 @@ export const updateOrderStatus = async (req, res) => {
         where: { id },
         data: {
           orderStatus: upperStatus,
-          ...(upperStatus === 'DELIVERED' ? { paymentStatus: 'PAID' } : {})
+          ...(upperStatus === 'DELIVERED' && currentOrder.paymentMethod === 'COD' && currentOrder.paymentStatus !== 'PAID'
+            ? { paymentStatus: 'PAID' }
+            : {})
         },
         include: {
           items: {

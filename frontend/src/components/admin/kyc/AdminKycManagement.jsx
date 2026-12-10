@@ -55,7 +55,7 @@ export default function AdminKycManagement({ initialType = 'ALL' }) {
       if (isManual) setRefreshing(true);
       else setLoading(true);
 
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const params = new URLSearchParams();
       if (selectedStatus !== 'ALL') params.append('status', selectedStatus);
@@ -118,7 +118,7 @@ export default function AdminKycManagement({ initialType = 'ALL' }) {
 
     try {
       setActionLoading(true);
-      const token = await resolveClientAuthToken();
+      const token = await resolveClientAuthToken('admin');
       if (!token) return;
       const res = await axios.put(
         `${API_V1_BASE}/admin-kyc/${reviewApp.id}/status`,

@@ -2574,7 +2574,9 @@ export const bulkUpdateOrderStatus = async (req, res, next) => {
           data: {
             orderStatus: parentStatus,
             shippingAddress: shipping,
-            ...(parentStatus === 'DELIVERED' ? { paymentStatus: 'PAID' } : {}),
+            ...(parentStatus === 'DELIVERED' && ord.paymentMethod === 'COD' && ord.paymentStatus !== 'PAID'
+              ? { paymentStatus: 'PAID' }
+              : {}),
           },
           include: {
             items: {

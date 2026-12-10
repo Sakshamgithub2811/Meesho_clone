@@ -16,13 +16,15 @@ import { resolveOptionalActorId } from '../src/middlewares/ownership.middleware.
 
 import { registerAdmin, ROOT_MASTER_EMAIL } from '../src/controllers/admin/adminAuth.controller.js';
 import { verifyStaffMember, updateStaffMember } from '../src/controllers/admin/adminStaff.controller.js';
-import { createOrder } from '../src/controllers/order.controller.js';
+import { createOrder, updateOrderStatus } from '../src/controllers/order.controller.js';
+import { paymentGateway, createRazorpayOrder } from '../src/controllers/payment.controller.js';
 import {
   pushDropshipperOrder,
   pushBulkDropshipperOrders,
   cancelDropshipperOrder,
   simulateCourierStatus,
 } from '../src/controllers/dropshipper/dropshipperOrder.controller.js';
+import { handleTwilioVoiceWebhook } from '../src/controllers/telephony.controller.js';
 import { getDropshipperSettlements } from '../src/controllers/dropshipper/dropshipperSettlement.controller.js';
 import {
   bulkUpdateOrderStatus,
@@ -589,6 +591,53 @@ test('Critical #2 & Important #1/#4: createOrder blocks online gateway forgery, 
       cod2
     );
     assert.equal(cod2.statusCode, 400);
+
+    // 5. calculatedMargin (item price 501 vs base 500 -> 1) + directMargin=500 must ONLY credit commission=1 (no inflation!)
+    const mixedMarginRes = createMockRes();
+    await createOrder(
+      {
+        user: { id: 'cust_1', email: 'c@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1, price: 501 }],
+          shippingAddress: addr,
+          paymentMethod: 'COD',
+          codVerificationToken: 'tok3',
+          referralCode: 'AFF100',
+          marginAmount: 500,
+        },
+      },
+      mixedMarginRes
+    );
+    assert.equal(mixedMarginRes.statusCode, 201);
+    assert.equal(mixedMarginRes.body.data.totalAmount, 501);
+    assert.equal(mixedMarginRes.body.data.shippingAddress.resellerMargin, 1);
+
+    // 6. updateOrderStatus DELIVERED must NOT flip uncollected non-COD UPI PENDING order to PAID
+    const uncollectedUpi = {
+      id: 'ord_upi_unpaid',
+      userId: 'cust_1',
+      orderStatus: 'SHIPPED',
+      paymentMethod: 'UPI',
+      paymentStatus: 'PENDING',
+      shippingAddress: {},
+      items: [{ id: 'oi_u1', productId: 'prod_1', product: products.get('prod_1') }],
+    };
+    orders.set(uncollectedUpi.id, uncollectedUpi);
+    mockPrisma.order.findUnique = async ({ where }) => orders.get(where.id) || null;
+    mockPrisma.order.update = async ({ where, data }) => {
+      const existing = orders.get(where.id);
+      Object.assign(existing, data);
+      return existing;
+    };
+    mockPrisma.orderItem = { updateMany: async () => ({ count: 1 }), findMany: async () => uncollectedUpi.items };
+    const upiDeliverRes = createMockRes();
+    await updateOrderStatus(
+      { params: { id: 'ord_upi_unpaid' }, body: { status: 'DELIVERED' }, user: { id: 'admin_1', role: 'ADMIN' } },
+      upiDeliverRes
+    );
+    assert.equal(upiDeliverRes.statusCode, 200);
+    assert.equal(orders.get('ord_upi_unpaid').paymentStatus, 'PENDING');
   } finally {
     restore();
   }
@@ -668,6 +717,18 @@ test('Critical #2 & Important #4: dropshipperOrder PREPAID without proof stays P
         },
         findMany: async ({ where } = {}) =>
           Array.from(orders.values()).filter((o) => (!where?.userId || o.userId === where.userId) && (!where?.orderStatus || o.orderStatus === where.orderStatus)),
+        findFirst: async ({ where } = {}) => {
+          const conds = where?.OR || [where];
+          for (const o of orders.values()) {
+            const addr = o.shippingAddress || {};
+            const hit = conds.some((c) => {
+              const path = c?.shippingAddress?.path?.[0];
+              return path && addr[path] === c.shippingAddress.equals;
+            });
+            if (hit) return { id: o.id };
+          }
+          return null;
+        },
         findUnique: async ({ where }) => orders.get(where.id) || null,
         update: async ({ where, data }) => {
           const o = orders.get(where.id);
@@ -767,69 +828,211 @@ test('Critical #2 & Important #4: dropshipperOrder PREPAID without proof stays P
       );
       assert.equal(r2.statusCode, 402);
 
-      // 3. PREPAID with valid Razorpay HMAC signature -> PAID
-      const rzpSig = crypto.createHmac('sha256', 'rzp_test_drop_secret').update('order_d1|pay_d1').digest('hex');
-      const r3 = createMockRes();
-      await pushDropshipperOrder(
-        {
-          user: { id: 'drop_1', role: 'DROPSHIPPER' },
-          body: {
-            customerName: 'Chitra',
-            customerPhone: '9876543212',
-            address: '3 St',
-            pincode: '400001',
-            productId: 'prod_1',
-            quantity: 1,
-            wholesaleCost: 400,
-            customerPrice: 999,
-            paymentMode: 'PREPAID',
-            razorpayOrderId: 'order_d1',
-            razorpayPaymentId: 'pay_d1',
-            razorpaySignature: rzpSig,
+      // 3. PREPAID with valid Razorpay HMAC + mocked server order/payment state -> PAID + replay/underpay checks
+      const savedGetRzp = paymentGateway.getRazorpayClient;
+      let rzpMode = 'valid';
+      paymentGateway.getRazorpayClient = () => {
+        if (rzpMode === 'unconfigured') return null;
+        return {
+          orders: {
+            fetch: async (id) => ({
+              id,
+              status: 'paid',
+              amount_paid: rzpMode === 'underpaid' ? 100 : 44900,
+              currency: 'INR',
+              notes: { userId: 'drop_1' },
+            }),
           },
-        },
-        r3
-      );
-      assert.equal(r3.statusCode, 201);
-      const paidOrder = orders.get(r3.body.order.dbId);
-      assert.equal(paidOrder.paymentStatus, 'PAID');
-
-      // 4. Bulk PREPAID without proof -> PENDING
-      const r4 = createMockRes();
-      await pushBulkDropshipperOrders(
-        {
-          user: { id: 'drop_1', role: 'DROPSHIPPER' },
-          body: {
-            orders: [{ customerName: 'D', customerPhone: '9876543213', address: '4 St', pincode: '400001', wholesaleCost: 400, customerPrice: 999, paymentMode: 'PREPAID' }],
+          payments: {
+            fetch: async (pid) => ({
+              id: pid,
+              order_id: pid === 'pay_d1' ? 'order_d1' : 'order_d2',
+              status: 'captured',
+              amount: rzpMode === 'underpaid' ? 100 : 44900,
+              currency: 'INR',
+            }),
           },
-        },
-        r4
-      );
-      assert.equal(r4.statusCode, 201);
-      assert.equal(orders.get(r4.body.orders[0].dbId).paymentStatus, 'PENDING');
+        };
+      };
 
-      // 5. cancelDropshipperOrder cancels un-dispatched shipment, creates tracking event, releases reserved stock
-      const shipId = 'shp_drop_1';
-      shipments.set(shipId, {
-        id: shipId,
-        orderId: paidOrder.id,
-        warehouseId: 'wh_1',
-        status: 'READY_FOR_DISPATCH',
-        shipmentType: 'FORWARD',
-        isReverse: false,
-        isDeleted: false,
-        items: [{ productId: 'prod_1', quantity: 2 }],
-      });
-      const cancelRes = createMockRes();
-      await cancelDropshipperOrder(
-        { params: { orderId: paidOrder.id }, body: { cancellationReason: 'Test cancel' }, user: { id: 'drop_1', role: 'DROPSHIPPER' } },
-        cancelRes
-      );
-      assert.equal(cancelRes.statusCode, 200);
-      assert.equal(shipments.get(shipId).status, 'CANCELLED');
-      assert.equal(trackingEvents.length, 1);
-      assert.equal(stocks.get('stk_1').reservedStock, 1);
-      assert.equal(stocks.get('stk_1').availableStock, 7);
+      try {
+        const rzpSig1 = crypto.createHmac('sha256', 'rzp_test_drop_secret').update('order_d1|pay_d1').digest('hex');
+
+        // 3a. Fail closed when Razorpay client unconfigured
+        rzpMode = 'unconfigured';
+        const unconfRes = createMockRes();
+        await pushDropshipperOrder(
+          {
+            user: { id: 'drop_1', role: 'DROPSHIPPER' },
+            body: {
+              customerName: 'Chitra',
+              customerPhone: '9876543212',
+              address: '3 St',
+              pincode: '400001',
+              productId: 'prod_1',
+              quantity: 1,
+              wholesaleCost: 400,
+              customerPrice: 999,
+              paymentMode: 'PREPAID',
+              razorpayOrderId: 'order_d1',
+              razorpayPaymentId: 'pay_d1',
+              razorpaySignature: rzpSig1,
+            },
+          },
+          unconfRes
+        );
+        assert.equal(unconfRes.statusCode, 400);
+
+        // 3b. Reject ₹1 underpaid Razorpay proof against ₹449 wholesale+shipping order
+        rzpMode = 'underpaid';
+        const underpaidRes = createMockRes();
+        await pushDropshipperOrder(
+          {
+            user: { id: 'drop_1', role: 'DROPSHIPPER' },
+            body: {
+              customerName: 'Chitra',
+              customerPhone: '9876543212',
+              address: '3 St',
+              pincode: '400001',
+              productId: 'prod_1',
+              quantity: 1,
+              wholesaleCost: 400,
+              customerPrice: 999,
+              paymentMode: 'PREPAID',
+              razorpayOrderId: 'order_d1',
+              razorpayPaymentId: 'pay_d1',
+              razorpaySignature: rzpSig1,
+            },
+          },
+          underpaidRes
+        );
+        assert.equal(underpaidRes.statusCode, 400);
+
+        // 3c. Valid server-verified Razorpay proof -> 201 PAID
+        rzpMode = 'valid';
+        const r3 = createMockRes();
+        await pushDropshipperOrder(
+          {
+            user: { id: 'drop_1', role: 'DROPSHIPPER' },
+            body: {
+              customerName: 'Chitra',
+              customerPhone: '9876543212',
+              address: '3 St',
+              pincode: '400001',
+              productId: 'prod_1',
+              quantity: 1,
+              wholesaleCost: 400,
+              customerPrice: 999,
+              paymentMode: 'PREPAID',
+              razorpayOrderId: 'order_d1',
+              razorpayPaymentId: 'pay_d1',
+              razorpaySignature: rzpSig1,
+            },
+          },
+          r3
+        );
+        assert.equal(r3.statusCode, 201);
+        const paidOrder = orders.get(r3.body.order.dbId);
+        assert.equal(paidOrder.paymentStatus, 'PAID');
+
+        // 3d. Replaying pay_d1 / order_d1 on a second order must fail with 409
+        const replayRes = createMockRes();
+        await pushDropshipperOrder(
+          {
+            user: { id: 'drop_1', role: 'DROPSHIPPER' },
+            body: {
+              customerName: 'Chitra Clone',
+              customerPhone: '9876543299',
+              address: '3 St',
+              pincode: '400001',
+              productId: 'prod_1',
+              quantity: 1,
+              wholesaleCost: 400,
+              customerPrice: 999,
+              paymentMode: 'PREPAID',
+              razorpayOrderId: 'order_d1',
+              razorpayPaymentId: 'pay_d1',
+              razorpaySignature: rzpSig1,
+            },
+          },
+          replayRes
+        );
+        assert.equal(replayRes.statusCode, 409);
+
+        // 4. Bulk PREPAID without proof -> PENDING
+        const r4 = createMockRes();
+        await pushBulkDropshipperOrders(
+          {
+            user: { id: 'drop_1', role: 'DROPSHIPPER' },
+            body: {
+              orders: [{ customerName: 'D', customerPhone: '9876543213', address: '4 St', pincode: '400001', wholesaleCost: 400, customerPrice: 999, paymentMode: 'PREPAID' }],
+            },
+          },
+          r4
+        );
+        assert.equal(r4.statusCode, 201);
+        assert.equal(orders.get(r4.body.orders[0].dbId).paymentStatus, 'PENDING');
+
+        // 4b. WALLET push debits balance above reserve, and cancelling refunds PAID wallet + sets paymentStatus REFUNDED
+        wallets.get('drop_1').balance = 5600;
+        const walPushRes = createMockRes();
+        await pushDropshipperOrder(
+          {
+            user: { id: 'drop_1', role: 'DROPSHIPPER' },
+            body: {
+              customerName: 'Esha',
+              customerPhone: '9876543214',
+              address: '5 St',
+              pincode: '400001',
+              productId: 'prod_1',
+              quantity: 1,
+              wholesaleCost: 400,
+              customerPrice: 999,
+              paymentMode: 'PREPAID',
+              payWithWallet: true,
+            },
+          },
+          walPushRes
+        );
+        assert.equal(walPushRes.statusCode, 201);
+        const walletOrderId = walPushRes.body.order.dbId;
+        assert.equal(wallets.get('drop_1').balance, 5151);
+
+        const walCancelRes = createMockRes();
+        await cancelDropshipperOrder(
+          { params: { orderId: walletOrderId }, body: { cancellationReason: 'Refund test' }, user: { id: 'drop_1', role: 'DROPSHIPPER' } },
+          walCancelRes
+        );
+        assert.equal(walCancelRes.statusCode, 200);
+        assert.equal(orders.get(walletOrderId).paymentStatus, 'REFUNDED');
+        assert.equal(wallets.get('drop_1').balance, 5600);
+
+        // 5. cancelDropshipperOrder cancels un-dispatched shipment, creates tracking event, releases reserved stock
+        const shipId = 'shp_drop_1';
+        shipments.set(shipId, {
+          id: shipId,
+          orderId: paidOrder.id,
+          warehouseId: 'wh_1',
+          status: 'READY_FOR_DISPATCH',
+          shipmentType: 'FORWARD',
+          isReverse: false,
+          isDeleted: false,
+          items: [{ productId: 'prod_1', quantity: 2 }],
+        });
+        const cancelRes = createMockRes();
+        await cancelDropshipperOrder(
+          { params: { orderId: paidOrder.id }, body: { cancellationReason: 'Test cancel' }, user: { id: 'drop_1', role: 'DROPSHIPPER' } },
+          cancelRes
+        );
+        assert.equal(cancelRes.statusCode, 200);
+        assert.equal(orders.get(paidOrder.id).paymentStatus, 'REFUNDED');
+        assert.equal(shipments.get(shipId).status, 'CANCELLED');
+        assert.equal(trackingEvents.length, 1);
+        assert.equal(stocks.get('stk_1').reservedStock, 1);
+        assert.equal(stocks.get('stk_1').availableStock, 7);
+      } finally {
+        paymentGateway.getRazorpayClient = savedGetRzp;
+      }
     } finally {
       restore();
     }
@@ -1350,6 +1553,22 @@ test('Important #5 & Minor backend fixes: zero synthetic clicks*3, rider KYC pro
       const feRes = createMockRes();
       await reconcileFreightExpense({ params: { id: 'exp_1' }, body: { estimatedAmount: null } }, feRes);
       assert.equal(feRes.statusCode, 400);
+
+      // 6. createRazorpayOrder rejects itemless arbitrary amount requests
+      const noItemsRes = createMockRes();
+      await createRazorpayOrder({ user: { id: 'cust_1', role: 'CUSTOMER' }, body: { amount: 1 } }, noItemsRes);
+      assert.equal(noItemsRes.statusCode, 400);
+
+      // 7. Twilio webhook fails closed when TWILIO_AUTH_TOKEN is unset
+      const prevTwilio = process.env.TWILIO_AUTH_TOKEN;
+      delete process.env.TWILIO_AUTH_TOKEN;
+      try {
+        const twRes = createMockRes();
+        handleTwilioVoiceWebhook({ headers: {}, body: {}, query: {} }, twRes);
+        assert.equal(twRes.statusCode, 403);
+      } finally {
+        if (prevTwilio !== undefined) process.env.TWILIO_AUTH_TOKEN = prevTwilio;
+      }
     } finally {
       restore();
     }

@@ -392,20 +392,10 @@ export function createPaymentHandlers({
           }
         }
       } else {
-        const parsedAmount = typeof amount === 'boolean' || amount === null || amount === '' ? NaN : Number(amount);
-        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-          return res.status(400).json({
-            success: false,
-            message: 'Valid order amount is required',
-          });
-        }
-        amountInPaise = Math.round(parsedAmount * 100);
-        if (amountInPaise <= 0) {
-          return res.status(400).json({
-            success: false,
-            message: 'Valid order amount is required',
-          });
-        }
+        return res.status(400).json({
+          success: false,
+          message: 'Checkout items are required for server-side Razorpay amount verification',
+        });
       }
 
       const rzp = getRazorpayClient();
