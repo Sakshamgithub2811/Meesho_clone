@@ -51,6 +51,9 @@ import {
   failParcelFromRiderController,
   initiateMaskedBuyerCall,
   publicTrackByAwb,
+  submitReversePickupQcController,
+  completeInboundReturnQcController,
+  assignReverseRunsheetController,
 } from '../../controllers/logistics/riderOps.controller.js';
 
 const router = Router();
@@ -84,6 +87,11 @@ router.patch('/rider/shift', authorizeLogisticsRole(...RIDER_ROLES), toggleRider
 router.post('/rider/shipments/:id/deliver', authorizeLogisticsRole(...RIDER_ROLES), deliverParcelWithOtpController);
 router.post('/rider/shipments/:id/ndr', authorizeLogisticsRole(...RIDER_ROLES), failParcelFromRiderController);
 router.post('/rider/shipments/:id/call', authorizeLogisticsRole(...RIDER_ROLES), initiateMaskedBuyerCall);
+router.post('/rider/reverse-pickup/:shipmentId/qc', authorizeLogisticsRole(...RIDER_ROLES), submitReversePickupQcController);
+
+// ── Reverse Pickup Dispatch & Hub Inbound QC ─────────────────────
+router.post('/returns/assign-runsheet', authorizeLogisticsRole(...HUB_ROLES), assignReverseRunsheetController);
+router.post('/returns/:shipmentId/inbound-qc', authorizeLogisticsRole(...HUB_ROLES), completeInboundReturnQcController);
 
 // ── Dashboard & Fulfillment Queue ────────────────────────────────
 router.get('/dashboard', authorizeLogisticsRole(...HUB_ROLES), getLogisticsDashboard);

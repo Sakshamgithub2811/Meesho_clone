@@ -6,6 +6,11 @@ import {
   settleRunsheetCash,
 } from '../../services/logistics/runsheet.service.js';
 import {
+  submitRiderReversePickupQc,
+  completeInboundReturnQc,
+  assignReverseShipmentToRider,
+} from '../../services/logistics/reverseLogistics.service.js';
+import {
   maskPhoneNumber,
   getVirtualPilotNumber,
   initiateCallBridge,
@@ -20,9 +25,15 @@ function sanitizeShipmentForRider(s) {
   const addr = typeof safe.shippingAddressSnapshot === 'object' && safe.shippingAddressSnapshot !== null
     ? safe.shippingAddressSnapshot
     : {};
+  const isReverse = Boolean(safe.isReverse || safe.shipmentType === 'REVERSE_PICKUP');
   return {
     ...safe,
+    isReverse,
+    shipmentType: safe.shipmentType || 'FORWARD',
     requiresOtp: true,
+    returnReason: safe.returnRequest?.reason || null,
+    returnImages: safe.returnRequest?.images || [],
+    pickupSlot: safe.pickupRequest?.pickupSlot || null,
     maskedCustomerPhone: maskPhoneNumber(addr.phone || ''),
     virtualHelpline: getVirtualPilotNumber(),
     shippingAddressSnapshot: {
@@ -150,6 +161,8 @@ export const getMyRiderDashboard = async (req, res) => {
           include: {
             items: { include: { product: { select: { title: true, images: true } } } },
             deliveryAttempts: { orderBy: { attemptNumber: 'desc' } },
+            returnRequest: { select: { id: true, reason: true, status: true, images: true, qcStatus: true } },
+            pickupRequest: { select: { id: true, pickupRequestNumber: true, scheduledDate: true, pickupSlot: true, pickupType: true } },
           },
         },
       },
@@ -170,7 +183,9 @@ export const getMyRiderDashboard = async (req, res) => {
       include: {
         items: { include: { product: { select: { title: true, images: true } } } },
         deliveryAttempts: { orderBy: { attemptNumber: 'desc' } },
-        runsheet: { select: { runsheetNumber: true, status: true } },
+        runsheet: { select: { runsheetNumber: true, runsheetType: true, status: true } },
+        returnRequest: { select: { id: true, reason: true, status: true, images: true, qcStatus: true } },
+        pickupRequest: { select: { id: true, pickupRequestNumber: true, scheduledDate: true, pickupSlot: true, pickupType: true } },
       },
       orderBy: { updatedAt: 'desc' },
     });
@@ -179,12 +194,13 @@ export const getMyRiderDashboard = async (req, res) => {
       where: {
         assignedDriverId: profileId,
         isDeleted: false,
-        status: { in: ['DELIVERED', 'RTO_INITIATED', 'RETURNED_TO_WAREHOUSE'] },
+        status: { in: ['DELIVERED', 'IN_TRANSIT_RETURN', 'QC_REJECTED', 'RTO_INITIATED', 'RETURNED_TO_WAREHOUSE'] },
       },
       take: 25,
       orderBy: { updatedAt: 'desc' },
       include: {
         proofOfDelivery: true,
+        returnRequest: { select: { id: true, reason: true, status: true, qcStatus: true } },
       },
     });
 
@@ -310,6 +326,112 @@ export const failParcelFromRiderController = async (req, res) => {
     });
   } catch (error) {
     return res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/v1/logistics/rider/reverse-pickup/:shipmentId/qc
+ * Rider submits doorstep reverse pickup QC (PASS with OTP + checklist + photos OR REJECT with reason)
+ */
+export const submitReversePickupQcController = async (req, res) => {
+  try {
+    const shipmentId = req.params.shipmentId || req.params.id;
+    const {
+      otp,
+      decision,
+      qcChecklist,
+      qcPhotos,
+      qcNotes,
+      rejectionReason,
+      geoLocation,
+      latitude,
+      longitude,
+    } = req.body || {};
+
+    const result = await submitRiderReversePickupQc({
+      riderProfile: req.user,
+      shipmentId,
+      otp,
+      decision,
+      qcChecklist,
+      qcPhotos,
+      qcNotes,
+      rejectionReason,
+      geoLocation,
+      latitude,
+      longitude,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message:
+        result.decision === 'PASS'
+          ? 'Reverse pickup QC passed! Shipment is in transit back to hub.'
+          : 'Reverse pickup rejected at doorstep and reason logged.',
+      data: result,
+    });
+  } catch (error) {
+    return res.status(error?.statusCode || 400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * POST /api/v1/logistics/returns/:shipmentId/inbound-qc
+ * Hub/Warehouse Manager verifies returned parcel condition and updates warehouse stock
+ */
+export const completeInboundReturnQcController = async (req, res) => {
+  try {
+    const shipmentId = req.params.shipmentId || req.params.id;
+    const { condition, warehouseId, notes } = req.body || {};
+
+    const result = await completeInboundReturnQc({
+      shipmentId,
+      condition,
+      warehouseId,
+      notes,
+      verifiedBy: req.user?.email || req.user?.id || 'HUB_MANAGER',
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Inbound return QC completed (${result.condition}). Return marked eligible for refund.`,
+      data: result,
+    });
+  } catch (error) {
+    return res.status(error?.statusCode || 400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * POST /api/v1/logistics/returns/assign-runsheet
+ * Logistics/Hub Manager dispatches a reverse pickup shipment to a rider runsheet
+ */
+export const assignReverseRunsheetController = async (req, res) => {
+  try {
+    const { shipmentId, riderId, warehouseId, runsheetId } = req.body || {};
+    const result = await assignReverseShipmentToRider({
+      shipmentId,
+      riderId,
+      warehouseId,
+      runsheetId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Reverse pickup assigned to runsheet ${result.runsheet.runsheetNumber}.`,
+      data: result,
+    });
+  } catch (error) {
+    return res.status(error?.statusCode || 400).json({
+      success: false,
+      message: error.message,
+    });
   }
 };
 

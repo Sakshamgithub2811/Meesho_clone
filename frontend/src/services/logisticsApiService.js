@@ -87,6 +87,13 @@ export const logisticsApi = {
   deliverWithOtp: (shipmentId, payload) => request('post', `/rider/shipments/${shipmentId}/deliver`, { data: payload }),
   failDeliveryFromRider: (shipmentId, payload) => request('post', `/rider/shipments/${shipmentId}/ndr`, { data: payload }),
   initiateMaskedCall: (shipmentId) => request('post', `/rider/shipments/${shipmentId}/call`),
+  submitReversePickupQc: (shipmentId, payload) =>
+    request('post', `/rider/reverse-pickup/${shipmentId}/qc`, { data: payload }),
+
+  // Reverse Logistics Dispatch & Hub Inbound QC
+  assignReverseRunsheet: (payload) => request('post', '/returns/assign-runsheet', { data: payload }),
+  completeInboundReturnQc: (shipmentId, payload) =>
+    request('post', `/returns/${shipmentId}/inbound-qc`, { data: payload }),
 
   // Public Buyer Live Tracking (Unauthenticated)
   publicTrackByAwb: async (awb, phoneLast4) => {

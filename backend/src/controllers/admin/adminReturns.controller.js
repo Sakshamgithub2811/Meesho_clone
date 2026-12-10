@@ -1,6 +1,7 @@
 import prisma from '../../config/prisma.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import { formatSpfClaimRecord, summarizeSpfClaims } from '../../utils/storeAudit.util.js';
+import { createReversePickupForReturn } from '../../services/logistics/reverseLogistics.service.js';
 
 /**
  * 1. GET ALL RETURN REQUESTS FOR ADMIN (With Filters, Search & Summary KPIs)
@@ -229,7 +230,8 @@ export const updateReturnStatus = async (req, res) => {
       const updatedReturn = await tx.returnRequest.update({
         where: { id },
         data: {
-          status: lowerStatus
+          status: lowerStatus,
+          ...(adminNotes !== undefined ? { adminNotes } : {}),
         },
         include: {
           order: {
@@ -242,6 +244,8 @@ export const updateReturnStatus = async (req, res) => {
           }
         }
       });
+
+      let reversePickup = null;
 
       // B. Synchronize Order status based on return state
       if (updatedReturn.orderId) {
@@ -309,6 +313,20 @@ export const updateReturnStatus = async (req, res) => {
               orderStatus: lowerStatus === 'picked_up' ? 'RETURNED' : 'RETURN_REQUESTED'
             }
           });
+
+          if (lowerStatus === 'approved') {
+            reversePickup = await createReversePickupForReturn(
+              {
+                returnRequestId: id,
+                warehouseId: req.body?.warehouseId,
+                partnerId: req.body?.partnerId,
+                scheduledDate: req.body?.scheduledDate,
+                pickupSlot: req.body?.pickupSlot,
+                riderId: req.body?.riderId,
+              },
+              tx
+            );
+          }
         } else if (lowerStatus === 'rejected') {
           // Notify customer of rejection
           const customerId = updatedReturn.order?.userId;
@@ -326,8 +344,8 @@ export const updateReturnStatus = async (req, res) => {
         }
       }
 
-      return updatedReturn;
-    });
+      return { updatedReturn, reversePickup };
+    }, { isolationLevel: 'Serializable', maxWait: 10000, timeout: 20000 });
 
     // Audit log
     await logAdminAction({
@@ -344,9 +362,16 @@ export const updateReturnStatus = async (req, res) => {
       message: lowerStatus === 'refunded'
         ? 'Return request approved and refund amount credited to customer wallet successfully!'
         : `Return request marked as ${lowerStatus}`,
-      returnRequest: result
+      returnRequest: result.updatedReturn,
+      ...(result.reversePickup ? { reversePickup: result.reversePickup } : {}),
     });
   } catch (error) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
     console.error('Error updating return status:', error);
     return res.status(500).json({
       success: false,
