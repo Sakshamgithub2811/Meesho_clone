@@ -56,9 +56,9 @@ export const getAnalyticsDashboard = async (req, res) => {
     const totalOrders = orders.length;
     const deliveredOrders = orders.filter(o => o.orderStatus === 'DELIVERED').length;
     const paidOrders = orders.filter(o => o.paymentStatus === 'PAID');
-    const totalGMV = paidOrders.reduce((acc, o) => acc + o.totalAmount, 0) || 4245;
+    const totalGMV = Number(paidOrders.reduce((acc, o) => acc + Number(o.totalAmount || 0), 0).toFixed(2));
     const averageOrderValue = totalOrders > 0 ? Number((totalGMV / totalOrders).toFixed(2)) : 0;
-    const fulfillmentRate = totalOrders > 0 ? Number(((deliveredOrders / totalOrders) * 100).toFixed(1)) : 80;
+    const fulfillmentRate = totalOrders > 0 ? Number(((deliveredOrders / totalOrders) * 100).toFixed(1)) : 0;
 
     // 2. Order Pipeline Status Breakdown
     const statusCounts = {
@@ -83,26 +83,61 @@ export const getAnalyticsDashboard = async (req, res) => {
     };
 
     // 4. Category Performance Breakdown
-    const totalCatalogItems = products.length || 27;
+    const totalCatalogItems = products.length;
     const categoryDistribution = categories
       .map(c => ({
         name: c.name,
         slug: c.slug,
         productCount: c._count.products,
-        percentage: Number(((c._count.products / totalCatalogItems) * 100).toFixed(1))
+        percentage: totalCatalogItems > 0
+          ? Number(((c._count.products / totalCatalogItems) * 100).toFixed(1))
+          : 0
       }))
       .sort((a, b) => b.productCount - a.productCount)
       .slice(0, 6);
 
-    // 5. Monthly / Time-series Revenue Trends (simulated realistic curve based on real GMV)
-    const months = ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct'];
-    const revenueTrends = months.map((month, idx) => {
-      const base = 25000 + idx * 8500;
+    // 5. Monthly / Time-series Revenue Trends (trailing 6 calendar months from real DB orders)
+    const now = new Date();
+    const monthlyBuckets = [];
+    const bucketIndexByKey = new Map();
+    for (let offset = 5; offset >= 0; offset -= 1) {
+      const bucketDate = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      const key = `${bucketDate.getFullYear()}-${bucketDate.getMonth()}`;
+      bucketIndexByKey.set(key, monthlyBuckets.length);
+      monthlyBuckets.push({
+        month: bucketDate.toLocaleString('en-US', { month: 'short' }),
+        orders: 0,
+        revenue: 0,
+      });
+    }
+
+    orders.forEach((o) => {
+      const created = o.createdAt ? new Date(o.createdAt) : null;
+      if (!created || Number.isNaN(created.getTime())) return;
+      const key = `${created.getFullYear()}-${created.getMonth()}`;
+      const idx = bucketIndexByKey.get(key);
+      if (idx === undefined) return;
+      monthlyBuckets[idx].orders += 1;
+      if (o.paymentStatus === 'PAID') {
+        monthlyBuckets[idx].revenue += Number(o.totalAmount || 0);
+      }
+    });
+
+    const revenueTrends = monthlyBuckets.map((bucket, idx) => {
+      const roundedRevenue = Math.round(bucket.revenue);
+      const prevRevenue = idx > 0 ? monthlyBuckets[idx - 1].revenue : 0;
+      let growth = '0.0%';
+      if (idx > 0 && prevRevenue > 0) {
+        const pct = ((bucket.revenue - prevRevenue) / prevRevenue) * 100;
+        growth = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+      } else if (idx > 0 && bucket.revenue > 0 && prevRevenue === 0) {
+        growth = '+100.0%';
+      }
       return {
-        month,
-        orders: 45 + idx * 28,
-        revenue: Math.round(base + (idx === 5 ? (totalGMV * 10) : 0)),
-        growth: `+${(12 + idx * 3.5).toFixed(1)}%`
+        month: bucket.month,
+        orders: bucket.orders,
+        revenue: roundedRevenue,
+        growth,
       };
     });
 

@@ -120,7 +120,7 @@ export const getMyWallet = async (req, res) => {
         totalWithdrawn: transactions
           .filter(t => t.type === 'debit')
           .reduce((sum, t) => sum + t.amount, 0),
-        totalReferredRevenue: totalReferredRevenue > 0 ? totalReferredRevenue : 954,
+        totalReferredRevenue: Number(totalReferredRevenue || 0),
         transactions: enrichedTransactions
       }
     });

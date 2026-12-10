@@ -562,9 +562,9 @@ export const affiliateLogin = async (req, res) => {
       totalCommission: walletBalance,
       pendingCommission: pendingCommission,
       withdrawnAmount: 0,
-      clicks: Math.max(totalOrdersCount * 3, totalOrdersCount),
+      clicks: 0,
       convertedOrders: totalOrdersCount,
-      conversionRate: totalOrdersCount > 0 ? '33.3%' : '0%',
+      conversionRate: '0.0%',
     };
 
     const token = await generateFirebaseToken(profile.id, {
@@ -752,7 +752,8 @@ export const getAffiliateStats = async (req, res) => {
           withdrawnAmount: 0,
           clicks: 0,
           convertedOrders: 0,
-          conversionRate: '0%',
+          totalReferredRevenue: 0,
+          conversionRate: '0.0%',
           recentOrders: [],
           kycStatus: 'NOT_SUBMITTED',
           walletBalance: 0
@@ -787,21 +788,20 @@ export const getAffiliateStats = async (req, res) => {
     // Look up real referred order total revenue from DB
     const orderIds = affiliateTransactions.map(t => t.orderId).filter(Boolean);
     let referredRevenue = 0;
+    let orderAmountMap = new Map();
     if (orderIds.length > 0) {
       const orders = await prisma.order.findMany({
         where: { id: { in: orderIds } },
-        select: { totalAmount: true }
+        select: { id: true, totalAmount: true }
       });
+      orderAmountMap = new Map(orders.map(o => [o.id, Number(o.totalAmount || 0)]));
       referredRevenue = orders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
-    }
-    if (!referredRevenue && affiliateCommission > 0) {
-      referredRevenue = 954;
     }
 
     const formattedReferrals = (referrals || []).map(r => ({
       id: r.id,
       title: `Referral Commission (${r.code})`,
-      orderTotal: referredRevenue || 954,
+      orderTotal: 0,
       commission: r.rewardAmount,
       status: 'CONFIRMED',
       createdAt: r.createdAt
@@ -810,13 +810,17 @@ export const getAffiliateStats = async (req, res) => {
     const formattedAffiliateTxns = affiliateTransactions.map(t => ({
       id: t.orderId || t.id,
       title: t.description || 'Affiliate Referral Commission',
-      orderTotal: referredRevenue || 954,
+      orderTotal: t.orderId ? (orderAmountMap.get(t.orderId) || 0) : 0,
       commission: t.amount,
       status: 'COMPLETED',
       createdAt: t.createdAt
     }));
 
     const combinedRecentOrders = [...formattedAffiliateTxns, ...formattedReferrals];
+    const trackedClicks = 0;
+    const conversionRate = trackedClicks > 0
+      ? `${((affiliateOrdersCount / trackedClicks) * 100).toFixed(1)}%`
+      : '0.0%';
 
     return res.status(200).json({
       success: true,
@@ -824,10 +828,10 @@ export const getAffiliateStats = async (req, res) => {
         totalCommission: affiliateCommission,
         pendingCommission: pendingCommission,
         withdrawnAmount: withdrawnAmount,
-        clicks: affiliateOrdersCount * 3,
+        clicks: trackedClicks,
         convertedOrders: affiliateOrdersCount,
-        totalReferredRevenue: referredRevenue,
-        conversionRate: affiliateOrdersCount > 0 ? '33.3%' : '0%',
+        totalReferredRevenue: Number(referredRevenue || 0),
+        conversionRate,
         recentOrders: combinedRecentOrders,
         kycStatus: kycStatus,
         walletBalance: walletBalance

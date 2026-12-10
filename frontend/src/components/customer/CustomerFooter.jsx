@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { API_V1_BASE } from '../../config/apiConfig';
 
 export default function CustomerFooter({ onNavigate }) {
   const routerNavigate = useNavigate();
@@ -13,7 +14,9 @@ export default function CustomerFooter({ onNavigate }) {
   useEffect(() => {
     try {
       localStorage.removeItem('mshoppy_newsletter_code');
-    } catch (_) {}
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const showToast = (msg) => {
@@ -21,24 +24,29 @@ export default function CustomerFooter({ onNavigate }) {
     setTimeout(() => setToast(''), 3000);
   };
 
-  const handleSubscribe = (e) => {
+  const handleSubscribe = async (e) => {
     e?.preventDefault();
     const cleanEmail = (email || '').trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       showToast('Please enter a valid email address.');
       return;
     }
     setLoading(true);
     try {
-      const existing = JSON.parse(localStorage.getItem('mshoppy_newsletter_subscribers') || '[]');
-      if (!existing.includes(cleanEmail)) {
-        existing.push(cleanEmail);
-        localStorage.setItem('mshoppy_newsletter_subscribers', JSON.stringify(existing));
+      const response = await fetch(`${API_V1_BASE}/newsletter/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, source: 'WEB_FOOTER' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.success) {
+        showToast(data?.message || 'Unable to subscribe right now. Please try again.');
+        return;
       }
       setSubscribed(true);
-      showToast('🎉 Subscribed! Use code WELCOME10 for 10% off.');
-    } catch (_) {
-      setSubscribed(true);
+      showToast(`🎉 Subscribed! Use code ${data.promoCode || 'WELCOME10'} for 10% off.`);
+    } catch {
+      showToast('Network error while subscribing. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -50,7 +58,9 @@ export default function CustomerFooter({ onNavigate }) {
       setCopied(true);
       showToast('Code WELCOME10 copied to clipboard!');
       setTimeout(() => setCopied(false), 2000);
-    } catch (_) {}
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const handleNav = (path) => {
@@ -61,7 +71,9 @@ export default function CustomerFooter({ onNavigate }) {
     }
     try {
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (_) {}
+    } catch {
+      // ignore scroll errors
+    }
     if (typeof onNavigate === 'function') {
       onNavigate(path);
     } else {

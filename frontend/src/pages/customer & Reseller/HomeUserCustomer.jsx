@@ -63,7 +63,6 @@ const CURATED_OFFER_TILES = [
 
 export default function HomeUserCustomer() {
   const navigate = useNavigate();
-  const bannerRef = React.useRef(null);
   const searchContainerRef = React.useRef(null);
   const [activeSlide, setActiveSlide] = useState(0);
   const [isBannerPaused, setIsBannerPaused] = useState(false);
@@ -74,7 +73,9 @@ export default function HomeUserCustomer() {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (e) {}
+    } catch {
+      // ignore invalid cached banners
+    }
     return [];
   });
   const [searchQuery, setSearchQuery] = useState("");
@@ -96,39 +97,6 @@ export default function HomeUserCustomer() {
   const [sortBy, setSortBy] = useState('relevance');
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
   const [showAppDownloadModal, setShowAppDownloadModal] = useState(false);
-
-  // ── Newsletter Subscription State ──
-  const [newsletterEmail, setNewsletterEmail] = useState('');
-  const [newsletterSubscribed, setNewsletterSubscribed] = useState(() => {
-    try {
-      return Boolean(localStorage.getItem('mshoppy_newsletter_code'));
-    } catch (_) { return false; }
-  });
-  const [newsletterLoading, setNewsletterLoading] = useState(false);
-  const [copiedCoupon, setCopiedCoupon] = useState(false);
-
-  const handleSubscribeNewsletter = (e) => {
-    e?.preventDefault();
-    const cleanEmail = (newsletterEmail || '').trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      alert('Please enter a valid email address.');
-      return;
-    }
-    setNewsletterLoading(true);
-    try {
-      const existing = JSON.parse(localStorage.getItem('mshoppy_newsletter_subscribers') || '[]');
-      if (!existing.includes(cleanEmail)) {
-        existing.push(cleanEmail);
-        localStorage.setItem('mshoppy_newsletter_subscribers', JSON.stringify(existing));
-      }
-      localStorage.setItem('mshoppy_newsletter_code', 'WELCOME10');
-      setNewsletterSubscribed(true);
-    } catch (_) {
-      setNewsletterSubscribed(true);
-    } finally {
-      setNewsletterLoading(false);
-    }
-  };
 
   // Lock body scroll when App Download Modal is open
   useEffect(() => {
@@ -164,13 +132,11 @@ export default function HomeUserCustomer() {
 
   const brandCategoriesRef = useRef(null);
   const [canScrollBrandLeft, setCanScrollBrandLeft] = useState(false);
-  const [canScrollBrandRight, setCanScrollBrandRight] = useState(true);
 
   const checkBrandScroll = useCallback(() => {
     if (brandCategoriesRef.current) {
-      const { scrollLeft, scrollWidth, clientWidth } = brandCategoriesRef.current;
+      const { scrollLeft } = brandCategoriesRef.current;
       setCanScrollBrandLeft(scrollLeft > 20);
-      setCanScrollBrandRight(scrollLeft < scrollWidth - clientWidth - 20);
     }
   }, []);
 
@@ -203,14 +169,18 @@ export default function HomeUserCustomer() {
     try {
       const cached = JSON.parse(sessionStorage.getItem('mshoppy_cached_home_prods') || localStorage.getItem('mshoppy_cached_catalog_prods') || '[]');
       if (Array.isArray(cached) && cached.length > 0) return cached;
-    } catch (_) {}
+    } catch {
+      // ignore invalid cached products
+    }
     return [];
   });
   const [dbCategories, setDbCategories] = useState(() => {
     try {
       const cached = JSON.parse(sessionStorage.getItem('mshoppy_cached_cats') || '[]');
       if (Array.isArray(cached) && cached.length > 0) return cached;
-    } catch (_) {}
+    } catch {
+      // ignore invalid cached categories
+    }
     return [];
   });
   const [favorites, setFavorites] = useState([]);
@@ -244,7 +214,9 @@ export default function HomeUserCustomer() {
     try {
       const raw = localStorage.getItem('mshoppy_customer_user') || localStorage.getItem('mshoppy_reseller_user') || localStorage.getItem('mshoppy_affiliate_user') || localStorage.getItem('mshoppy_kyc_app');
       if (raw) return JSON.parse(raw);
-    } catch (_) {}
+    } catch {
+      // ignore invalid stored user JSON
+    }
     return currentUser || reduxUser || stored || null;
   }, [currentUser, reduxUser]);
 
@@ -273,7 +245,9 @@ export default function HomeUserCustomer() {
           return true;
         }
       }
-    } catch (_) {}
+    } catch {
+      // ignore invalid stored user JSON
+    }
     return false;
   }, []);
 
@@ -324,10 +298,12 @@ export default function HomeUserCustomer() {
   const loadingRef = useRef(true);
   const sentinelRef = useRef(null);
 
-  pageRef.current = page;
-  hasMoreRef.current = hasMore;
-  loadingMoreRef.current = loadingMore;
-  loadingRef.current = loading;
+  useEffect(() => {
+    pageRef.current = page;
+    hasMoreRef.current = hasMore;
+    loadingMoreRef.current = loadingMore;
+    loadingRef.current = loading;
+  }, [page, hasMore, loadingMore, loading]);
 
   useEffect(() => {
     const unsub = subscribeNotifications(() => {
@@ -366,11 +342,11 @@ export default function HomeUserCustomer() {
         if (isMounted) {
           if (bannersData && bannersData.length > 0) {
             setBanners(bannersData);
-            try { localStorage.setItem('mshoppy_cached_banners', JSON.stringify(bannersData)); } catch (_) {}
+            try { localStorage.setItem('mshoppy_cached_banners', JSON.stringify(bannersData)); } catch { /* ignore */ }
           }
           if (catsData && catsData.length > 0) {
             setDbCategories(catsData);
-            try { sessionStorage.setItem('mshoppy_cached_cats', JSON.stringify(catsData)); } catch (_) {}
+            try { sessionStorage.setItem('mshoppy_cached_cats', JSON.stringify(catsData)); } catch { /* ignore */ }
           }
           if (wishData) setFavorites(wishData.map(w => w.productId));
         }
@@ -423,7 +399,9 @@ export default function HomeUserCustomer() {
               if (!localStorage.getItem('mshoppy_cached_catalog_prods')) {
                 localStorage.setItem('mshoppy_cached_catalog_prods', JSON.stringify(loadedProds.slice(0, 24)));
               }
-            } catch (_) {}
+            } catch {
+              // ignore storage quota errors
+            }
           }
         }
       } catch (err) {
@@ -433,7 +411,6 @@ export default function HomeUserCustomer() {
       }
     }
 
-    setSelectedSubcat("All");
     fetchInitialProducts();
     return () => { isMounted = false; };
   }, [
@@ -445,7 +422,6 @@ export default function HomeUserCustomer() {
     sidebarFilters.priceRange,
     sidebarFilters.minRating,
     sidebarFilters.minDiscount,
-    sidebarFilters.mallOnly
   ]);
 
   // 3. Load Next Batch (Infinite Scroll)
@@ -505,7 +481,6 @@ export default function HomeUserCustomer() {
     sidebarFilters.priceRange,
     sidebarFilters.minRating,
     sidebarFilters.minDiscount,
-    sidebarFilters.mallOnly
   ]);
 
   // 4. Dual Sentinel (IntersectionObserver + Smooth Window Scroll Listener)
@@ -1124,7 +1099,7 @@ export default function HomeUserCustomer() {
             type="button"
             onClick={() => {
               setActiveReferralCode(null);
-              try { localStorage.setItem('mshoppy_referral_banner_dismissed', 'true'); } catch (_) {}
+              try { localStorage.setItem('mshoppy_referral_banner_dismissed', 'true'); } catch { /* ignore */ }
             }}
             className="text-white/80 hover:text-white text-xs font-bold px-2 py-0.5 cursor-pointer ml-2"
           >
@@ -1189,6 +1164,7 @@ export default function HomeUserCustomer() {
                   onClick={() => {
                     if (banner.targetCategory) {
                       setSelectedCategory(banner.targetCategory);
+                      setSelectedSubcat('All');
                     } else if (banner.targetUrl) {
                       navigate(banner.targetUrl);
                     }
@@ -1223,6 +1199,7 @@ export default function HomeUserCustomer() {
                         e.stopPropagation();
                         if (banner.targetCategory) {
                           setSelectedCategory(banner.targetCategory);
+                          setSelectedSubcat('All');
                         } else if (banner.targetUrl) {
                           navigate(banner.targetUrl);
                         }
@@ -1534,7 +1511,10 @@ export default function HomeUserCustomer() {
             {categoryChips.map((cat, idx) => (
               <div
                 key={idx} 
-                onClick={() => setSelectedCategory(cat.name)}
+                onClick={() => {
+                  setSelectedCategory(cat.name);
+                  setSelectedSubcat('All');
+                }}
                 className="flex flex-col items-center gap-2 cursor-pointer group flex-shrink-0"
               >
                 <div className={`w-16 h-16 rounded-2xl flex items-center justify-center transition-all ${

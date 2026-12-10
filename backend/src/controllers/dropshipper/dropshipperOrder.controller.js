@@ -399,7 +399,7 @@ export const pushBulkDropshipperOrders = async (req, res) => {
         productImg: fallbackProduct?.images?.[0] || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=150&auto=format&fit=crop&q=80',
         sku: shippingAddress.productSku,
         qty,
-        wholesaleCost: wholesale * qty,
+        wholesaleCost: baseWholesale * qty,
         customerPrice: selling,
         shippingFee: shipping,
         margin,

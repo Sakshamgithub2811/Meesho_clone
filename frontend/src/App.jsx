@@ -12,7 +12,6 @@ import AffiliateProgramPanel from './pages/Reseller Earnings & Wallets/Affiliate
 import PayoutSettings from './pages/Reseller Earnings & Wallets/PayoutSettings';
 import NotificationCenter from './pages/Reseller Earnings & Wallets/NotificationCenter';
 import LoginSignup from './pages/Reseller Earnings & Wallets/LoginSignup';
-import ResellEarn from './pages/Reseller Earnings & Wallets/ResellEarn';
 import EarningsDashboard1 from './pages/Reseller Earnings & Wallets/EarningsDashboard1';
 import ResellerWallet from './pages/Reseller Earnings & Wallets/ResellerWallet';
 import WithdrawEarnings from './pages/Reseller Earnings & Wallets/WithdrawEarnings';
@@ -35,8 +34,6 @@ import DropshipperLandingPage from './pages/dropshipper/DropshipperLandingPage';
 
 // Customer & Reseller Shopping Pages
 import HomeUserCustomer from './pages/customer & Reseller/HomeUserCustomer';
-import FlashSaleLandingPage from './pages/customer & Reseller/flash_sale_landing_page';
-import CuratedSpotlight from './pages/customer & Reseller/curated_spotlight';
 import SearchCategoriesExplorer from './pages/customer & Reseller/search_categories_explorer';
 import SearchResults from './pages/customer & Reseller/search_results';
 import SareesCategoryListing from './pages/customer & Reseller/sarees_category_listing';
@@ -48,7 +45,6 @@ import UserWishlist from './pages/customer & Reseller/user_wishlist';
 import ShoppingCart from './pages/customer & Reseller/shopping_cart';
 import CheckoutAddressSelection from './pages/customer & Reseller/checkout_address_selection';
 import CheckoutPayment from './pages/customer & Reseller/checkout_payment';
-import UserWebDashboard from './pages/customer & Reseller/user_web_dashboard';
 import UserWebDashboard1 from './pages/customer & Reseller/user_web_dashboard1';
 import CustomerOrders from './pages/customer & Reseller/CustomerOrders';
 import ReturnRequest from './pages/customer & Reseller/ReturnRequest';
@@ -76,7 +72,6 @@ import DriverReversePickup from './pages/delivery & driver logistics/driver_reve
 import SellerWebDashboard1 from './pages/supplier/seller-web-dashboard1';
 import CustomerOrderSupplierFulfilment from './pages/supplier/CustomerOrderSupplierFulfilment';
 import SupplierLogin from './pages/supplier/SupplierLogin';
-import SupplierRegister from './pages/supplier/SupplierRegister';
 import SupplierLandingPage from './pages/supplier/SupplierLandingPage';
 
 // Admin Panel & Auth Pages
@@ -229,20 +224,28 @@ function FloatingNavigator() {
   const location = useLocation();
   const groups = ['All', 'Dropshipper', 'Reseller & Shop', 'Shopping', 'Logistics', 'Supplier', 'Admin', 'Themes'];
 
+  const closeNavigator = React.useCallback(() => {
+    setIsOpen(false);
+    setSearchQuery('');
+  }, []);
+
   // Global keyboard shortcuts: Ctrl+K / Cmd+K to toggle, Esc to close
   React.useEffect(() => {
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setIsOpen((prev) => !prev);
+        setIsOpen((prev) => {
+          if (prev) setSearchQuery('');
+          return !prev;
+        });
       }
       if (e.key === 'Escape' && isOpen) {
-        setIsOpen(false);
+        closeNavigator();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen]);
+  }, [isOpen, closeNavigator]);
 
   // Open on custom event from bottom nav or buttons
   React.useEffect(() => {
@@ -257,8 +260,6 @@ function FloatingNavigator() {
       setTimeout(() => {
         searchInputRef.current?.focus();
       }, 100);
-    } else {
-      setSearchQuery('');
     }
   }, [isOpen]);
 
@@ -293,7 +294,7 @@ function FloatingNavigator() {
       {isOpen && (
         <div
           className="fixed inset-0 z-[999998] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-200"
-          onClick={() => setIsOpen(false)}
+          onClick={closeNavigator}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -322,7 +323,7 @@ function FloatingNavigator() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setIsOpen(false)}
+                  onClick={closeNavigator}
                   className="w-8 h-8 rounded-full bg-gray-900 hover:bg-gray-800 text-gray-400 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer transition-colors border border-gray-800"
                   aria-label="Close Screens Navigator"
                 >
@@ -428,7 +429,7 @@ function FloatingNavigator() {
                       type="button"
                       onClick={() => {
                         navigate(screen.path);
-                        setIsOpen(false);
+                        closeNavigator();
                       }}
                       className={`flex flex-col gap-0.5 p-2.5 rounded-xl text-left transition-all cursor-pointer border ${isActive
                         ? 'bg-gradient-to-r from-pink-600 to-rose-600 text-white shadow-lg shadow-pink-500/30 border-rose-400 scale-[1.02]'
@@ -520,7 +521,9 @@ function AppRoutes() {
       if (savedRef && savedRef.startsWith('KYC-')) {
         localStorage.removeItem('mshoppy_referral_code');
       }
-    } catch (e) {}
+    } catch {
+      // ignore referral localStorage errors
+    }
   }, [location.search]);
 
   // Helper navigate prop for legacy components expecting onNavigate/onBack
@@ -529,7 +532,6 @@ function AppRoutes() {
       // Customer
       'user-home': '/user-home',
       'user_home': '/user-home',
-      'userHome': '/user-home',
       userHome: '/user-home',
       reseller: '/reseller-home',
       home: '/user-home',
@@ -567,21 +569,17 @@ function AppRoutes() {
       '/user-profile': '/user-dashboard1?tab=profile',
       userProfile: '/user-dashboard1?tab=profile',
       user_profile: '/user-dashboard1?tab=profile',
-      profile: '/user-dashboard1?tab=profile',
       '/profile': '/user-dashboard1?tab=profile',
       'account-profile': '/user-dashboard1?tab=profile',
       '/account-profile': '/user-dashboard1?tab=profile',
       wallet: '/user-dashboard1?tab=wallet',
-      'wallet': '/user-dashboard1?tab=wallet',
       '/wallet': '/user-dashboard1?tab=wallet',
       'user-wallet': '/user-dashboard1?tab=wallet',
       '/user-wallet': '/user-dashboard1?tab=wallet',
       userWallet: '/user-dashboard1?tab=wallet',
-      orders: '/orders',
       'my-orders': '/orders',
       return_request: '/return-request',
       'return-request': '/return-request',
-      returns: '/orders',
 
       // Reseller & Fintech
       products: '/supplier-products',
@@ -721,8 +719,8 @@ function AppRoutes() {
       adminSupport: '/admin-panel',
       'admin-support': '/admin-panel',
       '/admin-support': '/admin-panel',
-      support: '/admin-panel',
-      '/support': '/admin-panel',
+      support: '/support-center',
+      '/support': '/support-center',
       admin_support: '/admin-panel',
       supportDesk: '/admin-panel',
       adminReturns: '/admin-panel',
@@ -1052,11 +1050,11 @@ function AppRoutes() {
           <Route path="/return-request" element={<ReturnRequest onNavigate={handleNav} onBack={handleBack} />} />
         </Route>
 
-        <Route path="/support-center" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/support" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/help" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} />} />
+        <Route path="/support-center" element={<SupportCenter onNavigate={handleNav} onBack={handleBack} onOpenChat={() => handleNav('/conversation')} />} />
+        <Route path="/support" element={<Navigate to="/support-center" replace />} />
+        <Route path="/help" element={<Navigate to="/support-center" replace />} />
         <Route path="/raise-a-ticket" element={<RaiseATicket onNavigate={handleNav} onBack={handleBack} />} />
-        <Route path="/raise-ticket" element={<RaiseATicket onNavigate={handleNav} onBack={handleBack} />} />
+        <Route path="/raise-ticket" element={<Navigate to="/raise-a-ticket" replace />} />
 
         {/* Logistics & Driver Fleet Routes (Protected) */}
         <Route
@@ -1223,14 +1221,6 @@ function AppRoutes() {
           path="/supplier-landing"
           element={<SupplierLandingPage onNavigate={handleNav} onBack={handleBack} />}
         />
-        <Route
-          path="/supplier-login"
-          element={<SupplierLogin onNavigate={handleNav} onBack={handleBack} />}
-        />
-        <Route
-          path="/supplier-register"
-          element={<SupplierRegister onNavigate={handleNav} onBack={handleBack} />}
-        />
 
         {/* Standalone Logistics Control Tower & Rider Mobile Portal (Protected) */}
         <Route
@@ -1264,7 +1254,6 @@ function AppRoutes() {
           <Route path="/admin-panel" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-panel1" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-support" element={<Navigate to="/admin" replace />} />
-          <Route path="/support" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-rot-rules" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-dropshipper-kyc" element={<Navigate to="/admin" replace />} />
           <Route path="/admin-kyc" element={<Navigate to="/admin" replace />} />
@@ -1275,11 +1264,6 @@ function AppRoutes() {
           <Route path="/admin-analytics" element={<Navigate to="/admin" replace />} />
           <Route path="/analytics" element={<Navigate to="/admin" replace />} />
         </Route>
-        <Route
-          path="/support-center"
-          element={<SupportCenter onNavigate={handleNav} onOpenChat={() => handleNav('/conversation')} />}
-        />
-        <Route path="/raise-ticket" element={<RaiseATicket onBack={handleBack} onNavigate={handleNav} />} />
 
         {/* Theme Variations Routes */}
         <Route path="/digital-curator" element={<TheDigitalCuratorEcosystem onNavigate={handleNav} />} />
