@@ -85,11 +85,13 @@ async function evaluateSupplierApproval(profile, prismaClient) {
 
 /**
  * Factory for Strict Supplier Authentication Middleware with injectable dependencies.
- * @param {{ authenticateRequest?: Function, prismaClient?: object, verifierOptions?: object }} [deps]
+ * @param {{ authenticateRequest?: Function, prismaClient?: object, verifierOptions?: object, allowQueryImpersonation?: boolean, requireGetMethod?: boolean }} [deps]
  */
 export function createSupplierAuthMiddleware(deps = {}) {
   const authenticateRequest = deps.authenticateRequest || authenticateRequestToken;
   const prismaClient = deps.prismaClient || prisma;
+  const allowQueryImpersonation = Boolean(deps.allowQueryImpersonation);
+  const requireGetMethod = Boolean(deps.requireGetMethod);
 
   /**
    * Strict Supplier Authentication Middleware
@@ -97,9 +99,16 @@ export function createSupplierAuthMiddleware(deps = {}) {
    */
   return async function verifySupplierMiddleware(req, res, next) {
     try {
+      if (requireGetMethod && String(req.method || '').toUpperCase() !== 'GET') {
+        return res.status(401).json({
+          success: false,
+          error: 'Unauthorized: Query-token SSE authentication is restricted to GET requests',
+        });
+      }
+
       const verified = await authenticateRequest(req, {
         allowAccessTokenHeader: true,
-        allowQueryToken: true,
+        allowQueryToken: false,
         ...(deps.verifierOptions || {}),
       });
 
@@ -147,9 +156,10 @@ export function createSupplierAuthMiddleware(deps = {}) {
       // Store-Scoped Switching for SUPPLIER_SUPER_ADMIN
       let scopedSupplierId = profile.parentSupplierId || profile.id;
       let impersonatedStore = null;
+      const isGetRequest = String(req.method || '').toUpperCase() === 'GET';
       const requestedImpersonateId =
         req.headers['x-impersonate-supplier-id'] ||
-        req.query?.supplierId ||
+        (allowQueryImpersonation && isGetRequest ? req.query?.supplierId : null) ||
         null;
 
       if (isSupplierSuperAdmin && requestedImpersonateId && String(requestedImpersonateId).trim()) {
@@ -201,6 +211,17 @@ export function createSupplierAuthMiddleware(deps = {}) {
 }
 
 export const verifySupplier = createSupplierAuthMiddleware();
+
+/**
+ * Dedicated SSE authentication middleware for GET /api/supplier/orders/live-stream.
+ * EventSource cannot set custom headers, so query-token and query-supplierId impersonation
+ * are permitted strictly on GET requests for this stream endpoint.
+ */
+export const verifySupplierSse = createSupplierAuthMiddleware({
+  verifierOptions: { allowQueryToken: true },
+  allowQueryImpersonation: true,
+  requireGetMethod: true,
+});
 
 /**
  * Strict Guard for Singleton SUPPLIER_SUPER_ADMIN Governance Endpoints

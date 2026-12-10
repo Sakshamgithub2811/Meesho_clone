@@ -5,6 +5,17 @@ import {
   sendAuthError,
 } from '../utils/tokenVerifier.util.js';
 
+const AUTH_PROFILE_SELECT = {
+  id: true,
+  email: true,
+  fullName: true,
+  phone: true,
+  avatarUrl: true,
+  role: true,
+  isActive: true,
+  isDeleted: true,
+};
+
 /**
  * Factory for authentication middleware with injectable dependencies for offline testing.
  * @param {{ authenticateRequest?: Function, prismaClient?: object, verifierOptions?: object }} [deps]
@@ -21,25 +32,30 @@ export function createAuthMiddleware(deps = {}) {
     try {
       const verified = await authenticateRequest(req, deps.verifierOptions);
 
-      const profile = await prismaClient.profile.findFirst({
-        where: {
-          OR: [
-            { id: verified.uid },
-            { id: verified.cleanUid },
-            ...(verified.email ? [{ email: verified.email.toLowerCase() }] : []),
-          ],
-        },
-        select: {
-          id: true,
-          email: true,
-          fullName: true,
-          phone: true,
-          avatarUrl: true,
-          role: true,
-          isActive: true,
-          isDeleted: true,
-        },
+      const candidateIds =
+        verified.cleanUid && verified.cleanUid !== verified.uid
+          ? [verified.uid, verified.cleanUid]
+          : [verified.uid];
+
+      let profile = await prismaClient.profile.findFirst({
+        where: { id: { in: candidateIds } },
+        select: AUTH_PROFILE_SELECT,
       });
+
+      // Fallback to email lookup ONLY when email is verified (server-signed JWT or email_verified Firebase token)
+      const isEmailTrusted = Boolean(
+        verified.email &&
+          (verified.authSource === 'jwt' || verified.claims?.email_verified === true)
+      );
+
+      if (!profile && isEmailTrusted) {
+        profile = await prismaClient.profile.findFirst({
+          where: {
+            email: { equals: verified.email.trim(), mode: 'insensitive' },
+          },
+          select: AUTH_PROFILE_SELECT,
+        });
+      }
 
       if (profile && (profile.isActive === false || profile.isDeleted === true)) {
         return res.status(403).json({

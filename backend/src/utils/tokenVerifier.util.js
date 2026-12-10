@@ -105,6 +105,11 @@ function extractVerifiedUid(claims) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function toCleanUid(uid) {
+  const stripped = uid.startsWith('firebase_') ? uid.slice('firebase_'.length) : uid;
+  return stripped.length > 0 ? stripped : uid;
+}
+
 /**
  * Sign a server-issued HS256 JWT using JWT_SECRET.
  * @param {object} payload
@@ -125,8 +130,19 @@ export function signServerToken(payload, options = {}) {
     throw new Error('Token payload must contain a non-empty uid or sub');
   }
 
+  let ttl = 3600;
+  if (options.expiresInSeconds !== undefined) {
+    if (
+      typeof options.expiresInSeconds !== 'number' ||
+      !Number.isFinite(options.expiresInSeconds) ||
+      options.expiresInSeconds <= 0
+    ) {
+      throw new Error('expiresInSeconds must be a positive finite number');
+    }
+    ttl = options.expiresInSeconds;
+  }
+
   const now = Math.floor(Date.now() / 1000);
-  const ttl = Number.isFinite(options.expiresInSeconds) ? options.expiresInSeconds : 3600;
   const claims = {
     ...payload,
     sub: payload.sub || uid,
@@ -183,13 +199,11 @@ function verifyServerHs256Jwt(token, secret) {
   }
 
   const now = Math.floor(Date.now() / 1000);
-  if (payload.exp !== undefined) {
-    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
-      throw new TokenVerificationError('Invalid token expiration claim');
-    }
-    if (now >= payload.exp) {
-      throw new TokenVerificationError('Token has expired', 'TOKEN_EXPIRED');
-    }
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    throw new TokenVerificationError('Token missing or invalid expiration claim');
+  }
+  if (now >= payload.exp) {
+    throw new TokenVerificationError('Token has expired', 'TOKEN_EXPIRED');
   }
   if (payload.nbf !== undefined) {
     if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf)) {
@@ -207,7 +221,7 @@ function verifyServerHs256Jwt(token, secret) {
 
   return {
     uid,
-    cleanUid: uid.startsWith('firebase_') ? uid.replace(/^firebase_/, '') : uid,
+    cleanUid: toCleanUid(uid),
     email: typeof payload.email === 'string' ? payload.email : null,
     name: typeof (payload.name || payload.fullName) === 'string' ? (payload.name || payload.fullName) : null,
     role: typeof payload.role === 'string' ? payload.role : null,
@@ -234,36 +248,43 @@ export async function verifyBearerToken(token, options = {}) {
   const fbAuth = resolveFirebaseAuth(options.firebaseAuth);
   const jwtSecret = resolveJwtSecret(options.jwtSecret);
 
-  if (fbAuth && typeof fbAuth.verifyIdToken === 'function') {
-    try {
-      const decoded = await fbAuth.verifyIdToken(trimmedToken);
-      const uid = extractVerifiedUid(decoded);
-      if (!uid) {
-        throw new TokenVerificationError('Verified Firebase token missing uid');
-      }
-      return {
-        uid,
-        cleanUid: uid.startsWith('firebase_') ? uid.replace(/^firebase_/, '') : uid,
-        email: typeof decoded.email === 'string' ? decoded.email : null,
-        name: typeof (decoded.name || decoded.fullName) === 'string' ? (decoded.name || decoded.fullName) : null,
-        role: typeof decoded.role === 'string' ? decoded.role : null,
-        authSource: 'firebase',
-        claims: decoded,
-      };
-    } catch (fbErr) {
-      if (!jwtSecret) {
-        throw new TokenVerificationError(
-          fbErr?.message || 'Unauthorized: Invalid Firebase ID Token',
-          'INVALID_FIREBASE_TOKEN'
-        );
-      }
-      // Only fall through to strict HS256 verification when JWT_SECRET is explicitly configured;
-      // RS256 Firebase tokens are still rejected because HS256 verification enforces header.alg === 'HS256'.
+  const parts = trimmedToken.split('.');
+  const parsedHeader = parts.length === 3 ? decodeBase64UrlJson(parts[0]) : null;
+
+  if (parsedHeader) {
+    if (!parsedHeader.alg || String(parsedHeader.alg).toLowerCase() === 'none') {
+      throw new TokenVerificationError('Unsupported or unsigned token algorithm');
+    }
+    if (parsedHeader.alg === 'HS256') {
+      return verifyServerHs256Jwt(trimmedToken, jwtSecret);
     }
   }
 
-  if (jwtSecret) {
-    return verifyServerHs256Jwt(trimmedToken, jwtSecret);
+  if (fbAuth && typeof fbAuth.verifyIdToken === 'function') {
+    let decoded;
+    try {
+      decoded = await fbAuth.verifyIdToken(trimmedToken);
+    } catch (fbErr) {
+      throw new TokenVerificationError(
+        fbErr?.message || 'Unauthorized: Invalid Firebase ID Token',
+        'INVALID_FIREBASE_TOKEN'
+      );
+    }
+
+    const uid = extractVerifiedUid(decoded);
+    if (!uid) {
+      throw new TokenVerificationError('Verified Firebase token missing uid');
+    }
+
+    return {
+      uid,
+      cleanUid: toCleanUid(uid),
+      email: typeof decoded.email === 'string' ? decoded.email : null,
+      name: typeof (decoded.name || decoded.fullName) === 'string' ? (decoded.name || decoded.fullName) : null,
+      role: typeof decoded.role === 'string' ? decoded.role : null,
+      authSource: 'firebase',
+      claims: decoded,
+    };
   }
 
   throw new TokenVerificationError(
@@ -288,7 +309,7 @@ export async function authenticateRequestToken(req, options = {}) {
 /**
  * Construct a least-privilege req.user object strictly from cryptographically verified claims
  * when a verified user does not yet have a PostgreSQL profile row.
- * Never defaults role to ADMIN.
+ * Never grants or infers privileged roles from token claims; always assigns 'CUSTOMER'.
  */
 export function buildVerifiedFallbackUser(verified, { useCleanUid = false, emailDomain = 'meesho.clone', defaultName = 'Meesho User' } = {}) {
   const id = useCleanUid ? verified.cleanUid : verified.uid;
@@ -297,10 +318,7 @@ export function buildVerifiedFallbackUser(verified, { useCleanUid = false, email
     uid: verified.uid,
     email: verified.email || `${id}@${emailDomain}`,
     fullName: verified.name || defaultName,
-    role:
-      verified.authSource === 'jwt'
-        ? String(verified.role || 'CUSTOMER').toUpperCase()
-        : 'CUSTOMER',
+    role: 'CUSTOMER',
     isActive: true,
   };
 }
@@ -319,7 +337,6 @@ export function sendAuthError(res, error, fallback401Message = 'Unauthorized: In
   return res.status(500).json({
     success: false,
     error: 'Authentication verification failed',
-    details: error?.message,
   });
 }
 

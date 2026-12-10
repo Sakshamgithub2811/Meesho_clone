@@ -56,6 +56,7 @@ import {
 import { uploadProductMedia, uploadSpfProofMedia } from '../middlewares/upload.middleware.js';
 import {
   verifySupplier,
+  verifySupplierSse,
   requireSupplierPermission,
   requireSupplierSuperAdmin,
 } from '../middlewares/supplierAuth.middleware.js';
@@ -75,7 +76,10 @@ const router = Router();
 // Public / Unauthenticated category read for suppliers and catalog picker
 router.get('/categories', getCategories);
 
-// Apply supplier authentication middleware to all protected supplier routes
+// SSE live stream route uses dedicated GET-only query-token middleware before standard REST auth
+router.get('/orders/live-stream', verifySupplierSse, streamSupplierOrders);
+
+// Apply supplier authentication middleware to all protected supplier REST routes
 router.use(verifySupplier);
 
 // Profile & KYC Management
@@ -111,7 +115,6 @@ router.delete('/products/:id', requireSupplierPermission('inventory'), deletePro
 router.post('/categories', requireSupplierPermission('add-product'), addCategory);
 
 // Orders & Fulfillment
-router.get('/orders/live-stream', streamSupplierOrders);
 router.get('/orders', requireSupplierPermission('orders'), getSupplierOrders);
 router.post('/orders/batch-shipping-labels', requireSupplierPermission('orders'), downloadBatchShippingLabels);
 router.get('/orders/batch-shipping-labels', requireSupplierPermission('orders'), downloadBatchShippingLabels);

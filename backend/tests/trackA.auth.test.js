@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { mock } from 'node:test';
 
 import admin from '../src/config/firebaseAdmin.js';
@@ -9,6 +12,7 @@ import { verifyAuth, authorizeRole } from '../src/middlewares/auth.middleware.js
 import { verifyFirebaseAuth, authorizeLogisticsRole } from '../src/middlewares/firebaseAuth.middleware.js';
 import {
   verifySupplier,
+  verifySupplierSse,
   requireSupplierSuperAdmin,
   requireSupplierPermission,
 } from '../src/middlewares/supplierAuth.middleware.js';
@@ -43,10 +47,9 @@ function createSignedHs256Jwt(payload, secret, header = { alg: 'HS256', typ: 'JW
   return `${signingInput}.${signature}`;
 }
 
-async function withMockedAuthEnv({ firebaseAuth = null, jwtSecret = undefined, profileFindFirst, profileFindUnique, queryRawUnsafe } = {}, fn) {
+async function withMockedAuthEnv({ firebaseAuth = null, jwtSecret = undefined, profileFindFirst, profileFindUnique } = {}, fn) {
   const prevJwtSecret = process.env.JWT_SECRET;
   const origProfile = prisma.profile;
-  const origQueryRawUnsafe = prisma.$queryRawUnsafe;
   const authMock = mock.method(admin, 'auth', () => firebaseAuth);
 
   if (jwtSecret === undefined) {
@@ -62,16 +65,11 @@ async function withMockedAuthEnv({ firebaseAuth = null, jwtSecret = undefined, p
     };
   }
 
-  if (queryRawUnsafe) {
-    prisma.$queryRawUnsafe = queryRawUnsafe;
-  }
-
   try {
     await fn();
   } finally {
     authMock.mock.restore();
     prisma.profile = origProfile;
-    prisma.$queryRawUnsafe = origQueryRawUnsafe;
     if (prevJwtSecret === undefined) {
       delete process.env.JWT_SECRET;
     } else {
@@ -459,7 +457,6 @@ test('verifySupplier: rejects raw UID strings >= 10 chars, prefixed tokens, and 
       firebaseAuth: null,
       jwtSecret: 'supplier-jwt-secret',
       profileFindUnique: async () => supplierProfile,
-      queryRawUnsafe: async () => [{ approvalStatus: 'APPROVED', rejectionReason: null }],
     },
     async () => {
       for (const badToken of [
@@ -567,7 +564,7 @@ test('verifySupplier: accepts verified Firebase ID token and HS256 JWT, attaches
     }
   );
 
-  // 2. Valid HS256 JWT via query token (SSE stream compatibility)
+  // 2. Query token on standard verifySupplier MUST be rejected (401); only verifySupplierSse on GET allows ?token=
   const validStaffJwt = createSignedHs256Jwt(
     { uid: 'sup_staff_1', exp: Math.floor(Date.now() / 1000) + 300 },
     secret
@@ -583,17 +580,42 @@ test('verifySupplier: accepts verified Firebase ID token and HS256 JWT, attaches
       },
     },
     async () => {
-      const req = { headers: {}, query: { token: validStaffJwt } };
-      const res = createMockRes();
-      let nextCalled = false;
+      const stdReq = { method: 'GET', headers: {}, query: { token: validStaffJwt } };
+      const stdRes = createMockRes();
+      let stdNextCalled = false;
 
-      await verifySupplier(req, res, () => {
-        nextCalled = true;
+      await verifySupplier(stdReq, stdRes, () => {
+        stdNextCalled = true;
       });
 
-      assert.equal(nextCalled, true);
-      assert.equal(req.supplier.id, 'sup_staff_1');
-      assert.equal(req.supplierId, 'sup_owner_1');
+      assert.equal(stdNextCalled, false, 'Standard verifySupplier must reject ?token= query parameter');
+      assert.equal(stdRes.statusCode, 401);
+      assert.equal(stdReq.supplier, undefined);
+
+      // SSE GET request with ?token= succeeds via verifySupplierSse
+      const sseReq = { method: 'GET', headers: {}, query: { token: validStaffJwt } };
+      const sseRes = createMockRes();
+      let sseNextCalled = false;
+
+      await verifySupplierSse(sseReq, sseRes, () => {
+        sseNextCalled = true;
+      });
+
+      assert.equal(sseNextCalled, true);
+      assert.equal(sseReq.supplier.id, 'sup_staff_1');
+      assert.equal(sseReq.supplierId, 'sup_owner_1');
+
+      // SSE POST request with ?token= MUST be rejected (401)
+      const ssePostReq = { method: 'POST', headers: {}, query: { token: validStaffJwt } };
+      const ssePostRes = createMockRes();
+      let ssePostNext = false;
+
+      await verifySupplierSse(ssePostReq, ssePostRes, () => {
+        ssePostNext = true;
+      });
+
+      assert.equal(ssePostNext, false);
+      assert.equal(ssePostRes.statusCode, 401);
     }
   );
 
@@ -746,9 +768,466 @@ test('tokenVerifier.util: rejects future nbf, non-numeric exp, and JWTs missing 
     /expiration/i
   );
 
-  const missingUidJwt = createSignedHs256Jwt({ email: 'nouid@example.com', role: 'ADMIN' }, secret);
+  const missingUidJwt = createSignedHs256Jwt({ email: 'nouid@example.com', role: 'ADMIN', exp: Math.floor(Date.now() / 1000) + 300 }, secret);
   await assert.rejects(
     () => verifyBearerToken(missingUidJwt, { firebaseAuth: null, jwtSecret: secret }),
     /subject/i
+  );
+
+  // Rejects HS256 token lacking exp claim
+  const noExpJwt = createSignedHs256Jwt({ uid: 'u1', role: 'CUSTOMER' }, secret);
+  await assert.rejects(
+    () => verifyBearerToken(noExpJwt, { firebaseAuth: null, jwtSecret: secret }),
+    /expiration/i
+  );
+});
+
+test('tokenVerifier.util: handles dual Firebase + JWT_SECRET dispatch, cleanUid guard, signServerToken validation, and safe 500 error output', async () => {
+  const {
+    verifyBearerToken,
+    signServerToken,
+    buildVerifiedFallbackUser,
+    sendAuthError,
+  } = await import('../src/utils/tokenVerifier.util.js');
+
+  const secret = 'dual-dispatch-jwt-secret';
+  let fbCalled = 0;
+  const mockFbAuth = {
+    verifyIdToken: async (tok) => {
+      fbCalled += 1;
+      if (tok.startsWith('eyJ')) {
+        throw new Error('Firebase ID token has expired');
+      }
+      return { uid: 'firebase_' };
+    },
+  };
+
+  // 1. Valid HS256 JWT succeeds without invoking Firebase verifyIdToken
+  const hs256 = signServerToken({ uid: 'jwt_user_1', role: 'ADMIN' }, { jwtSecret: secret, expiresInSeconds: 120 });
+  const verifiedHs = await verifyBearerToken(hs256, { firebaseAuth: mockFbAuth, jwtSecret: secret });
+  assert.equal(verifiedHs.uid, 'jwt_user_1');
+  assert.equal(verifiedHs.authSource, 'jwt');
+  assert.equal(fbCalled, 0, 'HS256 token should not call Firebase verifyIdToken');
+
+  // 2. Expired/forged Firebase RS256 token preserves Firebase error and rejects even when jwtSecret is set
+  const rs256Token = `${base64UrlJson({ alg: 'RS256', typ: 'JWT', kid: 'k1' })}.${base64UrlJson({ sub: 'fb1' })}.sig`;
+  await assert.rejects(
+    () => verifyBearerToken(rs256Token, { firebaseAuth: mockFbAuth, jwtSecret: secret }),
+    /Firebase ID token has expired/i
+  );
+  assert.equal(fbCalled, 1);
+
+  // 3. cleanUid guard: stripping 'firebase_' from 'firebase_' does not produce empty string
+  const verifiedEdgeUid = await verifyBearerToken('opaque_fb_tok', { firebaseAuth: mockFbAuth, jwtSecret: secret });
+  assert.equal(verifiedEdgeUid.cleanUid, 'firebase_');
+
+  // 4. signServerToken validates positive finite expiresInSeconds
+  assert.throws(() => signServerToken({ uid: 'u1' }, { jwtSecret: secret, expiresInSeconds: 0 }), /positive finite/i);
+  assert.throws(() => signServerToken({ uid: 'u1' }, { jwtSecret: secret, expiresInSeconds: -5 }), /positive finite/i);
+  assert.throws(() => signServerToken({ uid: 'u1' }, { jwtSecret: secret, expiresInSeconds: NaN }), /positive finite/i);
+
+  // 5. buildVerifiedFallbackUser always assigns 'CUSTOMER' regardless of authSource
+  const jwtFallback = buildVerifiedFallbackUser({
+    uid: 'u_jwt',
+    cleanUid: 'u_jwt',
+    email: 'a@b.com',
+    name: 'Jwt User',
+    role: 'ADMIN',
+    authSource: 'jwt',
+  });
+  assert.equal(jwtFallback.role, 'CUSTOMER');
+
+  // 6. sendAuthError does not leak internal error message in 500 body
+  const errRes = createMockRes();
+  sendAuthError(errRes, new Error('ECONNREFUSED postgresql://internal:5432/db'));
+  assert.equal(errRes.statusCode, 500);
+  assert.equal(errRes.body.success, false);
+  assert.equal(errRes.body.error, 'Authentication verification failed');
+  assert.equal(errRes.body.details, undefined);
+});
+
+test('verifyAuth & verifyFirebaseAuth: missing DB profile with privileged HS256 JWT role resolves strictly to CUSTOMER, blocks deleted/deactivated accounts', async () => {
+  const secret = 'least-privilege-secret';
+  const adminRoleJwt = createSignedHs256Jwt(
+    { uid: 'unregistered_1', email: 'ghost@example.com', role: 'ADMIN', exp: Math.floor(Date.now() / 1000) + 300 },
+    secret
+  );
+  const logisticsRoleJwt = createSignedHs256Jwt(
+    { uid: 'unregistered_2', email: 'ghost2@example.com', role: 'LOGISTICS_MANAGER', exp: Math.floor(Date.now() / 1000) + 300 },
+    secret
+  );
+
+  // 1. verifyAuth with null DB profile -> role MUST be CUSTOMER (never ADMIN)
+  await withMockedAuthEnv(
+    { firebaseAuth: null, jwtSecret: secret, profileFindFirst: async () => null },
+    async () => {
+      const req = { headers: { authorization: `Bearer ${adminRoleJwt}` } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await verifyAuth(req, res, () => {
+        nextCalled = true;
+      });
+      assert.equal(nextCalled, true);
+      assert.equal(req.user.role, 'CUSTOMER');
+    }
+  );
+
+  // 2. verifyFirebaseAuth with null DB profile -> role MUST be CUSTOMER (never ADMIN/LOGISTICS_MANAGER)
+  await withMockedAuthEnv(
+    { firebaseAuth: null, jwtSecret: secret, profileFindUnique: async () => null },
+    async () => {
+      const req = { headers: { authorization: `Bearer ${logisticsRoleJwt}` } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await verifyFirebaseAuth(req, res, () => {
+        nextCalled = true;
+      });
+      assert.equal(nextCalled, true);
+      assert.equal(req.user.role, 'CUSTOMER');
+    }
+  );
+
+  // 3. verifyAuth rejects isDeleted: true with 403
+  await withMockedAuthEnv(
+    {
+      firebaseAuth: null,
+      jwtSecret: secret,
+      profileFindFirst: async () => ({ id: 'unregistered_1', role: 'CUSTOMER', isActive: true, isDeleted: true }),
+    },
+    async () => {
+      const req = { headers: { authorization: `Bearer ${adminRoleJwt}` } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await verifyAuth(req, res, () => {
+        nextCalled = true;
+      });
+      assert.equal(nextCalled, false);
+      assert.equal(res.statusCode, 403);
+      assert.equal(req.user, undefined);
+    }
+  );
+
+  // 4. verifyFirebaseAuth rejects isActive: false and isDeleted: true with 403
+  for (const flags of [
+    { isActive: false, isDeleted: false },
+    { isActive: true, isDeleted: true },
+  ]) {
+    await withMockedAuthEnv(
+      {
+        firebaseAuth: null,
+        jwtSecret: secret,
+        profileFindUnique: async () => ({ id: 'unregistered_2', role: 'DRIVER', ...flags }),
+      },
+      async () => {
+        const req = { headers: { authorization: `Bearer ${logisticsRoleJwt}` } };
+        const res = createMockRes();
+        let nextCalled = false;
+        await verifyFirebaseAuth(req, res, () => {
+          nextCalled = true;
+        });
+        assert.equal(nextCalled, false);
+        assert.equal(res.statusCode, 403);
+        assert.equal(req.user, undefined);
+      }
+    );
+  }
+});
+
+test('verifyAuth: deterministic ID lookup precedes email fallback and rejects unverified Firebase email matching', async () => {
+  const secret = 'email-lookup-test-secret';
+  const queriesSeen = [];
+
+  // 1. Unverified Firebase email (email_verified missing/false) MUST NOT trigger email fallback
+  await withMockedAuthEnv(
+    {
+      firebaseAuth: {
+        verifyIdToken: async () => ({
+          uid: 'attacker_uid',
+          email: 'victim-admin@example.com',
+          email_verified: false,
+        }),
+      },
+      profileFindFirst: async (args) => {
+        queriesSeen.push(args.where);
+        if (args.where?.email) {
+          return { id: 'victim_admin', email: 'victim-admin@example.com', role: 'ADMIN', isActive: true };
+        }
+        return null;
+      },
+    },
+    async () => {
+      const req = { headers: { authorization: 'Bearer unverified_email_fb_tok' } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await verifyAuth(req, res, () => {
+        nextCalled = true;
+      });
+      assert.equal(nextCalled, true);
+      assert.equal(req.user.id, 'attacker_uid');
+      assert.equal(req.user.role, 'CUSTOMER');
+      assert.equal(queriesSeen.length, 1, 'Must only query by ID when Firebase email is unverified');
+      assert.deepEqual(queriesSeen[0], { id: { in: ['attacker_uid'] } });
+    }
+  );
+
+  // 2. Verified Firebase email (email_verified: true) falls back to case-insensitive email match when ID not found
+  queriesSeen.length = 0;
+  await withMockedAuthEnv(
+    {
+      firebaseAuth: {
+        verifyIdToken: async () => ({
+          uid: 'firebase_new_uid',
+          email: 'Verified.Admin@Example.com',
+          email_verified: true,
+        }),
+      },
+      profileFindFirst: async (args) => {
+        queriesSeen.push(args.where);
+        if (args.where?.email) {
+          return { id: 'existing_admin_id', email: 'verified.admin@example.com', role: 'ADMIN', isActive: true, isDeleted: false };
+        }
+        return null;
+      },
+    },
+    async () => {
+      const req = { headers: { authorization: 'Bearer verified_email_fb_tok' } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await verifyAuth(req, res, () => {
+        nextCalled = true;
+      });
+      assert.equal(nextCalled, true);
+      assert.equal(req.user.id, 'existing_admin_id');
+      assert.equal(req.user.role, 'ADMIN');
+      assert.equal(queriesSeen.length, 2);
+      assert.deepEqual(queriesSeen[0], { id: { in: ['firebase_new_uid', 'new_uid'] } });
+      assert.deepEqual(queriesSeen[1], { email: { equals: 'Verified.Admin@Example.com', mode: 'insensitive' } });
+    }
+  );
+
+  // 3. Server-signed HS256 JWT also permits deterministic email fallback when ID lookup misses
+  queriesSeen.length = 0;
+  const jwt = createSignedHs256Jwt(
+    { uid: 'jwt_alias_id', email: 'User@Example.com', exp: Math.floor(Date.now() / 1000) + 300 },
+    secret
+  );
+  await withMockedAuthEnv(
+    {
+      firebaseAuth: null,
+      jwtSecret: secret,
+      profileFindFirst: async (args) => {
+        queriesSeen.push(args.where);
+        if (args.where?.email) {
+          return { id: 'real_user_id', email: 'user@example.com', role: 'RESELLER', isActive: true, isDeleted: false };
+        }
+        return null;
+      },
+    },
+    async () => {
+      const req = { headers: { authorization: `Bearer ${jwt}` } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await verifyAuth(req, res, () => {
+        nextCalled = true;
+      });
+      assert.equal(nextCalled, true);
+      assert.equal(req.user.id, 'real_user_id');
+      assert.equal(req.user.role, 'RESELLER');
+      assert.equal(queriesSeen.length, 2);
+    }
+  );
+});
+
+test('verifySupplier & verifySupplierSse: impersonation isolation, parent owner gates, and SSE route mounting', async () => {
+  const secret = 'supplier-isolation-secret';
+  const ownerProfile = {
+    id: 'sup_owner_own',
+    email: 'own@store.com',
+    fullName: 'Owner',
+    storeName: 'Own Store',
+    phone: '9111111111',
+    role: 'SUPPLIER',
+    supplierRole: 'OWNER',
+    permissions: [],
+    parentSupplierId: null,
+    approvalStatus: 'APPROVED',
+    rejectionReason: null,
+    isActive: true,
+    isDeleted: false,
+  };
+  const staffProfile = {
+    ...ownerProfile,
+    id: 'sup_staff_own',
+    supplierRole: 'CATALOG_STAFF',
+    parentSupplierId: 'sup_owner_own',
+  };
+  const superAdminProfile = {
+    ...ownerProfile,
+    id: 'sup_super_admin',
+    supplierRole: 'SUPPLIER_SUPER_ADMIN',
+  };
+
+  // 1. Non-SUPPLIER_SUPER_ADMIN sending x-impersonate-supplier-id or ?supplierId stays bound to own store
+  for (const [label, profile, tokenUid] of [
+    ['OWNER', ownerProfile, 'sup_owner_own'],
+    ['CATALOG_STAFF', staffProfile, 'sup_staff_own'],
+  ]) {
+    const tok = createSignedHs256Jwt({ uid: tokenUid, exp: Math.floor(Date.now() / 1000) + 300 }, secret);
+    await withMockedAuthEnv(
+      {
+        firebaseAuth: null,
+        jwtSecret: secret,
+        profileFindUnique: async ({ where }) => (where.id === tokenUid ? profile : ownerProfile),
+        profileFindFirst: async () => {
+          throw new Error(`profileFindFirst must not run impersonation lookup for ${label}`);
+        },
+      },
+      async () => {
+        const req = {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${tok}`,
+            'x-impersonate-supplier-id': 'victim_store_99',
+          },
+          query: { supplierId: 'victim_store_99' },
+        };
+        const res = createMockRes();
+        let nextCalled = false;
+        await verifySupplier(req, res, () => {
+          nextCalled = true;
+        });
+        assert.equal(nextCalled, true);
+        assert.equal(req.supplierId, 'sup_owner_own', `${label} must remain scoped to own store`);
+        assert.equal(req.impersonatedStoreId, null);
+      }
+    );
+  }
+
+  // 2. SUPPLIER_SUPER_ADMIN trying to impersonate another SUPPLIER_SUPER_ADMIN or missing store -> 404
+  const superTok = createSignedHs256Jwt({ uid: 'sup_super_admin', exp: Math.floor(Date.now() / 1000) + 300 }, secret);
+  for (const targetResult of [
+    null,
+    { id: 'sup_super_admin_2', supplierRole: 'SUPPLIER_SUPER_ADMIN', isActive: true },
+  ]) {
+    await withMockedAuthEnv(
+      {
+        firebaseAuth: null,
+        jwtSecret: secret,
+        profileFindUnique: async () => superAdminProfile,
+        profileFindFirst: async () => targetResult,
+      },
+      async () => {
+        const req = {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${superTok}`,
+            'x-impersonate-supplier-id': 'other_id',
+          },
+          query: {},
+        };
+        const res = createMockRes();
+        let nextCalled = false;
+        await verifySupplier(req, res, () => {
+          nextCalled = true;
+        });
+        assert.equal(nextCalled, false);
+        assert.equal(res.statusCode, 404);
+      }
+    );
+  }
+
+  // 3. Standard verifySupplier ignores ?supplierId even for SUPPLIER_SUPER_ADMIN, whereas verifySupplierSse GET honors ?supplierId
+  await withMockedAuthEnv(
+    {
+      firebaseAuth: null,
+      jwtSecret: secret,
+      profileFindUnique: async () => superAdminProfile,
+      profileFindFirst: async () => ({
+        id: 'sup_target_sse',
+        fullName: 'Target',
+        storeName: 'Target SSE',
+        email: 't@s.com',
+        supplierRole: 'OWNER',
+        isActive: true,
+      }),
+    },
+    async () => {
+      const restReq = {
+        method: 'GET',
+        headers: { authorization: `Bearer ${superTok}` },
+        query: { supplierId: 'sup_target_sse' },
+      };
+      const restRes = createMockRes();
+      let restNext = false;
+      await verifySupplier(restReq, restRes, () => {
+        restNext = true;
+      });
+      assert.equal(restNext, true);
+      assert.equal(restReq.supplierId, 'sup_super_admin', 'Standard REST verifySupplier must ignore ?supplierId');
+      assert.equal(restReq.impersonatedStoreId, null);
+
+      const sseReq = {
+        method: 'GET',
+        headers: {},
+        query: { token: superTok, supplierId: 'sup_target_sse' },
+      };
+      const sseRes = createMockRes();
+      let sseNext = false;
+      await verifySupplierSse(sseReq, sseRes, () => {
+        sseNext = true;
+      });
+      assert.equal(sseNext, true);
+      assert.equal(sseReq.supplierId, 'sup_target_sse');
+      assert.equal(sseReq.impersonatedStoreId, 'sup_target_sse');
+    }
+  );
+
+  // 4. Staff rejected with 403 when parentSupplierId owner is PENDING, REJECTED, isActive: false, or isDeleted: true
+  const staffTok = createSignedHs256Jwt({ uid: 'sup_staff_own', exp: Math.floor(Date.now() / 1000) + 300 }, secret);
+  for (const parentVariant of [
+    { approvalStatus: 'PENDING' },
+    { approvalStatus: 'REJECTED', rejectionReason: 'Docs invalid' },
+    { isActive: false },
+    { isDeleted: true },
+  ]) {
+    await withMockedAuthEnv(
+      {
+        firebaseAuth: null,
+        jwtSecret: secret,
+        profileFindUnique: async ({ where }) => {
+          if (where.id === 'sup_staff_own') return staffProfile;
+          if (where.id === 'sup_owner_own') return { ...ownerProfile, ...parentVariant };
+          return null;
+        },
+      },
+      async () => {
+        const req = { method: 'GET', headers: { authorization: `Bearer ${staffTok}` }, query: {} };
+        const res = createMockRes();
+        let nextCalled = false;
+        await verifySupplier(req, res, () => {
+          nextCalled = true;
+        });
+        assert.equal(nextCalled, false);
+        assert.equal(res.statusCode, 403);
+      }
+    );
+  }
+
+  // 5. Verify supplier.routes.js mounts GET /orders/live-stream with verifySupplierSse before router.use(verifySupplier)
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const supplierRoutesSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/routes/supplier.routes.js'),
+    'utf8'
+  );
+  const sseMount = "router.get('/orders/live-stream', verifySupplierSse, streamSupplierOrders)";
+  const restMount = 'router.use(verifySupplier)';
+  const sseIdx = supplierRoutesSrc.indexOf(sseMount);
+  const restIdx = supplierRoutesSrc.indexOf(restMount);
+  assert.ok(sseIdx >= 0, 'Expected GET /orders/live-stream to mount verifySupplierSse');
+  assert.ok(restIdx > sseIdx, 'Expected /orders/live-stream to be mounted before router.use(verifySupplier)');
+  assert.equal(
+    supplierRoutesSrc.match(/\/orders\/live-stream/g)?.length,
+    1,
+    'Expected /orders/live-stream to be declared exactly once'
   );
 });
