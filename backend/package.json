@@ -11,7 +11,7 @@
     "dev": "nodemon index.js",
     "lint:syntax": "find src tests -name '*.js' -exec node --check {} +",
     "prisma:validate": "prisma validate --schema=prisma/schema.prisma",
-    "test": "node --test --test-isolation=none tests/*.test.js",
+    "test": "node --test --experimental-test-isolation=none tests/*.test.js",
     "test:auth": "node test-supplier-auth.js"
   },
   "keywords": [
