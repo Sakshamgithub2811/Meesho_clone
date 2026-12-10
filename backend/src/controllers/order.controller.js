@@ -19,6 +19,7 @@ import {
 } from '../utils/affiliateSettlement.util.js';
 import {
   requireAuthenticatedUser,
+  getAuthenticatedUserId,
   resolveTargetUserId,
   assertHasRole,
   assertOrderAccess,
@@ -27,6 +28,7 @@ import {
   getAuthenticatedUserRole,
   ensureAuthenticatedProfile,
 } from '../middlewares/ownership.middleware.js';
+import { isValidTransition } from '../services/logistics/trackingStateMachine.js';
 
 const MAX_COD_OTP_ATTEMPTS = 5;
 const COD_OTP_TTL_MS = 10 * 60 * 1000;
@@ -37,6 +39,151 @@ class HttpOrderError extends Error {
     super(message);
     this.name = 'HttpOrderError';
     this.statusCode = statusCode;
+  }
+}
+
+function pickPrimaryForwardShipment(logisticsShipments = []) {
+  if (!Array.isArray(logisticsShipments) || logisticsShipments.length === 0) return null;
+  const forward = logisticsShipments.filter(
+    (s) => s && !s.isDeleted && !s.isReverse && (!s.shipmentType || s.shipmentType === 'FORWARD')
+  );
+  if (forward.length === 0) return null;
+  return forward.find((s) => s.status !== 'CANCELLED') || forward[0];
+}
+
+function formatOrderWithShipment(order, { includeOtp = true } = {}) {
+  if (!order) return order;
+  const shipments = Array.isArray(order.logisticsShipments) ? order.logisticsShipments : [];
+  const primaryShipment = pickPrimaryForwardShipment(shipments);
+  const rawOtp =
+    primaryShipment && primaryShipment.status !== 'CANCELLED'
+      ? (primaryShipment.deliveryOtp || null)
+      : null;
+  const exposedOtp = includeOtp ? rawOtp : null;
+
+  let parsedAddr = order.shippingAddress;
+  if (typeof parsedAddr === 'string') {
+    try {
+      parsedAddr = JSON.parse(parsedAddr);
+    } catch {
+      parsedAddr = {};
+    }
+  }
+  const addrObj = parsedAddr && typeof parsedAddr === 'object' ? parsedAddr : {};
+
+  const sanitizedShipments = shipments.map((s) => {
+    if (!s || includeOtp) return s;
+    const { deliveryOtp: _omitted, ...rest } = s;
+    return rest;
+  });
+
+  return {
+    ...order,
+    logisticsShipments: sanitizedShipments,
+    deliveryOtp: exposedOtp,
+    awb: primaryShipment?.awbNumber || addrObj.awb || addrObj.trackingNumber || null,
+    shipmentStatus: primaryShipment?.status || null,
+    shipment: primaryShipment
+      ? {
+          id: primaryShipment.id,
+          shipmentNumber: primaryShipment.shipmentNumber || null,
+          awbNumber: primaryShipment.awbNumber || null,
+          status: primaryShipment.status || null,
+          shipmentType: primaryShipment.shipmentType || 'FORWARD',
+          deliveryOtp: exposedOtp,
+          estimatedDeliveryDate: primaryShipment.estimatedDeliveryDate || null,
+          actualDeliveryDate: primaryShipment.actualDeliveryDate || null,
+          partner: primaryShipment.partner || null,
+          trackingEvents: Array.isArray(primaryShipment.trackingEvents)
+            ? primaryShipment.trackingEvents
+            : [],
+        }
+      : null,
+  };
+}
+
+async function resolveOrPersistForwardShipmentOtp(client, orderId) {
+  if (!client?.logisticsShipment?.findMany || !orderId) {
+    return { shipment: null, deliveryOtp: null };
+  }
+  const shipments = await client.logisticsShipment.findMany({
+    where: { orderId, isDeleted: false },
+    orderBy: { createdAt: 'desc' },
+  });
+  const activeForward = pickPrimaryForwardShipment(
+    (shipments || []).filter((s) => !['CANCELLED', 'RETURNED_TO_WAREHOUSE'].includes(s.status))
+  );
+  if (!activeForward) {
+    return { shipment: null, deliveryOtp: null };
+  }
+
+  if (activeForward.deliveryOtp) {
+    return {
+      shipment: activeForward,
+      deliveryOtp: String(activeForward.deliveryOtp).trim(),
+    };
+  }
+
+  const generatedOtp = String(crypto.randomInt(1000, 10000));
+  const updatedShipment = client.logisticsShipment.update
+    ? await client.logisticsShipment.update({
+        where: { id: activeForward.id },
+        data: { deliveryOtp: generatedOtp },
+      })
+    : { ...activeForward, deliveryOtp: generatedOtp };
+
+  return {
+    shipment: updatedShipment,
+    deliveryOtp: generatedOtp,
+  };
+}
+
+async function releaseWarehouseStockInTx(tx, warehouseId, items = []) {
+  if (!tx?.logisticsWarehouseStock?.findMany || !warehouseId || !Array.isArray(items) || items.length === 0) {
+    return;
+  }
+
+  const qtyByProduct = new Map();
+  for (const item of items) {
+    const pid = item?.productId;
+    const qty = Math.max(0, parseInt(item?.quantity, 10) || 0);
+    if (!pid || qty <= 0) continue;
+    qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + qty);
+  }
+
+  for (const [productId, totalQty] of qtyByProduct.entries()) {
+    const stockRows = await tx.logisticsWarehouseStock.findMany({
+      where: { warehouseId, productId, reservedStock: { gt: 0 } },
+    });
+    let remaining = totalQty;
+    for (const row of stockRows || []) {
+      if (remaining <= 0) break;
+      const reserved = Math.max(0, Number(row.reservedStock || 0));
+      const releaseQty = Math.min(remaining, reserved);
+      if (releaseQty <= 0) continue;
+
+      if (typeof tx.logisticsWarehouseStock.updateMany === 'function') {
+        const upd = await tx.logisticsWarehouseStock.updateMany({
+          where: { id: row.id, reservedStock: { gte: releaseQty } },
+          data: {
+            reservedStock: { decrement: releaseQty },
+            availableStock: { increment: releaseQty },
+          },
+        });
+        if (upd?.count > 0) {
+          remaining -= releaseQty;
+        }
+      } else if (typeof tx.logisticsWarehouseStock.update === 'function') {
+        await tx.logisticsWarehouseStock.update({
+          where: { id: row.id },
+          data: {
+            reservedStock: { decrement: releaseQty },
+            availableStock: { increment: releaseQty },
+          },
+        });
+        remaining -= releaseQty;
+      }
+    }
   }
 }
 
@@ -280,11 +427,11 @@ export const createOrder = async (req, res) => {
       });
 
       // 4. Increment coupon usage count if applied
-      if (couponCode) {
+      if (couponCode && tx.coupon?.updateMany) {
         await tx.coupon.updateMany({
           where: { code: couponCode.trim().toUpperCase() },
           data: { usedCount: { increment: 1 } }
-        }).catch(() => {});
+        });
       }
 
       // 5. Record Referral attribution; NEVER credit affiliate margin for unpaid COD orders
@@ -305,7 +452,7 @@ export const createOrder = async (req, res) => {
               rewardAmount: 0,
               isRedeemed: false
             }
-          }).catch(e => console.warn('Referral creation note:', e.message));
+          });
         }
 
         if (newOrder.paymentStatus === 'PAID' && commissionAmount > 0) {
@@ -394,15 +541,27 @@ export const getOrders = async (req, res) => {
             }
           }
         },
-        returnRequest: true
+        returnRequest: true,
+        logisticsShipments: {
+          where: { isDeleted: false },
+          orderBy: { createdAt: 'desc' },
+          include: {
+            partner: { select: { id: true, name: true, partnerCode: true, trackingUrlTemplate: true } },
+            trackingEvents: { orderBy: { eventTime: 'desc' } },
+          },
+        },
       },
       orderBy: { createdAt: 'desc' }
     });
 
+    const callerId = getAuthenticatedUserId(req);
+    const includeOtp = isAdminUser(req) || targetUserId === callerId;
+    const formattedOrders = orders.map((order) => formatOrderWithShipment(order, { includeOtp }));
+
     return res.status(200).json({
       success: true,
-      count: orders.length,
-      data: orders
+      count: formattedOrders.length,
+      data: formattedOrders
     });
   } catch (error) {
     console.error('Error fetching orders:', error);
@@ -426,15 +585,26 @@ export const getOrderById = async (req, res) => {
             product: true
           }
         },
-        returnRequest: true
+        returnRequest: true,
+        logisticsShipments: {
+          where: { isDeleted: false },
+          orderBy: { createdAt: 'desc' },
+          include: {
+            partner: { select: { id: true, name: true, partnerCode: true, trackingUrlTemplate: true } },
+            trackingEvents: { orderBy: { eventTime: 'desc' } },
+          },
+        },
       }
     });
 
     if (!assertOrderAccess(req, res, order, { allowSupplierOwner: true })) return;
 
+    const callerId = getAuthenticatedUserId(req);
+    const includeOtp = isAdminUser(req) || order.userId === callerId;
+
     return res.status(200).json({
       success: true,
-      data: order
+      data: formatOrderWithShipment(order, { includeOtp })
     });
   } catch (error) {
     console.error('Error fetching order by ID:', error);
@@ -486,6 +656,33 @@ export const cancelOrder = async (req, res) => {
         throw new HttpOrderError(400, 'Order is already cancelled');
       }
 
+      // Inspect linked forward LogisticsShipments before mutating order
+      const orderShipments = tx.logisticsShipment?.findMany
+        ? await tx.logisticsShipment.findMany({
+            where: { orderId: id, isDeleted: false },
+            include: { items: true, warehouse: true },
+          })
+        : [];
+      const forwardShipments = (orderShipments || []).filter(
+        (s) => s && !s.isDeleted && !s.isReverse && (!s.shipmentType || s.shipmentType === 'FORWARD')
+      );
+
+      for (const shipment of forwardShipments) {
+        if (shipment.status === 'CANCELLED') continue;
+        if (shipment.status === 'DELIVERED') {
+          throw new HttpOrderError(
+            400,
+            'Delivered orders cannot be cancelled. You can request a return or exchange instead.'
+          );
+        }
+        if (shipment.status === 'OUT_FOR_DELIVERY' || !isValidTransition(shipment.status, 'CANCELLED')) {
+          throw new HttpOrderError(
+            400,
+            `Order cannot be cancelled because shipment ${shipment.shipmentNumber || shipment.id} is already ${shipment.status}.`
+          );
+        }
+      }
+
       const cancelledOrder = await tx.order.update({
         where: { id },
         data: {
@@ -502,10 +699,45 @@ export const cancelOrder = async (req, res) => {
       });
 
       // Mark all items as CANCELLED
-      await tx.orderItem.updateMany({
-        where: { orderId: id },
-        data: { itemStatus: 'CANCELLED' }
-      }).catch(() => {});
+      if (tx.orderItem?.updateMany) {
+        await tx.orderItem.updateMany({
+          where: { orderId: id },
+          data: { itemStatus: 'CANCELLED' }
+        });
+      }
+
+      // Cancel un-dispatched forward shipments, log tracking event, and release reserved warehouse stock
+      for (const shipment of forwardShipments) {
+        if (shipment.status === 'CANCELLED') continue;
+
+        if (tx.logisticsShipment?.update) {
+          await tx.logisticsShipment.update({
+            where: { id: shipment.id },
+            data: { status: 'CANCELLED' },
+          });
+        }
+
+        if (tx.shipmentTrackingEvent?.create) {
+          await tx.shipmentTrackingEvent.create({
+            data: {
+              shipmentId: shipment.id,
+              status: 'CANCELLED',
+              eventName: 'SHIPMENT_CANCELLED',
+              location: shipment.warehouse?.city
+                ? `${shipment.warehouse.city}${shipment.warehouse.state ? `, ${shipment.warehouse.state}` : ''}`
+                : 'Fulfillment Hub',
+              description: `Shipment cancelled upon order cancellation${reason ? ` (${reason})` : ''}.`,
+              source: 'SYSTEM',
+            },
+          });
+        }
+
+        const itemsToRelease =
+          Array.isArray(shipment.items) && shipment.items.length > 0
+            ? shipment.items
+            : cancelledOrder.items || [];
+        await releaseWarehouseStockInTx(tx, shipment.warehouseId, itemsToRelease);
+      }
 
       // If order was PAID (online/wallet), automatically refund to User's Wallet atomically
       if (fresh.paymentStatus === 'PAID') {
@@ -529,10 +761,12 @@ export const cancelOrder = async (req, res) => {
       await clawbackAffiliateMarginInTx(tx, fresh.id);
 
       // Cancel delivery task if one was assigned
-      await (tx.deliveryTask || prisma.deliveryTask)?.updateMany?.({
-        where: { orderId: id },
-        data: { status: 'CANCELLED' }
-      }).catch(() => {});
+      if (tx.deliveryTask?.updateMany) {
+        await tx.deliveryTask.updateMany({
+          where: { orderId: id },
+          data: { status: 'CANCELLED' }
+        });
+      }
 
       return cancelledOrder;
     }, { isolationLevel: 'Serializable' });
@@ -540,7 +774,7 @@ export const cancelOrder = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Order cancelled successfully',
-      data: updated
+      data: formatOrderWithShipment(updated, { includeOtp: true })
     });
   } catch (error) {
     if (error instanceof HttpOrderError) {
@@ -610,7 +844,7 @@ export const updateOrderStatus = async (req, res) => {
       return;
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const txOutcome = await prisma.$transaction(async (tx) => {
       const currentOrder = await tx.order.findUnique({ where: { id } });
       if (!currentOrder) {
         throw new HttpOrderError(404, 'Order not found');
@@ -641,8 +875,29 @@ export const updateOrderStatus = async (req, res) => {
         await clawbackAffiliateMarginInTx(tx, updatedOrder.id);
       }
 
-      return updatedOrder;
+      let resolvedOtp = null;
+      if (upperStatus === 'OUT_FOR_DELIVERY') {
+        const otpInfo = await resolveOrPersistForwardShipmentOtp(tx, id);
+        resolvedOtp = otpInfo.deliveryOtp;
+      }
+
+      const shipments = tx.logisticsShipment?.findMany
+        ? await tx.logisticsShipment.findMany({
+            where: { orderId: id, isDeleted: false },
+            orderBy: { createdAt: 'desc' },
+          })
+        : updatedOrder.logisticsShipments || [];
+
+      return {
+        updatedOrder: {
+          ...updatedOrder,
+          logisticsShipments: shipments,
+        },
+        resolvedOtp,
+      };
     }, { isolationLevel: 'Serializable' });
+
+    const { updatedOrder: updated, resolvedOtp } = txOutcome;
 
     // Auto-dispatch confirmation email if status is updated to CONFIRMED
     if (upperStatus === 'CONFIRMED') {
@@ -668,9 +923,9 @@ export const updateOrderStatus = async (req, res) => {
         .catch((err) => console.warn(`⚠️ [Order ${id}] Automated SHIPPED email error:`, err.message));
     }
 
-    // Auto-dispatch universal delivery verification OTP email if status is updated to OUT_FOR_DELIVERY
-    if (upperStatus === 'OUT_FOR_DELIVERY') {
-      sendOrderOutForDeliveryEmail({ order: updated })
+    // Auto-dispatch universal delivery verification OTP email using LogisticsShipment.deliveryOtp ONLY
+    if (upperStatus === 'OUT_FOR_DELIVERY' && resolvedOtp) {
+      sendOrderOutForDeliveryEmail({ order: updated, otp: resolvedOtp })
         .then((res) => console.log(`🚚 [Order ${id}] Automated OUT_FOR_DELIVERY OTP email sent to: ${res.sentTo} (OTP: ${res.otp})`))
         .catch((err) => console.warn(`⚠️ [Order ${id}] Automated OUT_FOR_DELIVERY OTP email error:`, err.message));
     }
@@ -682,10 +937,17 @@ export const updateOrderStatus = async (req, res) => {
         .catch((err) => console.warn(`⚠️ [Order ${id}] Automated DELIVERED email error:`, err.message));
     }
 
+    const callerRole = getAuthenticatedUserRole(req);
+    const callerId = getAuthenticatedUserId(req);
+    const includeOtp =
+      isAdminUser(req) ||
+      ['LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(callerRole) ||
+      updated.userId === callerId;
+
     return res.status(200).json({
       success: true,
       message: `Order status successfully updated to ${upperStatus}`,
-      data: updated
+      data: formatOrderWithShipment(updated, { includeOtp })
     });
   } catch (error) {
     if (error instanceof HttpOrderError) {
@@ -714,17 +976,8 @@ export const dispatchDeliveryOtpEmail = async ({
   recipientName,
   slotLabel
 }) => {
-  let finalOtp = otp;
-  if (!finalOtp && orderId) {
-    const isPickup = (type || '').toUpperCase().includes('PICKUP') || (type || '').toUpperCase().includes('RETURN');
-    const multiplier = isPickup ? 41 : 33;
-    const seed = orderId.split('').reduce((acc, char) => (acc * multiplier + char.charCodeAt(0)) % 9000, 1000);
-    finalOtp = Math.abs(seed) + 1000;
-  }
-
-  if (!finalOtp) {
-    throw new Error('OTP is required to dispatch verification email');
-  }
+  const isPickup = (type || '').toUpperCase().includes('PICKUP') || (type || '').toUpperCase().includes('RETURN');
+  let finalOtp = null;
 
   let targetEmail = email;
   let targetName = recipientName || 'Valued Customer';
@@ -737,9 +990,42 @@ export const dispatchDeliveryOtpEmail = async ({
         items: {
           include: { product: true }
         },
-        user: true
+        user: true,
+        returnRequest: true,
+        logisticsShipments: {
+          where: { isDeleted: false },
+          orderBy: { createdAt: 'desc' },
+        },
       }
     });
+
+    if (!isPickup) {
+      const hasPreloadedShipments = Array.isArray(orderDetails?.logisticsShipments);
+      if (hasPreloadedShipments) {
+        const fwd = pickPrimaryForwardShipment(
+          orderDetails.logisticsShipments.filter((s) => !['CANCELLED', 'RETURNED_TO_WAREHOUSE'].includes(s.status))
+        );
+        if (fwd?.deliveryOtp) {
+          finalOtp = String(fwd.deliveryOtp).trim();
+        } else if (fwd) {
+          finalOtp = String(crypto.randomInt(1000, 10000));
+          if (prisma.logisticsShipment?.update) {
+            await prisma.logisticsShipment.update({
+              where: { id: fwd.id },
+              data: { deliveryOtp: finalOtp },
+            });
+          }
+        }
+      } else {
+        const persisted = await resolveOrPersistForwardShipmentOtp(prisma, orderId);
+        finalOtp = persisted.deliveryOtp;
+      }
+    } else {
+      const revShipment = (orderDetails?.logisticsShipments || []).find(
+        (s) => s && !s.isDeleted && (s.isReverse || s.shipmentType === 'REVERSE_PICKUP')
+      );
+      finalOtp = orderDetails?.returnRequest?.pickupOtp || revShipment?.deliveryOtp || otp || null;
+    }
 
     if (!targetEmail) {
       targetEmail = orderDetails?.user?.email;
@@ -753,6 +1039,19 @@ export const dispatchDeliveryOtpEmail = async ({
         } catch (e) {}
       }
     }
+  } else {
+    finalOtp = otp || null;
+  }
+
+  if (!finalOtp) {
+    return {
+      success: false,
+      message: isPickup
+        ? 'Pickup OTP has not been issued yet.'
+        : 'Delivery OTP is pending dispatch — no active shipment OTP exists yet.',
+      sentTo: null,
+      otp: null,
+    };
   }
 
   // If targetEmail has customer_..._gmail_com, extract actual gmail address
@@ -776,8 +1075,6 @@ export const dispatchDeliveryOtpEmail = async ({
       };
     }
   }
-
-  const isPickup = (type || '').toUpperCase().includes('PICKUP') || (type || '').toUpperCase().includes('RETURN');
 
   // Strict enforcement: RETURN PICKUP OTP is only sent if slot is TODAY or driver has arrived
   if (isPickup && slotLabel && !slotLabel.toLowerCase().includes('today')) {
@@ -1290,9 +1587,39 @@ export const resendDeliveryOtpEmail = async (req, res) => {
 
     const allowCustomEmail = isAdminUser(req) || ['LOGISTICS_MANAGER', 'LOGISTICS_ADMIN', 'WAREHOUSE_MANAGER'].includes(getAuthenticatedUserRole(req));
 
+    const hasPreloadedShipments = Array.isArray(order?.logisticsShipments);
+    let resolvedOtp = null;
+    if (hasPreloadedShipments) {
+      const fwd = pickPrimaryForwardShipment(
+        order.logisticsShipments.filter((s) => !['CANCELLED', 'RETURNED_TO_WAREHOUSE'].includes(s.status))
+      );
+      if (fwd?.deliveryOtp) {
+        resolvedOtp = String(fwd.deliveryOtp).trim();
+      } else if (fwd) {
+        resolvedOtp = String(crypto.randomInt(1000, 10000));
+        if (prisma.logisticsShipment?.update) {
+          await prisma.logisticsShipment.update({
+            where: { id: fwd.id },
+            data: { deliveryOtp: resolvedOtp },
+          });
+        }
+      }
+    } else {
+      const persisted = await resolveOrPersistForwardShipmentOtp(prisma, id);
+      resolvedOtp = persisted.deliveryOtp;
+    }
+
+    if (!resolvedOtp) {
+      return res.status(200).json({
+        success: false,
+        message: 'No active forward shipment or delivery OTP issued yet (pending dispatch).',
+        data: { deliveryOtp: null }
+      });
+    }
+
     const result = await sendOrderOutForDeliveryEmail({
       orderId: id,
-      otp,
+      otp: resolvedOtp,
       customEmail: allowCustomEmail ? customEmail : undefined,
       recipientName,
       slotLabel

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import { getOrders, cancelOrder } from '../../services/ecommerceService';
@@ -38,12 +38,6 @@ export default function CustomerOrders({ onNavigate, onBack }) {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const getDynamicDeliveryOtp = (orderId) => {
-    if (!orderId) return 4829;
-    const seed = String(orderId).split('').reduce((acc, char) => (acc * 33 + char.charCodeAt(0)) % 9000, 1000);
-    return Math.abs(seed) + 1000;
-  };
-
   const copyToClipboard = (text, msg = 'Copied to clipboard!') => {
     if (navigator?.clipboard?.writeText) {
       navigator.clipboard.writeText(text);
@@ -51,21 +45,23 @@ export default function CustomerOrders({ onNavigate, onBack }) {
     showToast(msg);
   };
 
-  const loadOrders = async () => {
-    try {
-      const data = await getOrders();
-      if (data && Array.isArray(data)) {
-        setOrders(data);
-      }
-    } catch (err) {
-      console.error('Failed to load orders:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadOrders();
+    let active = true;
+    (async () => {
+      try {
+        const data = await getOrders();
+        if (active && data && Array.isArray(data)) {
+          setOrders(data);
+        }
+      } catch (err) {
+        console.error('Failed to load orders:', err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleDownloadInvoice = (orderId) => {
@@ -134,8 +130,8 @@ export default function CustomerOrders({ onNavigate, onBack }) {
       rawStatus = 'RETURN_REQUESTED';
     }
 
-    let uiStatus = 'ordered';
-    let statusLabel = 'Order Confirmed 📦';
+    let uiStatus;
+    let statusLabel;
 
     if (rawStatus === 'DELIVERED') {
       uiStatus = 'delivered';
@@ -162,6 +158,14 @@ export default function CustomerOrders({ onNavigate, onBack }) {
 
 
     const addr = typeof o.shippingAddress === 'string' ? JSON.parse(o.shippingAddress || '{}') : (o.shippingAddress || {});
+    const forwardShipment =
+      o.shipment ||
+      (Array.isArray(o.logisticsShipments)
+        ? o.logisticsShipments.find(
+            (s) => s && !s.isDeleted && !s.isReverse && (!s.shipmentType || s.shipmentType === 'FORWARD')
+          )
+        : null);
+    const authoritativeDeliveryOtp = o.deliveryOtp || forwardShipment?.deliveryOtp || null;
 
     return {
       id: o.id,
@@ -180,10 +184,16 @@ export default function CustomerOrders({ onNavigate, onBack }) {
       statusLabel,
       paymentMethod: o.paymentMethod || 'COD',
       deliveryAddress: addr.details ? `${addr.name || ''}, ${addr.details} - ${addr.pincode || ''}` : (addr.addressLine || 'Home Address'),
+      shippingAddress: addr,
       sellerName: prod.supplierName || 'Independent Seller',
       itemsCount: o.items?.length || 1,
       items: o.items || [],
-      returnRequest: o.returnRequest || null
+      returnRequest: o.returnRequest || null,
+      deliveryOtp: authoritativeDeliveryOtp,
+      shipment: forwardShipment || null,
+      logisticsShipments: o.logisticsShipments || [],
+      awb: o.awb || forwardShipment?.awbNumber || addr.awb || addr.trackingNumber || null,
+      shipmentStatus: o.shipmentStatus || forwardShipment?.status || null
     };
   });
 
@@ -203,7 +213,7 @@ export default function CustomerOrders({ onNavigate, onBack }) {
 
   // Dynamic Flipkart tracking timeline calculator based on order timestamps
   const getTrackingTimeline = (order) => {
-    const baseTime = new Date(order.rawCreatedAt || order.createdAt || Date.now());
+    const baseTime = new Date(order.rawCreatedAt || order.createdAt || 0);
 
     const fmtShortDate = (d) => {
       const weekday = d.toLocaleDateString('en-IN', { weekday: 'short' });
@@ -786,9 +796,9 @@ export default function CustomerOrders({ onNavigate, onBack }) {
                           </div>
                         )}
 
-                        {/* Doorstep Prepaid Delivery OTP Mini-Card (Active when OUT_FOR_DELIVERY) */}
-                        {isOutForDelivery && order.paymentMethod !== 'COD' && (() => {
-                          const dynamicDeliveryOtp = order.deliveryOtp || getDynamicDeliveryOtp(order.id);
+                        {/* Doorstep Delivery OTP Mini-Card (Authoritative LogisticsShipment.deliveryOtp) */}
+                        {isOutForDelivery && (order.paymentMethod !== 'COD' || Boolean(order.deliveryOtp || order.shipment?.deliveryOtp)) && (() => {
+                          const authoritativeOtp = order.deliveryOtp || order.shipment?.deliveryOtp || null;
                           return (
                             <div className="bg-gradient-to-r from-emerald-50 via-teal-50/60 to-white border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-3 shadow-2xs">
                               <div className="flex items-center gap-2.5">
@@ -797,30 +807,47 @@ export default function CustomerOrders({ onNavigate, onBack }) {
                                 </div>
                                 <div>
                                   <p className="text-[10px] uppercase font-black text-emerald-800 tracking-wider">
-                                    Prepaid Delivery OTP (Share with delivery partner)
+                                    Delivery OTP (Share with delivery partner)
                                   </p>
-                                  <p className="text-lg font-black font-mono tracking-widest text-slate-900">
-                                    {dynamicDeliveryOtp}
-                                  </p>
+                                  {authoritativeOtp ? (
+                                    <p className="text-lg font-black font-mono tracking-widest text-slate-900">
+                                      {authoritativeOtp}
+                                    </p>
+                                  ) : (
+                                    <span className="inline-flex items-center mt-0.5 text-[11px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                                      Pending dispatch
+                                    </span>
+                                  )}
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-1 rounded-md hidden sm:inline-block">
-                                  📱 Sent via SMS &amp; Email
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    copyToClipboard(String(dynamicDeliveryOtp), 'Delivery OTP copied to clipboard! 📋');
-                                  }}
-                                  className="px-3 py-1.5 text-xs font-black bg-white hover:bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-300 shadow-2xs cursor-pointer active:scale-95 transition-all"
-                                >
-                                  Copy OTP
-                                </button>
-                              </div>
+                              {authoritativeOtp && (
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-1 rounded-md hidden sm:inline-block">
+                                    📱 Sent via SMS &amp; Email
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      copyToClipboard(String(authoritativeOtp), 'Delivery OTP copied to clipboard! 📋');
+                                    }}
+                                    className="px-3 py-1.5 text-xs font-black bg-white hover:bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-300 shadow-2xs cursor-pointer active:scale-95 transition-all"
+                                  >
+                                    Copy OTP
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           );
                         })()}
+
+                        {!isOutForDelivery && !isDelivered && !isCancelled && !isReturned && !(order.deliveryOtp || order.shipment?.deliveryOtp) && (
+                          <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-slate-600">Delivery OTP</span>
+                            <span className="text-[10px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                              Pending dispatch
+                            </span>
+                          </div>
+                        )}
 
                         {/* "See all updates" Blue Trigger */}
                         <div className="pt-1 text-center border-t border-slate-200/60">

@@ -1,5 +1,6 @@
 import { ShipmentService } from '../../services/logistics/shipment.service.js';
 import prisma from '../../config/prisma.js';
+import { sendOrderOutForDeliveryEmail } from '../../utils/emailTemplates.js';
 
 export const getShipments = async (req, res) => {
   try {
@@ -119,6 +120,15 @@ export const updateShipmentStatus = async (req, res) => {
       remarks,
       source: 'ADMIN_MANUAL',
     });
+
+    if (String(status).toUpperCase() === 'OUT_FOR_DELIVERY' && updated?.orderId && updated?.deliveryOtp) {
+      sendOrderOutForDeliveryEmail({
+        orderId: updated.orderId,
+        otp: updated.deliveryOtp,
+      }).catch((err) => {
+        console.warn(`⚠️ [Shipment ${id}] Out-for-delivery OTP email notice:`, err.message);
+      });
+    }
 
     return res.status(200).json({
       success: true,

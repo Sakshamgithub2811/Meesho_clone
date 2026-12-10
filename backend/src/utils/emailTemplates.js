@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import transporter from '../config/emailTransporter.js';
 import prisma from '../config/prisma.js';
 
@@ -1198,7 +1199,11 @@ export const sendOrderOutForDeliveryEmail = async ({
         where: { id: targetOrderId },
         include: {
           items: { include: { product: true } },
-          user: true
+          user: true,
+          logisticsShipments: {
+            where: { isDeleted: false },
+            orderBy: { createdAt: 'desc' },
+          },
         }
       });
     }
@@ -1219,7 +1224,46 @@ export const sendOrderOutForDeliveryEmail = async ({
       return { success: false, message: 'No recipient email available for delivery OTP alert' };
     }
 
-    const finalOtp = otp || generateOrderDeliveryOtp(targetOrderId, 'DELIVERY');
+    let finalOtp = otp ? String(otp).trim() : null;
+    if (!finalOtp && targetOrderId) {
+      let shipments = Array.isArray(orderData.logisticsShipments) ? orderData.logisticsShipments : [];
+      if (shipments.length === 0 && prisma.logisticsShipment?.findMany) {
+        shipments = await prisma.logisticsShipment.findMany({
+          where: { orderId: targetOrderId, isDeleted: false },
+          orderBy: { createdAt: 'desc' },
+        });
+      }
+      const fwd = shipments.find(
+        (s) =>
+          s &&
+          !s.isDeleted &&
+          !s.isReverse &&
+          (!s.shipmentType || s.shipmentType === 'FORWARD') &&
+          !['CANCELLED', 'RETURNED_TO_WAREHOUSE'].includes(s.status)
+      );
+      if (fwd) {
+        if (fwd.deliveryOtp) {
+          finalOtp = String(fwd.deliveryOtp).trim();
+        } else {
+          finalOtp = String(crypto.randomInt(1000, 10000));
+          if (prisma.logisticsShipment?.update) {
+            await prisma.logisticsShipment.update({
+              where: { id: fwd.id },
+              data: { deliveryOtp: finalOtp },
+            });
+          }
+        }
+      }
+    }
+
+    if (!finalOtp) {
+      return {
+        success: false,
+        message: 'No active forward shipment or delivery OTP available (pending dispatch).',
+        sentTo: null,
+        otp: null,
+      };
+    }
 
     const html = getOrderOutForDeliveryEmailHtml({
       order: orderData,

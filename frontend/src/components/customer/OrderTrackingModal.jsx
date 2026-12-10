@@ -1,4 +1,4 @@
-import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
+import { API_V1_BASE } from '../../config/apiConfig';
 import React from 'react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -12,12 +12,10 @@ export default function OrderTrackingModal({
   onToast,
   getTrackingTimeline,
 }) {
-  if (!order) return null;
-
   const navigate = useNavigate();
   const reduxUser = useSelector((state) => state.user?.currentUser);
 
-  const st = (order.orderStatus || order.status || 'ORDERED').toUpperCase();
+  const st = (order?.orderStatus || order?.status || 'ORDERED').toUpperCase();
   const isReturned = st === 'RETURNED' || st === 'RETURN_REQUESTED';
   const isDelivered = !isReturned && st === 'DELIVERED';
   const isCancelled = !isReturned && st === 'CANCELLED';
@@ -33,14 +31,14 @@ export default function OrderTrackingModal({
 
   const primaryItem = order?.items?.[0] || {};
   const product = primaryItem.product || {};
-  const image = order.image || product.images?.[0] || product.image || '';
-  const productName = order.productName || product.title || (order.items?.length > 1 ? `${order.items.length} Order Items` : 'Catalog Order');
-  const size = order.size || primaryItem.size || '';
-  const price = Number(order.price ?? order.totalAmount ?? 0);
+  const image = order?.image || product.images?.[0] || product.image || '';
+  const productName = order?.productName || product.title || (order?.items?.length > 1 ? `${order.items.length} Order Items` : 'Catalog Order');
+  const size = order?.size || primaryItem.size || '';
+  const price = Number(order?.price ?? order?.totalAmount ?? 0);
 
-  const orderDate = order.createdAt ? new Date(order.createdAt) : new Date();
+  const orderDate = order?.createdAt ? new Date(order.createdAt) : new Date(0);
 
-  const addr = (typeof order.shippingAddress === 'object' && order.shippingAddress !== null)
+  const addr = (typeof order?.shippingAddress === 'object' && order?.shippingAddress !== null)
     ? order.shippingAddress
     : {};
 
@@ -61,7 +59,7 @@ export default function OrderTrackingModal({
       left: 'In transit to doorstep',
     }
   };
-  const track = (getTrackingTimeline ? getTrackingTimeline(order) : null) || defaultTimeline;
+  const track = (order && getTrackingTimeline ? getTrackingTimeline(order) : null) || defaultTimeline;
 
   const copyToClipboard = (text, msg = 'Copied to clipboard!') => {
     if (navigator?.clipboard?.writeText) {
@@ -70,16 +68,21 @@ export default function OrderTrackingModal({
     if (onToast) onToast(msg);
   };
 
-  // Deterministic 4-digit Delivery OTP (multiplier 33) & Return Pickup OTP (multiplier 41)
-  const deliveryOtp = React.useMemo(() => {
-    const seed = (order.id || '').split('').reduce((acc, char) => (acc * 33 + char.charCodeAt(0)) % 9000, 1000);
-    return Math.abs(seed) + 1000;
-  }, [order.id]);
+  // Authoritative Delivery OTP from LogisticsShipment (never fabricate client-side hashes)
+  const shipment = React.useMemo(() => {
+    if (order?.shipment) return order.shipment;
+    if (Array.isArray(order?.logisticsShipments)) {
+      return (
+        order.logisticsShipments.find(
+          (s) => s && !s.isDeleted && !s.isReverse && (!s.shipmentType || s.shipmentType === 'FORWARD')
+        ) || null
+      );
+    }
+    return null;
+  }, [order]);
 
-  const returnPickupOtp = React.useMemo(() => {
-    const seed = (order.id || '').split('').reduce((acc, char) => (acc * 41 + char.charCodeAt(0)) % 9000, 1000);
-    return Math.abs(seed) + 1000;
-  }, [order.id]);
+  const deliveryOtp = order?.deliveryOtp || order?.shipment?.deliveryOtp || shipment?.deliveryOtp || null;
+  const returnPickupOtp = returnData?.otp || returnData?.pickupOtp || null;
 
   const isPickupToday = Boolean(
     (returnData?.slot || '').toLowerCase().includes('today')
@@ -101,7 +104,9 @@ export default function OrderTrackingModal({
         const parsed = JSON.parse(u);
         if (parsed.email && !parsed.email.endsWith('@customer.meesho')) return parsed.email;
       }
-    } catch (e) {}
+    } catch {
+      // ignore storage parse failure
+    }
     // 4. Check Redux persist root
     try {
       const persistStr = localStorage.getItem('persist:root');
@@ -114,21 +119,23 @@ export default function OrderTrackingModal({
           }
         }
       }
-    } catch (e) {}
+    } catch {
+      // ignore persist parse failure
+    }
     // 5. Check order shipping address
-    const addr = order?.shippingAddress;
-    if (addr) {
-      const parsedAddr = typeof addr === 'string' ? JSON.parse(addr) : addr;
+    const rawAddr = order?.shippingAddress;
+    if (rawAddr) {
+      const parsedAddr = typeof rawAddr === 'string' ? JSON.parse(rawAddr) : rawAddr;
       if (parsedAddr?.email) return parsedAddr.email;
     }
     return order?.user?.email || '';
-  }, [reduxUser, order?.shippingAddress, order?.user]);
+  }, [reduxUser, order]);
 
   // Automated silent OTP email dispatch as soon as order is OUT_FOR_DELIVERY (Prepaid only)
   const autoSentRef = React.useRef(false);
 
   React.useEffect(() => {
-    if (isOutForDelivery && isPrepaid && customerEmail && !autoSentRef.current) {
+    if (order?.id && isOutForDelivery && deliveryOtp && isPrepaid && customerEmail && !autoSentRef.current) {
       const storageKey = `otp_email_sent_${order.id}_${deliveryOtp}`;
       if (!sessionStorage.getItem(storageKey)) {
         autoSentRef.current = true;
@@ -163,7 +170,9 @@ export default function OrderTrackingModal({
           .catch((err) => console.error('Silent OTP auto-dispatch error:', err));
       }
     }
-  }, [isOutForDelivery, customerEmail, order.id, deliveryOtp, track?.expectedDeliveryStr, onToast]);
+  }, [isOutForDelivery, isPrepaid, customerEmail, order?.id, order?.shippingAddress?.name, deliveryOtp, track?.expectedDeliveryStr, onToast]);
+
+  if (!order) return null;
 
   return (
     <div className="fixed inset-0 z-[9990] bg-black/60 backdrop-blur-sm flex justify-center items-end sm:items-center animate-in fade-in duration-200">
@@ -253,15 +262,23 @@ export default function OrderTrackingModal({
                 </div>
                 {isPickupToday ? (
                   <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                    <span className="text-lg font-black tracking-widest text-[#9f0038] font-mono">
-                      {returnData?.otp || returnPickupOtp}
-                    </span>
-                    <button
-                      onClick={() => copyToClipboard(String(returnData?.otp || returnPickupOtp), 'Return OTP copied to clipboard! 📋')}
-                      className="text-[10px] text-[#9f0038] font-bold hover:underline cursor-pointer flex items-center gap-0.5 bg-white border border-rose-200 px-2 py-0.5 rounded-md"
-                    >
-                      <span>Copy</span>
-                    </button>
+                    {returnPickupOtp ? (
+                      <>
+                        <span className="text-lg font-black tracking-widest text-[#9f0038] font-mono">
+                          {returnPickupOtp}
+                        </span>
+                        <button
+                          onClick={() => copyToClipboard(String(returnPickupOtp), 'Return OTP copied to clipboard! 📋')}
+                          className="text-[10px] text-[#9f0038] font-bold hover:underline cursor-pointer flex items-center gap-0.5 bg-white border border-rose-200 px-2 py-0.5 rounded-md"
+                        >
+                          <span>Copy</span>
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-[11px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                        Pending dispatch
+                      </span>
+                    )}
                     {customerEmail && (
                       <span className="text-[10px] text-emerald-800 font-semibold flex items-center gap-1 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-md">
                         <span>✓</span> Emailed to {customerEmail}
@@ -287,7 +304,7 @@ export default function OrderTrackingModal({
           </div>
         ) : !isCancelled && !isDelivered && (
           isOutForDelivery ? (
-            isPrepaid ? (
+            isPrepaid || deliveryOtp ? (
               <div className="mx-5 mt-4 p-3.5 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-200/80 rounded-2xl flex items-center justify-between gap-3 shadow-xs shrink-0 animate-in fade-in">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center font-black text-xl shrink-0">
@@ -296,25 +313,33 @@ export default function OrderTrackingModal({
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900">
-                        Prepaid Delivery OTP
+                        {isPrepaid ? 'Prepaid Delivery OTP' : 'Doorstep Delivery OTP'}
                       </span>
                       <span className="text-[9px] bg-emerald-200/70 text-emerald-900 font-extrabold px-2 py-0.5 rounded-full">
                         Out for Delivery • Share with Driver
                       </span>
                     </div>
                     <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                      <span className="text-lg font-black tracking-widest text-slate-900 font-mono">
-                        {deliveryOtp}
-                      </span>
-                      <button
-                        onClick={() => copyToClipboard(String(deliveryOtp), 'Delivery OTP copied to clipboard! 📋')}
-                        className="text-[10px] text-emerald-800 font-bold hover:underline cursor-pointer flex items-center gap-0.5 bg-emerald-100/60 px-2 py-0.5 rounded-md"
-                      >
-                        <span>Copy</span>
-                      </button>
-                      {customerEmail && (
-                        <span className="text-[10px] text-emerald-800 font-semibold flex items-center gap-1 bg-white border border-emerald-200 px-2 py-0.5 rounded-md shadow-2xs">
-                          <span>✓</span> Emailed to {customerEmail}
+                      {deliveryOtp ? (
+                        <>
+                          <span className="text-lg font-black tracking-widest text-slate-900 font-mono">
+                            {deliveryOtp}
+                          </span>
+                          <button
+                            onClick={() => copyToClipboard(String(deliveryOtp), 'Delivery OTP copied to clipboard! 📋')}
+                            className="text-[10px] text-emerald-800 font-bold hover:underline cursor-pointer flex items-center gap-0.5 bg-emerald-100/60 px-2 py-0.5 rounded-md"
+                          >
+                            <span>Copy</span>
+                          </button>
+                          {customerEmail && (
+                            <span className="text-[10px] text-emerald-800 font-semibold flex items-center gap-1 bg-white border border-emerald-200 px-2 py-0.5 rounded-md shadow-2xs">
+                              <span>✓</span> Emailed to {customerEmail}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[11px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-2.5 py-0.5 rounded-md">
+                          Pending dispatch
                         </span>
                       )}
                     </div>
@@ -323,7 +348,7 @@ export default function OrderTrackingModal({
                       🕒 Delivery Window: <strong className="text-slate-800">9:00 AM – 8:00 PM</strong> • Delivery Today
                     </p>
                     <p className="text-[10px] text-emerald-700 font-semibold mt-0.5 flex items-center gap-1">
-                      <span>📲</span> Share this 4-digit OTP with your delivery partner at doorstep
+                      <span>📲</span> {deliveryOtp ? 'Share this 4-digit OTP with your delivery partner at doorstep' : 'OTP will appear here once courier hub assigns your delivery PIN'}
                     </p>
                   </div>
                 </div>
@@ -360,10 +385,15 @@ export default function OrderTrackingModal({
               <div className="w-9 h-9 rounded-xl bg-slate-200/60 text-slate-600 flex items-center justify-center font-bold text-lg shrink-0">
                 {isPrepaid ? '🔒' : '💵'}
               </div>
-              <div className="text-xs">
-                <p className="font-bold text-slate-800 text-[11px]">
-                  {isPrepaid ? 'Prepaid Delivery OTP Security' : 'Cash on Delivery Verification'}
-                </p>
+              <div className="text-xs flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-slate-800 text-[11px]">
+                    {isPrepaid ? 'Prepaid Delivery OTP Security' : 'Cash on Delivery Verification'}
+                  </p>
+                  <span className="text-[10px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                    {deliveryOtp || 'Pending dispatch'}
+                  </span>
+                </div>
                 <p className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
                   {isPrepaid
                     ? 'Delivery OTP will be generated & sent to your email/SMS only when package is Out For Delivery.'
@@ -429,7 +459,7 @@ export default function OrderTrackingModal({
                 <div className="flex-1 pb-4">
                   <h4 className="font-extrabold text-sm text-slate-700">Doorstep Verification &amp; Handover</h4>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Courier executive will verify the product at doorstep. Share the 4-digit OTP: <strong className="font-mono text-[#9f0038]">{returnData?.otp || returnPickupOtp}</strong>.
+                    Courier executive will verify the product at doorstep. Share the 4-digit OTP: <strong className="font-mono text-[#9f0038]">{returnPickupOtp || 'Pending dispatch'}</strong>.
                   </p>
                 </div>
               </div>
@@ -596,18 +626,26 @@ export default function OrderTrackingModal({
                     : 'Item yet to be delivered.'}
                 </p>
 
-                {isOutForDelivery && !isDelivered && order.paymentMethod !== 'COD' && (
+                {isOutForDelivery && !isDelivered && (order.paymentMethod !== 'COD' || deliveryOtp) && (
                   <div className="mt-3 bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
                     <div>
                       <span className="text-[10px] font-black uppercase text-emerald-800 tracking-wider block">
-                        Prepaid Delivery OTP
+                        Delivery OTP
                       </span>
-                      <span className="text-xl font-black font-mono text-emerald-950 tracking-widest">
-                        {deliveryOtp}
-                      </span>
-                      <p className="text-[10px] text-emerald-700 mt-0.5">
-                        📱 Sent to your phone via SMS. Share with delivery partner at doorstep.
-                      </p>
+                      {deliveryOtp ? (
+                        <>
+                          <span className="text-xl font-black font-mono text-emerald-950 tracking-widest">
+                            {deliveryOtp}
+                          </span>
+                          <p className="text-[10px] text-emerald-700 mt-0.5">
+                            📱 Sent to your phone via SMS. Share with delivery partner at doorstep.
+                          </p>
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center mt-1 text-[11px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                          Pending dispatch
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
