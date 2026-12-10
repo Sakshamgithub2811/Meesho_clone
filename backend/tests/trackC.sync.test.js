@@ -102,6 +102,7 @@ async function withMockTrackCEnv(fn) {
       ['cust_1', { id: 'cust_1', email: 'cust1@example.com', fullName: 'Customer One', role: 'CUSTOMER', isActive: true, isDeleted: false }],
       ['cust_2', { id: 'cust_2', email: 'cust2@example.com', fullName: 'Customer Two', role: 'CUSTOMER', isActive: true, isDeleted: false }],
       ['sup_1', { id: 'sup_1', email: 'sup1@example.com', fullName: 'Supplier One', role: 'SUPPLIER', isActive: true, isDeleted: false }],
+      ['driver_1', { id: 'driver_1', email: 'driver1@example.com', fullName: 'Driver One', role: 'DRIVER', isActive: true, isDeleted: false }],
       ['aff_1', { id: 'aff_1', email: 'aff1@example.com', fullName: 'Affiliate One', role: 'RESELLER', isActive: true, isDeleted: false }],
       ['admin_1', { id: 'admin_1', email: 'admin@example.com', fullName: 'Admin One', role: 'ADMIN', isActive: true, isDeleted: false }],
     ]),
@@ -259,6 +260,16 @@ async function withMockTrackCEnv(fn) {
       if (!s) throw new Error('Shipment not found');
       Object.assign(s, data, { updatedAt: new Date() });
       return hydrateShipment(s);
+    },
+    updateMany: async ({ where, data }) => {
+      let count = 0;
+      for (const s of state.shipments.values()) {
+        if (matchesWhere(s, where)) {
+          Object.assign(s, data, { updatedAt: new Date() });
+          count += 1;
+        }
+      }
+      return { count };
     },
   };
   prisma.shipmentTrackingEvent = {
@@ -444,6 +455,8 @@ test('Track C1 OTP Sync: OUT_FOR_DELIVERY generates/persists 4-digit PIN on Logi
       shipmentType: 'FORWARD',
       isReverse: false,
       status: 'IN_TRANSIT',
+      driverId: 'driver_1',
+      assignedDriverId: 'driver_1',
       deliveryOtp: null,
       isDeleted: false,
       createdAt: new Date(),
@@ -501,6 +514,45 @@ test('Track C1 OTP Sync: OUT_FOR_DELIVERY generates/persists 4-digit PIN on Logi
     );
     assert.equal(resendRes.statusCode, 200);
     assert.equal(resendRes.body.data.otp, persistedOtp);
+
+    // Security: DRIVER calling resendDeliveryOtpEmail must NOT receive buyer OTP in message or data
+    const driverResendRes = createMockRes();
+    await orderController.resendDeliveryOtpEmail(
+      {
+        params: { id: 'ord_ofd_new' },
+        body: {},
+        user: { id: 'driver_1', role: 'DRIVER', email: 'driver1@example.com' },
+      },
+      driverResendRes
+    );
+    assert.equal(driverResendRes.statusCode, 200);
+    assert.equal(driverResendRes.body.data?.otp, undefined, 'DRIVER must never receive buyer OTP in resendDeliveryOtpEmail data');
+    assert.equal(
+      driverResendRes.body.message.includes('(OTP:') || driverResendRes.body.message.includes(persistedOtp),
+      false,
+      'DRIVER must never receive buyer OTP in resendDeliveryOtpEmail message'
+    );
+
+    // Security: DRIVER or SUPPLIER calling sendOtpEmail to their own req.user.email must reject with 403
+    const driverSendSelfRes = createMockRes();
+    await orderController.sendOtpEmail(
+      {
+        body: { orderId: 'ord_ofd_new', type: 'DELIVERY', email: 'driver1@example.com' },
+        user: { id: 'driver_1', role: 'DRIVER', email: 'driver1@example.com' },
+      },
+      driverSendSelfRes
+    );
+    assert.equal(driverSendSelfRes.statusCode, 403, 'DRIVER must not be allowed to dispatch buyer OTP to own email');
+
+    const supSendSelfRes = createMockRes();
+    await orderController.sendOtpEmail(
+      {
+        body: { orderId: 'ord_ofd_new', type: 'DELIVERY', email: 'sup1@example.com' },
+        user: { id: 'sup_1', role: 'SUPPLIER', email: 'sup1@example.com' },
+      },
+      supSendSelfRes
+    );
+    assert.equal(supSendSelfRes.statusCode, 403, 'SUPPLIER must not be allowed to dispatch buyer OTP to own email');
 
     // shipment.controller.js updateShipmentStatus -> OUT_FOR_DELIVERY also preserves/generates deliveryOtp
     state.orders.set('ord_shp_ctrl', {
@@ -608,6 +660,8 @@ test('Track C1 Cancel Hook: cancelOrder cancels un-dispatched shipment, logs Tra
     );
 
     assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.shipmentStatus, 'CANCELLED', 'cancelOrder response must reflect shipmentStatus: CANCELLED');
+    assert.equal(res.body.data.deliveryOtp, null, 'cancelOrder response must clear deliveryOtp');
     assert.equal(state.orders.get('ord_cancel_ok').orderStatus, 'CANCELLED');
     assert.equal(state.orders.get('ord_cancel_ok').paymentStatus, 'REFUNDED');
     assert.equal(state.shipments.get('shp_cancel_ok').status, 'CANCELLED', 'Forward shipment must transition to CANCELLED');

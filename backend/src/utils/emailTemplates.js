@@ -1,6 +1,6 @@
-import crypto from 'node:crypto';
 import transporter from '../config/emailTransporter.js';
 import prisma from '../config/prisma.js';
+import { resolveOrPersistForwardShipmentOtp } from './shipmentOtp.util.js';
 
 /**
  * Generate high-conversion, professional Meesho-themed HTML email template
@@ -738,17 +738,6 @@ export const getCourierTrackingUrl = (courier = '', awb = '') => {
 };
 
 /**
- * Deterministic 4-digit OTP generator for orders
- */
-export const generateOrderDeliveryOtp = (orderId, type = 'DELIVERY') => {
-  if (!orderId) return Math.floor(1000 + Math.random() * 9000);
-  const isPickup = (type || '').toUpperCase().includes('PICKUP') || (type || '').toUpperCase().includes('RETURN');
-  const multiplier = isPickup ? 41 : 33;
-  const seed = String(orderId).split('').reduce((acc, char) => (acc * multiplier + char.charCodeAt(0)) % 9000, 1000);
-  return Math.abs(seed) + 1000;
-};
-
-/**
  * Branded Order Dispatched (SHIPPED) HTML Email Template
  */
 export const getOrderDispatchedEmailHtml = ({
@@ -1226,34 +1215,12 @@ export const sendOrderOutForDeliveryEmail = async ({
 
     let finalOtp = otp ? String(otp).trim() : null;
     if (!finalOtp && targetOrderId) {
-      let shipments = Array.isArray(orderData.logisticsShipments) ? orderData.logisticsShipments : [];
-      if (shipments.length === 0 && prisma.logisticsShipment?.findMany) {
-        shipments = await prisma.logisticsShipment.findMany({
-          where: { orderId: targetOrderId, isDeleted: false },
-          orderBy: { createdAt: 'desc' },
-        });
-      }
-      const fwd = shipments.find(
-        (s) =>
-          s &&
-          !s.isDeleted &&
-          !s.isReverse &&
-          (!s.shipmentType || s.shipmentType === 'FORWARD') &&
-          !['CANCELLED', 'RETURNED_TO_WAREHOUSE'].includes(s.status)
-      );
-      if (fwd) {
-        if (fwd.deliveryOtp) {
-          finalOtp = String(fwd.deliveryOtp).trim();
-        } else {
-          finalOtp = String(crypto.randomInt(1000, 10000));
-          if (prisma.logisticsShipment?.update) {
-            await prisma.logisticsShipment.update({
-              where: { id: fwd.id },
-              data: { deliveryOtp: finalOtp },
-            });
-          }
-        }
-      }
+      const persisted = await resolveOrPersistForwardShipmentOtp(prisma, targetOrderId, {
+        preloadedShipments: Array.isArray(orderData.logisticsShipments)
+          ? orderData.logisticsShipments
+          : null,
+      });
+      finalOtp = persisted.deliveryOtp;
     }
 
     if (!finalOtp) {

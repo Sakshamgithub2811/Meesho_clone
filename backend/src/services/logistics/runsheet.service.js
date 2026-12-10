@@ -90,7 +90,7 @@ export async function createDeliveryRunsheet({ warehouseId, riderId, shipmentIds
     const otpAssignments = [];
 
     for (const s of shipments) {
-      const otp = s.deliveryOtp || generate4DigitOtp();
+      const otp = String(s.deliveryOtp || '').trim() || generate4DigitOtp();
 
       const updated = await tx.logisticsShipment.update({
         where: { id: s.id },
