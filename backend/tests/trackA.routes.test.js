@@ -555,6 +555,10 @@ function createInitialDbState() {
   const loginOtps = new Map();
   const codOtps = new Map();
   const firebaseTokens = new Map();
+  const staffRoles = new Map();
+  const platformSettings = new Map();
+  const adminAuditLogs = [];
+  const storeAuditLogs = [];
 
   return {
     profiles,
@@ -571,6 +575,10 @@ function createInitialDbState() {
     loginOtps,
     codOtps,
     firebaseTokens,
+    staffRoles,
+    platformSettings,
+    adminAuditLogs,
+    storeAuditLogs,
   };
 }
 
@@ -694,6 +702,11 @@ async function withMockServer(fn) {
     referral: prisma.referral,
     coupon: prisma.coupon,
     codOtpVerification: prisma.codOtpVerification,
+    loginOtp: prisma.loginOtp,
+    platformSettingsConfig: prisma.platformSettingsConfig,
+    staffRoleConfig: prisma.staffRoleConfig,
+    adminAuditLog: prisma.adminAuditLog,
+    storeAuditLog: prisma.storeAuditLog,
     $transaction: prisma.$transaction,
     $executeRaw: prisma.$executeRaw,
     $queryRaw: prisma.$queryRaw,
@@ -1179,6 +1192,109 @@ async function withMockServer(fn) {
   txClient.coupon = prisma.coupon;
   txClient.referral = prisma.referral;
   txClient.codOtpVerification = prisma.codOtpVerification;
+
+  prisma.loginOtp = {
+    upsert: async ({ where, update, create }) => {
+      const existing = state.loginOtps.get(where.email);
+      if (existing) {
+        Object.assign(existing, update);
+        return { ...existing };
+      }
+      const row = { createdAt: new Date(), ...create };
+      state.loginOtps.set(row.email, row);
+      return { ...row };
+    },
+    findUnique: async ({ where }) => {
+      const row = state.loginOtps.get(where.email);
+      return row ? { ...row } : null;
+    },
+    delete: async ({ where }) => {
+      const row = state.loginOtps.get(where.email);
+      state.loginOtps.delete(where.email);
+      return row || null;
+    },
+  };
+
+  prisma.platformSettingsConfig = {
+    findUnique: async ({ where }) => {
+      const row = state.platformSettings.get(where.id);
+      return row ? { ...row } : null;
+    },
+    upsert: async ({ where, update, create }) => {
+      const existing = state.platformSettings.get(where.id);
+      if (existing) {
+        Object.assign(existing, update, { updatedAt: new Date() });
+        return { ...existing };
+      }
+      const row = {
+        id: where.id || 'default',
+        commissionRate: 0,
+        minPayoutThreshold: 500,
+        freeShippingThreshold: 499,
+        shippingFee: 49,
+        codEnabled: true,
+        maintenanceMode: false,
+        supportEmail: 'support@mshoppy.in',
+        supportPhone: '1800-890-1234',
+        updatedBy: 'Super Admin',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...create,
+      };
+      state.platformSettings.set(row.id, row);
+      return { ...row };
+    },
+  };
+
+  prisma.staffRoleConfig = {
+    findMany: async () => Array.from(state.staffRoles.values()),
+    findFirst: async ({ where } = {}) => {
+      for (const row of state.staffRoles.values()) {
+        if (matchesWhere(row, where)) return { ...row };
+      }
+      return null;
+    },
+    findUnique: async ({ where } = {}) => {
+      for (const row of state.staffRoles.values()) {
+        if (where.id && row.id === where.id) return { ...row };
+        if (where.email && row.email?.toLowerCase() === String(where.email).toLowerCase()) return { ...row };
+      }
+      return null;
+    },
+    upsert: async ({ where, update, create }) => {
+      let existing = null;
+      for (const row of state.staffRoles.values()) {
+        if (where.id && row.id === where.id) existing = row;
+        if (where.email && row.email?.toLowerCase() === String(where.email).toLowerCase()) existing = row;
+      }
+      if (existing) {
+        Object.assign(existing, update, { updatedAt: new Date() });
+        return { ...existing };
+      }
+      const row = { createdAt: new Date(), updatedAt: new Date(), ...create };
+      state.staffRoles.set(row.id, row);
+      return { ...row };
+    },
+  };
+
+  prisma.adminAuditLog = {
+    create: async ({ data }) => {
+      const row = { id: `alog_${state.adminAuditLogs.length + 1}`, timestamp: new Date(), ...data };
+      state.adminAuditLogs.push(row);
+      return { ...row };
+    },
+    findMany: async ({ where } = {}) => state.adminAuditLogs.filter((r) => matchesWhere(r, where)),
+    count: async ({ where } = {}) => state.adminAuditLogs.filter((r) => matchesWhere(r, where)).length,
+  };
+
+  prisma.storeAuditLog = {
+    create: async ({ data }) => {
+      const row = { id: `sa_${state.storeAuditLogs.length + 1}`, createdAt: new Date(), ...data };
+      state.storeAuditLogs.push(row);
+      return { ...row };
+    },
+    findMany: async ({ where } = {}) => state.storeAuditLogs.filter((r) => matchesWhere(r, where)),
+  };
 
   prisma.$transaction = async (cb) => cb(txClient);
   prisma.$executeRaw = async () => 1;

@@ -153,7 +153,7 @@ export const requestWithdrawal = async (req, res) => {
 
     const { amount, method = 'bank', destination = 'Bank Account' } = req.body;
 
-    const currentSettings = getDirectSettings();
+    const currentSettings = await getDirectSettings();
     const minPayout = Number(currentSettings.minPayoutThreshold ?? 500);
 
     const numAmount = parseFloat(amount);

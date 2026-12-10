@@ -13,24 +13,11 @@ import { assertConsumerPortalRole } from '../../middlewares/ownership.middleware
 const MAX_LOGIN_OTP_ATTEMPTS = 5;
 const loginOtpAttemptKey = (email) => `login_otp:${email}`;
 
-// Ensure PostgreSQL login_otps table exists for durable multi-instance Serverless OTP storage
-let isOtpTableReady = false;
-async function ensureOtpTable() {
-  if (isOtpTableReady) return;
-  try {
-    await prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS login_otps (
-        email VARCHAR(255) PRIMARY KEY,
-        otp VARCHAR(10) NOT NULL,
-        full_name VARCHAR(255),
-        expires_at BIGINT NOT NULL,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    isOtpTableReady = true;
-  } catch (err) {
-    console.warn("ensureOtpTable warning:", err.message);
-  }
+async function clearLoginOtpRecords(cleanEmail) {
+  await prisma.loginOtp.delete({ where: { email: cleanEmail } }).catch(() => {});
+  await prisma.codOtpVerification
+    ?.delete?.({ where: { lookupKey: loginOtpAttemptKey(cleanEmail) } })
+    .catch(() => {});
 }
 
 // 1. REGISTER USER / CUSTOMER
@@ -252,15 +239,23 @@ export const sendLoginOtp = async (req, res) => {
       if (user?.fullName) fullName = user.fullName;
     } catch (e) {}
 
-    // 1. Durable PostgreSQL storage (persists across all Vercel Serverless containers & cold starts)
-    await ensureOtpTable();
+    // 1. Durable PostgreSQL storage via Prisma LoginOtp model
     try {
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO login_otps (email, otp, full_name, expires_at)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (email) DO UPDATE
-        SET otp = EXCLUDED.otp, expires_at = EXCLUDED.expires_at, full_name = EXCLUDED.full_name, created_at = CURRENT_TIMESTAMP;
-      `, cleanEmail, otp, fullName, BigInt(expiresAt));
+      await prisma.loginOtp.upsert({
+        where: { email: cleanEmail },
+        update: {
+          otp,
+          fullName,
+          expiresAt: BigInt(expiresAt),
+          createdAt: new Date(),
+        },
+        create: {
+          email: cleanEmail,
+          otp,
+          fullName,
+          expiresAt: BigInt(expiresAt),
+        },
+      });
     } catch (dbErr) {
       console.error("DB login_otps save failed:", dbErr.message);
       return res.status(500).json({ error: "Failed to store login OTP. Database is unavailable." });
@@ -331,18 +326,16 @@ export const verifyLoginOtp = async (req, res) => {
     const cleanEmail = email.toLowerCase().trim();
     let record = null;
 
-    // 1. Fetch from durable PostgreSQL storage first (handles serverless cold starts across any container)
-    await ensureOtpTable();
+    // 1. Fetch from durable PostgreSQL storage via Prisma LoginOtp
     try {
-      const rows = await prisma.$queryRawUnsafe(
-        'SELECT * FROM login_otps WHERE email = $1',
-        cleanEmail
-      );
-      if (Array.isArray(rows) && rows.length > 0) {
+      const row = await prisma.loginOtp.findUnique({
+        where: { email: cleanEmail },
+      });
+      if (row) {
         record = {
-          otp: String(rows[0].otp).trim(),
-          expiresAt: Number(rows[0].expires_at),
-          fullName: rows[0].full_name
+          otp: String(row.otp).trim(),
+          expiresAt: Number(row.expiresAt),
+          fullName: row.fullName,
         };
       }
     } catch (dbErr) {
@@ -357,23 +350,20 @@ export const verifyLoginOtp = async (req, res) => {
     }
 
     if (Date.now() > record.expiresAt) {
-      try {
-        await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail);
-        await prisma.codOtpVerification?.delete?.({ where: { lookupKey: loginOtpAttemptKey(cleanEmail) } }).catch(() => {});
-      } catch (_) {}
+      await clearLoginOtpRecords(cleanEmail);
       return res.status(400).json({ 
         error: "This OTP has expired. Please request a fresh OTP code." 
       });
     }
 
     const attemptKey = loginOtpAttemptKey(cleanEmail);
+    let attemptRecord = null;
     let currentAttempts = 0;
     try {
-      const attemptRecord = await prisma.codOtpVerification?.findUnique?.({ where: { lookupKey: attemptKey } });
+      attemptRecord = await prisma.codOtpVerification?.findUnique?.({ where: { lookupKey: attemptKey } });
       currentAttempts = Number(attemptRecord?.attempts || 0);
       if (currentAttempts >= MAX_LOGIN_OTP_ATTEMPTS) {
-        await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail).catch(() => {});
-        await prisma.codOtpVerification?.delete?.({ where: { lookupKey: attemptKey } }).catch(() => {});
+        await clearLoginOtpRecords(cleanEmail);
         return res.status(429).json({
           error: "Too many invalid OTP attempts. Please request a fresh OTP code."
         });
@@ -384,16 +374,30 @@ export const verifyLoginOtp = async (req, res) => {
       const nextAttempts = currentAttempts + 1;
       try {
         if (nextAttempts >= MAX_LOGIN_OTP_ATTEMPTS) {
-          await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail).catch(() => {});
-          await prisma.codOtpVerification?.delete?.({ where: { lookupKey: attemptKey } }).catch(() => {});
+          await clearLoginOtpRecords(cleanEmail);
           return res.status(429).json({
             error: "Too many invalid OTP attempts. Please request a fresh OTP code."
           });
         }
-        await prisma.codOtpVerification?.update?.({
-          where: { lookupKey: attemptKey },
-          data: { attempts: { increment: 1 } },
-        }).catch(() => {});
+        if (attemptRecord) {
+          await prisma.codOtpVerification?.update?.({
+            where: { lookupKey: attemptKey },
+            data: { attempts: { increment: 1 } },
+          }).catch(() => {});
+        } else {
+          await prisma.codOtpVerification?.upsert?.({
+            where: { lookupKey: attemptKey },
+            update: { attempts: { increment: 1 } },
+            create: {
+              lookupKey: attemptKey,
+              email: cleanEmail,
+              otp: record.otp,
+              expiresAt: new Date(record.expiresAt),
+              attempts: 1,
+              verified: false,
+            },
+          }).catch(() => {});
+        }
       } catch (_) {}
       return res.status(400).json({ 
         error: "Invalid OTP code. Please enter the correct 6-digit code sent to your email." 
@@ -401,10 +405,7 @@ export const verifyLoginOtp = async (req, res) => {
     }
 
     // OTP Verified! Clear it from DB
-    try {
-      await prisma.$executeRawUnsafe('DELETE FROM login_otps WHERE email = $1', cleanEmail);
-      await prisma.codOtpVerification?.delete?.({ where: { lookupKey: attemptKey } }).catch(() => {});
-    } catch (_) {}
+    await clearLoginOtpRecords(cleanEmail);
 
     let profile;
     try {

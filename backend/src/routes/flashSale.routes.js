@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { verifyAuth, authorizeRole } from '../middlewares/auth.middleware.js';
 import { getActiveFlashSale, updateFlashSale } from '../controllers/flashSale.controller.js';
 
 const router = Router();
@@ -7,8 +8,8 @@ const router = Router();
 router.get('/active', getActiveFlashSale);
 router.get('/', getActiveFlashSale);
 
-// Update endpoint (can be called by Admin Panel in future)
-router.post('/config', updateFlashSale);
-router.put('/config', updateFlashSale);
+// Admin-only Flash Sale configuration endpoints
+router.post('/config', verifyAuth, authorizeRole('ADMIN'), updateFlashSale);
+router.put('/config', verifyAuth, authorizeRole('ADMIN'), updateFlashSale);
 
 export default router;

@@ -1,22 +1,23 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import prisma from '../../config/prisma.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
+import {
+  getPlatformSettingsConfig,
+  updatePlatformSettingsConfig,
+} from '../../utils/configStore.util.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const SETTINGS_FILE_PATH = path.resolve(__dirname, '../../config/platformSettingsConfig.json');
+function parseStrictNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return NaN;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
 
 /**
- * Helper to read settings directly from disk.
- * Throws explicit error if file cannot be read or parsed (No silent fallback).
+ * Async helper to read PlatformSettingsConfig from PostgreSQL (with short TTL cache & 0% commission default).
  */
-export function getDirectSettings() {
-  if (!fs.existsSync(SETTINGS_FILE_PATH)) {
-    throw new Error(`Platform settings file missing at: ${SETTINGS_FILE_PATH}`);
-  }
-  const rawData = fs.readFileSync(SETTINGS_FILE_PATH, 'utf-8');
-  return JSON.parse(rawData);
+export async function getDirectSettings(prismaClient = prisma) {
+  return getPlatformSettingsConfig(prismaClient);
 }
 
 /**
@@ -25,17 +26,17 @@ export function getDirectSettings() {
  */
 export const getPlatformSettings = async (req, res) => {
   try {
-    const settings = getDirectSettings();
+    const settings = await getPlatformSettingsConfig();
     return res.status(200).json({
       success: true,
       message: 'Platform settings retrieved successfully',
-      data: settings
+      data: settings,
     });
   } catch (error) {
     console.error('Error reading platform settings:', error);
     return res.status(500).json({
       success: false,
-      message: `Failed to load platform settings: ${error.message}`
+      message: `Failed to load platform settings: ${error.message}`,
     });
   }
 };
@@ -54,101 +55,109 @@ export const updatePlatformSettings = async (req, res) => {
       codEnabled,
       maintenanceMode,
       supportEmail,
-      supportPhone
-    } = req.body;
+      supportPhone,
+    } = req.body || {};
 
-    // Strict Validations
+    const validatedUpdates = {};
+
     if (commissionRate !== undefined) {
-      const comm = Number(commissionRate);
-      if (isNaN(comm) || comm < 0 || comm > 100) {
+      const comm = parseStrictNumber(commissionRate);
+      if (Number.isNaN(comm) || comm < 0 || comm > 100) {
         return res.status(400).json({
           success: false,
-          message: 'Commission rate must be a valid number between 0% and 100%.'
+          message: 'Commission rate must be a valid number between 0% and 100%.',
         });
       }
+      validatedUpdates.commissionRate = comm;
     }
 
     if (minPayoutThreshold !== undefined) {
-      const payout = Number(minPayoutThreshold);
-      if (isNaN(payout) || payout < 0) {
+      const payout = parseStrictNumber(minPayoutThreshold);
+      if (Number.isNaN(payout) || payout < 0) {
         return res.status(400).json({
           success: false,
-          message: 'Minimum payout threshold must be a positive number.'
+          message: 'Minimum payout threshold must be a positive number.',
         });
       }
+      validatedUpdates.minPayoutThreshold = payout;
     }
 
     if (freeShippingThreshold !== undefined) {
-      const freeShip = Number(freeShippingThreshold);
-      if (isNaN(freeShip) || freeShip < 0) {
+      const freeShip = parseStrictNumber(freeShippingThreshold);
+      if (Number.isNaN(freeShip) || freeShip < 0) {
         return res.status(400).json({
           success: false,
-          message: 'Free shipping threshold must be a positive number.'
+          message: 'Free shipping threshold must be a positive number.',
         });
       }
+      validatedUpdates.freeShippingThreshold = freeShip;
     }
 
     if (shippingFee !== undefined) {
-      const fee = Number(shippingFee);
-      if (isNaN(fee) || fee < 0) {
+      const fee = parseStrictNumber(shippingFee);
+      if (Number.isNaN(fee) || fee < 0) {
         return res.status(400).json({
           success: false,
-          message: 'Shipping fee must be a positive number.'
+          message: 'Shipping fee must be a positive number.',
         });
       }
+      validatedUpdates.shippingFee = fee;
     }
 
     if (supportEmail !== undefined) {
+      const emailStr = typeof supportEmail === 'string' ? supportEmail.trim() : '';
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(supportEmail.trim())) {
+      if (!emailRegex.test(emailStr)) {
         return res.status(400).json({
           success: false,
-          message: 'Please provide a valid support email address.'
+          message: 'Please provide a valid support email address.',
         });
       }
+      validatedUpdates.supportEmail = emailStr;
     }
 
-    // Read current settings
-    const current = getDirectSettings();
+    if (supportPhone !== undefined) {
+      const phoneStr = typeof supportPhone === 'string' ? supportPhone.trim() : String(supportPhone ?? '').trim();
+      if (!phoneStr) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid support phone number.',
+        });
+      }
+      validatedUpdates.supportPhone = phoneStr;
+    }
 
-    // Construct updated settings object
-    const updatedSettings = {
-      ...current,
-      commissionRate: commissionRate !== undefined ? Number(commissionRate) : current.commissionRate,
-      minPayoutThreshold: minPayoutThreshold !== undefined ? Number(minPayoutThreshold) : current.minPayoutThreshold,
-      freeShippingThreshold: freeShippingThreshold !== undefined ? Number(freeShippingThreshold) : current.freeShippingThreshold,
-      shippingFee: shippingFee !== undefined ? Number(shippingFee) : current.shippingFee,
-      codEnabled: codEnabled !== undefined ? Boolean(codEnabled) : current.codEnabled,
-      maintenanceMode: maintenanceMode !== undefined ? Boolean(maintenanceMode) : current.maintenanceMode,
-      supportEmail: supportEmail !== undefined ? supportEmail.trim() : current.supportEmail,
-      supportPhone: supportPhone !== undefined ? supportPhone.trim() : current.supportPhone,
-      updatedAt: new Date().toISOString(),
-      updatedBy: req.user?.fullName || req.user?.email || 'Admin'
-    };
+    if (codEnabled !== undefined) {
+      validatedUpdates.codEnabled = Boolean(codEnabled);
+    }
 
-    // Atomic write to disk
-    fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(updatedSettings, null, 2), 'utf-8');
+    if (maintenanceMode !== undefined) {
+      validatedUpdates.maintenanceMode = Boolean(maintenanceMode);
+    }
 
-    // Audit log
+    validatedUpdates.updatedBy = req.user?.fullName || req.user?.email || 'Admin';
+
+    const updatedSettings = await updatePlatformSettingsConfig(validatedUpdates);
+
     await logAdminAction({
       adminEmail: req.user?.email || 'admin@meesho.com',
       adminName: req.user?.fullName || 'Super Admin',
       action: 'PLATFORM_SETTINGS_UPDATED',
       targetType: 'SETTINGS',
       targetId: 'BUSINESS_CONFIG',
-      details: `Commission: ${updatedSettings.commissionRate}%, Free Delivery: ₹${updatedSettings.freeShippingThreshold}, COD: ${updatedSettings.codEnabled ? 'ON' : 'OFF'}`
+      details: `Commission: ${updatedSettings.commissionRate}%, Free Delivery: ₹${updatedSettings.freeShippingThreshold}, COD: ${updatedSettings.codEnabled ? 'ON' : 'OFF'}`,
     });
 
     return res.status(200).json({
       success: true,
       message: 'Platform settings saved and applied successfully!',
-      data: updatedSettings
+      data: updatedSettings,
     });
   } catch (error) {
     console.error('Error saving platform settings:', error);
     return res.status(500).json({
       success: false,
-      message: `Failed to save platform settings: ${error.message}`
+      message: `Failed to save platform settings: ${error.message}`,
     });
   }
 };
@@ -159,7 +168,7 @@ export const updatePlatformSettings = async (req, res) => {
  */
 export const getPublicSettings = async (req, res) => {
   try {
-    const settings = getDirectSettings();
+    const settings = await getPlatformSettingsConfig();
     return res.status(200).json({
       success: true,
       data: {
@@ -168,14 +177,14 @@ export const getPublicSettings = async (req, res) => {
         shippingFee: settings.shippingFee,
         maintenanceMode: settings.maintenanceMode,
         supportEmail: settings.supportEmail,
-        supportPhone: settings.supportPhone
-      }
+        supportPhone: settings.supportPhone,
+      },
     });
   } catch (error) {
     console.error('Error retrieving public platform settings:', error);
     return res.status(500).json({
       success: false,
-      message: `Failed to retrieve public settings: ${error.message}`
+      message: `Failed to retrieve public settings: ${error.message}`,
     });
   }
 };

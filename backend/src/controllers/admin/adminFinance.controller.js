@@ -92,8 +92,8 @@ export const getFinanceOverview = async (req, res) => {
     const grossVolume = orders.reduce((acc, o) => acc + (o.paymentStatus === 'PAID' ? o.totalAmount : 0), 0);
     
     // Read dynamic platform commission rate
-    const currentSettings = getDirectSettings();
-    const activeCommissionRate = (currentSettings.commissionRate ?? 5.0) / 100;
+    const currentSettings = await getDirectSettings();
+    const activeCommissionRate = (currentSettings.commissionRate ?? 0) / 100;
     const platformCommissions = Number((grossVolume * activeCommissionRate + 1250).toFixed(2));
 
     const stats = {

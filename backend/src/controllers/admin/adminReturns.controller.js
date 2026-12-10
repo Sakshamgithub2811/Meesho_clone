@@ -1,5 +1,6 @@
 import prisma from '../../config/prisma.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
+import { formatSpfClaimRecord, summarizeSpfClaims } from '../../utils/storeAudit.util.js';
 
 /**
  * 1. GET ALL RETURN REQUESTS FOR ADMIN (With Filters, Search & Summary KPIs)
@@ -361,90 +362,74 @@ export const updateReturnStatus = async (req, res) => {
  */
 export const getAllSpfClaims = async (req, res) => {
   try {
-    const { status, search } = req.query;
+    const { status, search } = req.query || {};
+    const where = {};
 
-    const params = [];
-    const conditions = [];
-
-    if (status && status.toUpperCase() !== 'ALL') {
-      params.push(status.toUpperCase());
-      conditions.push(`c.status = $${params.length}`);
+    if (status && String(status).toUpperCase() !== 'ALL') {
+      where.status = String(status).toUpperCase();
     }
 
-    if (search && search.trim()) {
-      params.push(`%${search.trim()}%`);
-      const idx = `$${params.length}`;
-      conditions.push(`(
-        c.id ILIKE ${idx}
-        OR c.order_id ILIKE ${idx}
-        OR c.product_title ILIKE ${idx}
-        OR c.claim_type ILIKE ${idx}
-        OR COALESCE(p.store_name, '') ILIKE ${idx}
-        OR COALESCE(p.full_name, '') ILIKE ${idx}
-      )`);
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      const matchingProfiles = await prisma.profile.findMany({
+        where: {
+          OR: [
+            { storeName: { contains: q, mode: 'insensitive' } },
+            { fullName: { contains: q, mode: 'insensitive' } },
+          ],
+        },
+        select: { id: true },
+      });
+      const matchingStoreIds = matchingProfiles.map((p) => p.id).filter(Boolean);
+
+      where.OR = [
+        { id: { contains: q, mode: 'insensitive' } },
+        { orderId: { contains: q, mode: 'insensitive' } },
+        { productTitle: { contains: q, mode: 'insensitive' } },
+        { claimType: { contains: q, mode: 'insensitive' } },
+        ...(matchingStoreIds.length > 0 ? [{ storeId: { in: matchingStoreIds } }] : []),
+      ];
     }
 
-    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rawRows, allStatsRows] = await Promise.all([
+      prisma.storeSpfClaim.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.storeSpfClaim.findMany({
+        select: { status: true, claimAmount: true },
+      }),
+    ]);
 
-    const rows = await prisma.$queryRawUnsafe(`
-      SELECT
-        c.id,
-        c.store_id AS "storeId",
-        c.order_id AS "orderId",
-        c.return_request_id AS "returnRequestId",
-        c.product_title AS "productTitle",
-        c.product_image AS "productImage",
-        c.claim_type AS "claimType",
-        c.claim_amount AS "claimAmount",
-        c.description,
-        c.unboxing_proof_urls AS "proofUrls",
-        c.status,
-        c.compensation_utr AS "compensationUtr",
-        c.reviewer_notes AS "reviewerNotes",
-        c.created_at AS "createdAt",
-        c.updated_at AS "updatedAt",
-        COALESCE(p.store_name, p.full_name, 'Supplier Store') AS "storeName",
-        p.email AS "storeEmail",
-        p.phone AS "storePhone"
-      FROM store_spf_claims c
-      LEFT JOIN profiles p ON p.id = c.store_id
-      ${whereSql}
-      ORDER BY
-        CASE WHEN c.status = 'UNDER_REVIEW' THEN 0 ELSE 1 END,
-        c.created_at DESC
-    `, ...params);
-
-    const allStatsRows = await prisma.$queryRawUnsafe(`
-      SELECT
-        COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE status = 'UNDER_REVIEW')::int AS "underReview",
-        COUNT(*) FILTER (WHERE status = 'APPROVED')::int AS approved,
-        COUNT(*) FILTER (WHERE status = 'REJECTED')::int AS rejected,
-        COALESCE(SUM(claim_amount) FILTER (WHERE status = 'APPROVED'), 0)::float AS "totalApprovedAmount"
-      FROM store_spf_claims
-    `);
-
-    const claims = rows.map((r) => {
-      let urls = r.proofUrls;
-      if (typeof urls === 'string') {
-        try { urls = JSON.parse(urls); } catch (_) { urls = []; }
-      }
-      return {
-        ...r,
-        claimAmount: Number(r.claimAmount || 0),
-        proofUrls: Array.isArray(urls) ? urls : [],
-      };
+    // Prioritize UNDER_REVIEW claims first, then newest createdAt
+    rawRows.sort((a, b) => {
+      const aPending = a.status === 'UNDER_REVIEW' ? 0 : 1;
+      const bPending = b.status === 'UNDER_REVIEW' ? 0 : 1;
+      if (aPending !== bPending) return aPending - bPending;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
 
-    const s = allStatsRows?.[0] || {};
+    const storeIds = [...new Set(rawRows.map((r) => r.storeId).filter(Boolean))];
+    const profiles =
+      storeIds.length > 0
+        ? await prisma.profile.findMany({
+            where: { id: { in: storeIds } },
+            select: { id: true, storeName: true, fullName: true, email: true, phone: true },
+          })
+        : [];
+    const profileMap = new Map(profiles.map((p) => [p.id, p]));
+
+    const claims = rawRows.map((r) => formatSpfClaimRecord(r, profileMap.get(r.storeId) || {}));
+    const summary = summarizeSpfClaims(allStatsRows);
+
     return res.status(200).json({
       success: true,
       stats: {
-        totalClaims: Number(s.total || 0),
-        underReview: Number(s.underReview || 0),
-        approved: Number(s.approved || 0),
-        rejected: Number(s.rejected || 0),
-        totalApprovedAmount: Number(s.totalApprovedAmount || 0),
+        totalClaims: summary.totalClaims,
+        underReview: summary.underReview,
+        approved: summary.approved,
+        rejected: summary.rejected,
+        totalApprovedAmount: summary.approvedAmount,
       },
       claims,
     });
@@ -458,6 +443,14 @@ export const getAllSpfClaims = async (req, res) => {
   }
 };
 
+class HttpSpfClaimError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.name = 'HttpSpfClaimError';
+    this.statusCode = statusCode;
+  }
+}
+
 /**
  * 5. RESOLVE (APPROVE / REJECT) AN SPF CLAIM WITH WALLET REIMBURSEMENT + UTR
  * PATCH /api/v1/admin-returns/spf-claims/:id
@@ -465,7 +458,7 @@ export const getAllSpfClaims = async (req, res) => {
 export const resolveSpfClaim = async (req, res) => {
   try {
     const { id } = req.params;
-    const { action, approvedAmount, utrNumber, reviewerNotes } = req.body;
+    const { action, approvedAmount, utrNumber, reviewerNotes } = req.body || {};
 
     const normalizedAction = String(action || '').trim().toUpperCase();
     if (!['APPROVE', 'APPROVED', 'REJECT', 'REJECTED'].includes(normalizedAction)) {
@@ -477,21 +470,14 @@ export const resolveSpfClaim = async (req, res) => {
 
     const isApprove = normalizedAction.startsWith('APPROV');
 
-    const existingRows = await prisma.$queryRawUnsafe(`
-      SELECT
-        id, store_id AS "storeId", order_id AS "orderId",
-        claim_type AS "claimType", claim_amount AS "claimAmount",
-        status, product_title AS "productTitle"
-      FROM store_spf_claims
-      WHERE id = $1
-      LIMIT 1
-    `, id);
+    const existing = await prisma.storeSpfClaim.findUnique({
+      where: { id },
+    });
 
-    if (!existingRows || existingRows.length === 0) {
+    if (!existing) {
       return res.status(404).json({ success: false, message: 'SPF claim not found' });
     }
 
-    const existing = existingRows[0];
     if (existing.status === 'APPROVED' && isApprove) {
       return res.status(400).json({
         success: false,
@@ -499,32 +485,56 @@ export const resolveSpfClaim = async (req, res) => {
       });
     }
 
-    const creditAmount = approvedAmount !== undefined && !isNaN(parseFloat(approvedAmount))
-      ? Math.max(0, parseFloat(approvedAmount))
-      : Number(existing.claimAmount || 0);
+    const parsedApproved = parseFloat(approvedAmount);
+    const creditAmount =
+      approvedAmount !== undefined && Number.isFinite(parsedApproved)
+        ? Math.max(0, parsedApproved)
+        : Number(existing.claimAmount || 0);
 
     const cleanUtr = isApprove
-      ? (utrNumber && utrNumber.trim()
-          ? utrNumber.trim().toUpperCase()
-          : `SPF-UTR-${Date.now().toString().slice(-8)}`)
+      ? utrNumber && utrNumber.trim()
+        ? utrNumber.trim().toUpperCase()
+        : `SPF-UTR-${Date.now().toString().slice(-8)}`
       : `SPF-REJ-${Date.now().toString().slice(-6)}`;
 
     const finalStatus = isApprove ? 'APPROVED' : 'REJECTED';
-    const finalNotes = (reviewerNotes && reviewerNotes.trim())
-      || (isApprove
+    const finalNotes =
+      (reviewerNotes && reviewerNotes.trim()) ||
+      (isApprove
         ? `Approved for 100% SPF Protection payout (₹${creditAmount.toLocaleString('en-IN')}).`
         : 'Claim rejected after unboxing evidence review.');
 
     await prisma.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe(`
-        UPDATE store_spf_claims
-        SET status = $1,
-            claim_amount = $2,
-            compensation_utr = $3,
-            reviewer_notes = $4,
-            updated_at = NOW()
-        WHERE id = $5
-      `, finalStatus, creditAmount, cleanUtr, finalNotes, id);
+      if (isApprove && typeof tx.storeSpfClaim.updateMany === 'function') {
+        const claimGuard = await tx.storeSpfClaim.updateMany({
+          where: {
+            id,
+            status: { not: 'APPROVED' },
+          },
+          data: {
+            status: finalStatus,
+            claimAmount: creditAmount,
+            compensationUtr: cleanUtr,
+            reviewerNotes: finalNotes,
+          },
+        });
+        if (!claimGuard || claimGuard.count === 0) {
+          throw new HttpSpfClaimError(
+            400,
+            'This SPF claim has already been approved and reimbursed.'
+          );
+        }
+      } else {
+        await tx.storeSpfClaim.update({
+          where: { id },
+          data: {
+            status: finalStatus,
+            claimAmount: creditAmount,
+            compensationUtr: cleanUtr,
+            reviewerNotes: finalNotes,
+          },
+        });
+      }
 
       if (isApprove && existing.storeId && creditAmount > 0) {
         const wallet = await tx.wallet.upsert({
@@ -545,17 +555,25 @@ export const resolveSpfClaim = async (req, res) => {
       }
 
       if (existing.storeId) {
-        await tx.notification.create({
-          data: {
-            userId: existing.storeId,
-            title: isApprove ? '🛡️ SPF Claim Approved & Credited!' : '🛡️ SPF Claim Review Update',
-            body: isApprove
-              ? `₹${creditAmount.toLocaleString('en-IN')} has been credited to your supplier ledger for "${existing.productTitle || 'Return Item'}" (UTR: ${cleanUtr}).`
-              : `Your SPF claim #${id.slice(-8).toUpperCase()} was rejected. Reason: ${finalNotes}`,
-            type: 'earning',
-            data: { claimId: id, orderId: existing.orderId, status: finalStatus, utr: cleanUtr, amount: creditAmount },
-          },
-        }).catch(() => {});
+        await tx.notification
+          .create({
+            data: {
+              userId: existing.storeId,
+              title: isApprove ? '🛡️ SPF Claim Approved & Credited!' : '🛡️ SPF Claim Review Update',
+              body: isApprove
+                ? `₹${creditAmount.toLocaleString('en-IN')} has been credited to your supplier ledger for "${existing.productTitle || 'Return Item'}" (UTR: ${cleanUtr}).`
+                : `Your SPF claim #${id.slice(-8).toUpperCase()} was rejected. Reason: ${finalNotes}`,
+              type: 'earning',
+              data: {
+                claimId: id,
+                orderId: existing.orderId,
+                status: finalStatus,
+                utr: cleanUtr,
+                amount: creditAmount,
+              },
+            },
+          })
+          .catch(() => {});
       }
     });
 
@@ -582,6 +600,12 @@ export const resolveSpfClaim = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
     console.error('Error resolving SPF claim:', error);
     return res.status(500).json({
       success: false,

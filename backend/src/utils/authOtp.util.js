@@ -85,20 +85,19 @@ async function verifyCodOtpRecord(prismaClient, lookupKey, inputOtp, channel, va
 }
 
 async function verifyLoginOtpsTableRecord(prismaClient, cleanEmail, inputOtp) {
-  if (typeof prismaClient.$queryRawUnsafe !== 'function') return null;
+  if (typeof prismaClient?.loginOtp?.findUnique !== 'function') return null;
 
-  let rows = [];
+  let row = null;
   try {
-    rows = await prismaClient.$queryRawUnsafe('SELECT * FROM login_otps WHERE email = $1', cleanEmail);
+    row = await prismaClient.loginOtp.findUnique({ where: { email: cleanEmail } });
   } catch {
     return null;
   }
 
-  if (!Array.isArray(rows) || rows.length === 0) return null;
-  const row = rows[0];
+  if (!row) return null;
 
-  if (Date.now() > Number(row.expires_at)) {
-    await prismaClient.$executeRawUnsafe?.('DELETE FROM login_otps WHERE email = $1', cleanEmail).catch(() => {});
+  if (Date.now() > Number(row.expiresAt)) {
+    await prismaClient.loginOtp.delete?.({ where: { email: cleanEmail } }).catch(() => {});
     return { ok: false, status: 401, message: 'This OTP has expired. Please request a new OTP.' };
   }
 
@@ -106,7 +105,7 @@ async function verifyLoginOtpsTableRecord(prismaClient, cleanEmail, inputOtp) {
     return { ok: false, status: 401, message: 'Invalid OTP code. Please enter the correct code.' };
   }
 
-  await prismaClient.$executeRawUnsafe?.('DELETE FROM login_otps WHERE email = $1', cleanEmail).catch(() => {});
+  await prismaClient.loginOtp.delete?.({ where: { email: cleanEmail } }).catch(() => {});
   return { ok: true, channel: 'email', value: cleanEmail };
 }
 

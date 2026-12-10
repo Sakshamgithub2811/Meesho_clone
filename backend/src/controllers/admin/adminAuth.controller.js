@@ -1,5 +1,4 @@
 import prisma from '../../config/prisma.js';
-import { getDirectStaff, saveStaff } from './adminStaff.controller.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
 import {
   signOptionalServerToken,
@@ -20,51 +19,57 @@ export const registerAdmin = async (req, res) => {
     const cleanEmail = authCtx.tokenEmail;
 
     if (!cleanEmail) {
-      return res.status(400).json({ error: "Verified email is required in authentication token" });
+      return res.status(400).json({ error: 'Verified email is required in authentication token' });
     }
 
     let profile = await prisma.profile.findFirst({
       where: {
         OR: [
           { id: { in: authCtx.candidateIds } },
-          { email: { equals: cleanEmail, mode: 'insensitive' } }
-        ]
-      }
+          { email: { equals: cleanEmail, mode: 'insensitive' } },
+        ],
+      },
     });
 
     if (profile) {
-      return res.status(400).json({ error: "User already registered with this email" });
+      return res.status(400).json({ error: 'User already registered with this email' });
     }
 
     profile = await prisma.profile.create({
       data: {
         id: firebaseUid,
         email: cleanEmail,
-        role: "ADMIN",
-        fullName: fullName || "New Admin"
-      }
+        role: 'ADMIN',
+        fullName: fullName || 'New Admin',
+      },
     });
 
-    // Auto-register in Staff Roster with verification status
-    const staffList = getDirectStaff();
-    const existingIndex = staffList.findIndex((s) => s.email?.toLowerCase() === cleanEmail);
+    const existingStaff = await prisma.staffRoleConfig?.findFirst?.({
+      where: {
+        OR: [
+          { email: { equals: cleanEmail, mode: 'insensitive' } },
+          { firebaseUid },
+        ],
+      },
+    });
     const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
 
-    if (existingIndex === -1) {
-      const newStaff = {
-        id: 'staff_' + firebaseUid,
-        firebaseUid,
-        email: cleanEmail,
-        fullName: (fullName || 'New Admin').trim(),
-        role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
-        permissions: isMaster ? ['ALL'] : [],
-        status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
-        isVerified: isMaster,
-        createdAt: new Date().toISOString(),
-        createdBy: 'Self Registration (Portal)'
-      };
-      staffList.push(newStaff);
-      saveStaff(staffList);
+    if (!existingStaff && prisma.staffRoleConfig?.upsert) {
+      const newStaff = await prisma.staffRoleConfig.upsert({
+        where: { email: cleanEmail },
+        update: {},
+        create: {
+          id: 'staff_' + firebaseUid,
+          firebaseUid,
+          email: cleanEmail,
+          fullName: (fullName || 'New Admin').trim(),
+          role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
+          permissions: isMaster ? ['ALL'] : [],
+          status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
+          isVerified: isMaster,
+          createdBy: 'Self Registration (Portal)',
+        },
+      });
 
       await logAdminAction({
         adminEmail: cleanEmail,
@@ -72,7 +77,7 @@ export const registerAdmin = async (req, res) => {
         action: 'ADMIN_REGISTERED',
         targetType: 'STAFF',
         targetId: newStaff.id,
-        details: `New admin registered: ${cleanEmail}. Status: ${newStaff.status}, Verified: ${newStaff.isVerified}`
+        details: `New admin registered: ${cleanEmail}. Status: ${newStaff.status}, Verified: ${newStaff.isVerified}`,
       });
     }
 
@@ -82,9 +87,8 @@ export const registerAdmin = async (req, res) => {
         ? 'Master Admin Registered & Verified Successfully'
         : 'Admin registration submitted! Your account is pending verification and role assignment by the Master Admin.',
       user: profile,
-      isPendingVerification: !isMaster
+      isPendingVerification: !isMaster,
     });
-
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -99,19 +103,21 @@ export const loginAdmin = async (req, res) => {
     const profile = await resolveLoginProfileByVerifiedToken(prisma, authCtx);
 
     if (!profile) {
-      return res.status(404).json({ error: "Admin Profile not found in database" });
+      return res.status(404).json({ error: 'Admin Profile not found in database' });
     }
 
     if (profile.isActive === false || profile.isDeleted === true) {
       return res.status(403).json({
         success: false,
-        error: "Aapka admin account inactive/deactivated hai. Kripya Master Admin se contact karein.",
-        code: "ACCOUNT_DEACTIVATED"
+        error: 'Aapka admin account inactive/deactivated hai. Kripya Master Admin se contact karein.',
+        code: 'ACCOUNT_DEACTIVATED',
       });
     }
 
     if (profile.role !== 'ADMIN' && profile.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ error: 'Access Denied: Your account does not have ADMIN privileges.' });
+      return res
+        .status(403)
+        .json({ error: 'Access Denied: Your account does not have ADMIN privileges.' });
     }
 
     const cleanEmail = (profile.email || authCtx.verifiedEmail || '').trim().toLowerCase();
@@ -120,27 +126,36 @@ export const loginAdmin = async (req, res) => {
     const isMaster = cleanEmail === ROOT_MASTER_EMAIL && authCtx.isEmailTrusted;
 
     if (!isMaster) {
-      const staffList = getDirectStaff();
-      const staffMember = staffList.find(
-        (s) => s.email?.toLowerCase() === cleanEmail || s.firebaseUid === profile.id
-      );
+      const staffMember = await prisma.staffRoleConfig?.findFirst?.({
+        where: {
+          OR: [
+            ...(cleanEmail ? [{ email: { equals: cleanEmail, mode: 'insensitive' } }] : []),
+            { firebaseUid: profile.id },
+          ],
+        },
+      });
 
-      // If user is not yet verified or role is still PENDING
-      if (!staffMember || staffMember.isVerified === false || staffMember.status === 'PENDING_VERIFICATION' || staffMember.role === 'PENDING') {
+      if (
+        !staffMember ||
+        staffMember.isVerified === false ||
+        staffMember.status === 'PENDING_VERIFICATION' ||
+        staffMember.role === 'PENDING'
+      ) {
         return res.status(403).json({
           success: false,
-          error: "Aapka admin account abhi verify nahi hua hai. Kripya Master Admin se account verify aur role assign karwayein.",
-          code: "ACCOUNT_PENDING_VERIFICATION",
-          isPendingVerification: true
+          error:
+            'Aapka admin account abhi verify nahi hua hai. Kripya Master Admin se account verify aur role assign karwayein.',
+          code: 'ACCOUNT_PENDING_VERIFICATION',
+          isPendingVerification: true,
         });
       }
 
-      // If user is marked INACTIVE
       if (staffMember.status === 'INACTIVE') {
         return res.status(403).json({
           success: false,
-          error: "Aapka admin account inactive/deactivated hai. Kripya Master Admin se contact karein.",
-          code: "ACCOUNT_DEACTIVATED"
+          error:
+            'Aapka admin account inactive/deactivated hai. Kripya Master Admin se contact karein.',
+          code: 'ACCOUNT_DEACTIVATED',
         });
       }
     }
@@ -156,9 +171,8 @@ export const loginAdmin = async (req, res) => {
       success: true,
       message: 'Login Success',
       ...(token ? { token } : {}),
-      user: profile
+      user: profile,
     });
-
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }

@@ -10,7 +10,11 @@ import { getUploadDir } from '../../middlewares/upload.middleware.js';
 import { uploadFileToSupabase } from '../../services/supabaseStorage.service.js';
 import { generateOrderPdf, generateBatchShippingLabelsPdf } from '../../services/invoicePdf.service.js';
 import { ensureOrderAwb } from '../../utils/awbTracking.util.js';
-import { logStoreStaffAction } from '../../utils/storeAudit.util.js';
+import {
+  logStoreStaffAction,
+  formatSpfClaimRecord,
+  summarizeSpfClaims,
+} from '../../utils/storeAudit.util.js';
 import { registerSupplierSseClient } from '../../utils/orderBroadcaster.util.js';
 import {
   resolveOrderAffiliateSettlement,
@@ -2984,29 +2988,23 @@ export const submitSpfClaim = async (req, res, next) => {
     const parsedAmount = Math.max(0, parseFloat(claimAmount) || 0);
     const safeProofUrls = Array.isArray(proofUrls) ? proofUrls.filter(Boolean) : [];
 
-    await prisma.$executeRawUnsafe(`
-      INSERT INTO store_spf_claims (
-        id, store_id, order_id, return_request_id, product_title, product_image,
-        claim_type, claim_amount, description, unboxing_proof_urls, status,
-        compensation_utr, reviewer_notes, created_at, updated_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'UNDER_REVIEW',
-        $11, $12, NOW(), NOW()
-      )
-    `,
-      claimId,
-      supplierId,
-      orderId,
-      returnRequestId || null,
-      productTitle,
-      productImage,
-      claimType,
-      parsedAmount,
-      description,
-      JSON.stringify(safeProofUrls),
-      `SPF-PEN-${Date.now().toString().slice(-6)}`,
-      'Claim submitted with unboxing proof. Trust & Safety desk review initiated.'
-    );
+    const createdClaim = await prisma.storeSpfClaim.create({
+      data: {
+        id: claimId,
+        storeId: supplierId,
+        orderId,
+        returnRequestId: returnRequestId || null,
+        productTitle,
+        productImage,
+        claimType,
+        claimAmount: parsedAmount,
+        description,
+        unboxingProofUrls: safeProofUrls,
+        status: 'UNDER_REVIEW',
+        compensationUtr: `SPF-PEN-${Date.now().toString().slice(-6)}`,
+        reviewerNotes: 'Claim submitted with unboxing proof. Trust & Safety desk review initiated.',
+      },
+    });
 
     // Also mark the return request status as disputed in ReturnRequest if present
     if (returnRequestId) {
@@ -3029,23 +3027,28 @@ export const submitSpfClaim = async (req, res, next) => {
       staffRole,
       action: 'SPF_CLAIM_FILED',
       resourceType: 'RETURN',
-      resourceId: claimId,
+      resourceId: createdClaim.id,
       description: `Filed SPF Claim (${claimType}) for Order #${orderId.slice(-6).toUpperCase()} (Claim Value: ₹${parsedAmount})`,
-      metadata: { claimId, orderId, claimType, claimAmount: parsedAmount, proofCount: safeProofUrls.length },
+      metadata: { claimId: createdClaim.id, orderId, claimType, claimAmount: parsedAmount, proofCount: safeProofUrls.length },
     }).catch(() => {});
 
     return res.status(201).json({
       success: true,
       message: '🛡️ Supplier Protection Fund (SPF) Claim filed successfully! Trust & Safety review active.',
       claim: {
-        id: claimId,
-        storeId: supplierId,
-        orderId,
-        claimType,
-        claimAmount: parsedAmount,
-        status: 'UNDER_REVIEW',
-        proofUrls: safeProofUrls,
-        createdAt: new Date().toISOString(),
+        id: createdClaim.id,
+        storeId: createdClaim.storeId,
+        orderId: createdClaim.orderId,
+        returnRequestId: createdClaim.returnRequestId ?? null,
+        claimType: createdClaim.claimType,
+        claimAmount: Number(createdClaim.claimAmount || 0),
+        status: createdClaim.status,
+        proofUrls: Array.isArray(createdClaim.unboxingProofUrls)
+          ? createdClaim.unboxingProofUrls
+          : safeProofUrls,
+        createdAt: createdClaim.createdAt
+          ? new Date(createdClaim.createdAt).toISOString()
+          : new Date().toISOString(),
       },
     });
   } catch (error) {
@@ -3065,51 +3068,22 @@ export const getSpfClaims = async (req, res, next) => {
       return res.status(401).json({ success: false, error: 'Unauthorized: Supplier session missing' });
     }
 
-    const rows = await prisma.$queryRawUnsafe(`
-      SELECT 
-        id,
-        store_id AS "storeId",
-        order_id AS "orderId",
-        return_request_id AS "returnRequestId",
-        product_title AS "productTitle",
-        product_image AS "productImage",
-        claim_type AS "claimType",
-        claim_amount AS "claimAmount",
-        description,
-        unboxing_proof_urls AS "proofUrls",
-        status,
-        compensation_utr AS "compensationUtr",
-        reviewer_notes AS "reviewerNotes",
-        created_at AS "createdAt",
-        updated_at AS "updatedAt"
-      FROM store_spf_claims
-      WHERE store_id = $1
-      ORDER BY created_at DESC
-    `, supplierId);
-
-    const claims = rows.map((r) => {
-      let urls = r.proofUrls;
-      if (typeof urls === 'string') {
-        try { urls = JSON.parse(urls); } catch (_) { urls = []; }
-      }
-      return {
-        ...r,
-        claimAmount: Number(r.claimAmount || 0),
-        proofUrls: Array.isArray(urls) ? urls : [],
-      };
+    const rows = await prisma.storeSpfClaim.findMany({
+      where: { storeId: supplierId },
+      orderBy: { createdAt: 'desc' },
     });
 
-    const approvedClaims = claims.filter((c) => c.status === 'APPROVED');
-    const totalProtectedAmount = approvedClaims.reduce((acc, c) => acc + c.claimAmount, 0);
+    const claims = rows.map((r) => formatSpfClaimRecord(r));
+    const summary = summarizeSpfClaims(claims);
 
     return res.status(200).json({
       success: true,
       stats: {
-        totalClaims: claims.length,
-        underReview: claims.filter((c) => c.status === 'UNDER_REVIEW').length,
-        approved: approvedClaims.length,
-        rejected: claims.filter((c) => c.status === 'REJECTED').length,
-        totalProtectedAmount,
+        totalClaims: summary.totalClaims,
+        underReview: summary.underReview,
+        approved: summary.approved,
+        rejected: summary.rejected,
+        totalProtectedAmount: summary.approvedAmount,
       },
       claims,
     });

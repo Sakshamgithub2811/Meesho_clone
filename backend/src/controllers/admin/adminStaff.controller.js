@@ -1,36 +1,45 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import prisma from '../../config/prisma.js';
 import admin from '../../config/firebaseAdmin.js';
 import { logAdminAction } from '../../utils/auditLogger.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const STAFF_FILE = path.resolve(__dirname, '../../config/staffRolesConfig.json');
-
-export function getDirectStaff() {
-  if (!fs.existsSync(STAFF_FILE)) {
-    return [];
-  }
-  try {
-    return JSON.parse(fs.readFileSync(STAFF_FILE, 'utf-8'));
-  } catch (e) {
-    return [];
-  }
-}
-
-export function saveStaff(data) {
-  fs.writeFileSync(STAFF_FILE, JSON.stringify(data, null, 2), 'utf-8');
-}
 
 export const ROLE_PERMISSIONS = {
   SUPER_ADMIN: ['ALL'],
   SUPPORT_AGENT: ['orders', 'returns', 'support'],
   CATALOG_MODERATOR: ['products', 'categories', 'reviews', 'banners'],
   FINANCE_OFFICER: ['finance', 'sellers', 'orders'],
-  PENDING: []
+  PENDING: [],
 };
+
+function resolvePermissions(role, customPermissions = [], fallback = []) {
+  if (role === 'SUPER_ADMIN') return ['ALL'];
+  if (role === 'CUSTOM') return Array.isArray(customPermissions) ? customPermissions : [];
+  return ROLE_PERMISSIONS[role] || fallback;
+}
+
+function normalizeStaffRecord(row) {
+  if (!row) return null;
+  let perms = row.permissions;
+  if (typeof perms === 'string') {
+    try {
+      perms = JSON.parse(perms);
+    } catch {
+      perms = [];
+    }
+  }
+  return {
+    ...row,
+    permissions: Array.isArray(perms) ? perms : [],
+  };
+}
+
+async function findStaffByIdentifier(id) {
+  if (!id) return null;
+  return prisma.staffRoleConfig.findFirst({
+    where: {
+      OR: [{ id }, { firebaseUid: id }],
+    },
+  });
+}
 
 /**
  * 1. GET ALL STAFF MEMBERS
@@ -39,9 +48,10 @@ export const ROLE_PERMISSIONS = {
  */
 export const getStaffList = async (req, res) => {
   try {
-    const staffList = getDirectStaff();
+    let staffList = await prisma.staffRoleConfig.findMany({
+      orderBy: { createdAt: 'asc' },
+    });
 
-    // Sync all registered ADMIN users from PostgreSQL database
     let dbAdmins = [];
     try {
       if (prisma?.profile?.findMany) {
@@ -52,12 +62,12 @@ export const getStaffList = async (req, res) => {
             email: true,
             fullName: true,
             createdAt: true,
-            isActive: true
-          }
+            isActive: true,
+          },
         });
       }
     } catch (dbErr) {
-      console.warn("Could not query DB profiles for admin sync:", dbErr.message);
+      console.warn('Could not query DB profiles for admin sync:', dbErr.message);
     }
 
     let hasChanges = false;
@@ -65,49 +75,67 @@ export const getStaffList = async (req, res) => {
       if (!adminUser.email) continue;
       const cleanEmail = adminUser.email.trim().toLowerCase();
       const existing = staffList.find((s) => s.email?.toLowerCase() === cleanEmail);
-
       const isMaster = cleanEmail === 'sakshamshrivastava2811@gmail.com';
 
       if (!existing) {
-        staffList.push({
-          id: 'staff_' + adminUser.id,
-          firebaseUid: adminUser.id,
-          email: cleanEmail,
-          fullName: isMaster ? 'Saksham Shrivastava' : (adminUser.fullName || 'Registered Admin'),
-          role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
-          permissions: isMaster ? ['ALL'] : [],
-          status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
-          isVerified: isMaster,
-          createdAt: adminUser.createdAt ? new Date(adminUser.createdAt).toISOString() : new Date().toISOString(),
-          createdBy: 'Database Sync (Admin Registration)'
+        await prisma.staffRoleConfig.upsert({
+          where: { email: cleanEmail },
+          update: {},
+          create: {
+            id: 'staff_' + adminUser.id,
+            firebaseUid: adminUser.id,
+            email: cleanEmail,
+            fullName: isMaster
+              ? 'Saksham Shrivastava'
+              : adminUser.fullName || 'Registered Admin',
+            role: isMaster ? 'SUPER_ADMIN' : 'PENDING',
+            permissions: isMaster ? ['ALL'] : [],
+            status: isMaster ? 'ACTIVE' : 'PENDING_VERIFICATION',
+            isVerified: isMaster,
+            createdAt: adminUser.createdAt ? new Date(adminUser.createdAt) : new Date(),
+            createdBy: 'Database Sync (Admin Registration)',
+          },
         });
         hasChanges = true;
       } else {
+        const patch = {};
         if (!existing.firebaseUid && adminUser.id) {
-          existing.firebaseUid = adminUser.id;
-          hasChanges = true;
+          patch.firebaseUid = adminUser.id;
         }
-        if (adminUser.fullName && existing.fullName !== adminUser.fullName && existing.fullName === 'New Admin') {
-          existing.fullName = adminUser.fullName;
-          hasChanges = true;
+        if (
+          adminUser.fullName &&
+          existing.fullName !== adminUser.fullName &&
+          existing.fullName === 'New Admin'
+        ) {
+          patch.fullName = adminUser.fullName;
         }
-        // Sole Root Master admin must always be verified
         if (isMaster && (!existing.isVerified || existing.role !== 'SUPER_ADMIN')) {
-          existing.isVerified = true;
-          existing.role = 'SUPER_ADMIN';
-          existing.status = 'ACTIVE';
-          existing.permissions = ['ALL'];
-          existing.fullName = 'Saksham Shrivastava';
+          patch.isVerified = true;
+          patch.role = 'SUPER_ADMIN';
+          patch.status = 'ACTIVE';
+          patch.permissions = ['ALL'];
+          patch.fullName = 'Saksham Shrivastava';
+        }
+        if (Object.keys(patch).length > 0) {
+          await prisma.staffRoleConfig.update({
+            where: { id: existing.id },
+            data: patch,
+          });
           hasChanges = true;
         }
       }
     }
 
     if (hasChanges) {
-      saveStaff(staffList);
+      staffList = await prisma.staffRoleConfig.findMany({
+        orderBy: { createdAt: 'asc' },
+      });
     }
 
-    return res.status(200).json({ success: true, data: staffList });
+    return res.status(200).json({
+      success: true,
+      data: staffList.map(normalizeStaffRecord),
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -119,50 +147,54 @@ export const getStaffList = async (req, res) => {
  */
 export const createStaffMember = async (req, res) => {
   try {
-    const { email, fullName, password, role = 'SUPPORT_AGENT', customPermissions = [] } = req.body;
+    const {
+      email,
+      fullName,
+      password,
+      role = 'SUPPORT_AGENT',
+      customPermissions = [],
+    } = req.body || {};
 
     if (!email || !email.trim() || !fullName || !fullName.trim()) {
       return res.status(400).json({ success: false, message: 'Name and email are required.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const staffList = getDirectStaff();
+    const existingStaff = await prisma.staffRoleConfig.findFirst({
+      where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+    });
 
-    if (staffList.some((s) => s.email.toLowerCase() === cleanEmail)) {
+    if (existingStaff) {
       return res.status(400).json({
         success: false,
-        message: `Staff member with email "${cleanEmail}" already exists.`
+        message: `Staff member with email "${cleanEmail}" already exists.`,
       });
     }
 
-    const permissions =
-      role === 'SUPER_ADMIN'
-        ? ['ALL']
-        : role === 'CUSTOM'
-        ? customPermissions
-        : ROLE_PERMISSIONS[role] || ['orders', 'returns'];
+    const permissions = resolvePermissions(role, customPermissions, ['orders', 'returns']);
 
-    // 1. Sync or Create Firebase Auth User with Password
     let firebaseUid = null;
-    const initialPassword = (password && password.trim().length >= 6) ? password.trim() : 'Meesho@123';
+    const initialPassword =
+      password && password.trim().length >= 6 ? password.trim() : 'Meesho@123';
 
     try {
-      if (admin?.auth) {
+      const authInstance = typeof admin?.auth === 'function' ? admin.auth() : admin?.auth;
+      if (authInstance?.getUserByEmail) {
         try {
-          const existingUser = await admin.auth().getUserByEmail(cleanEmail);
+          const existingUser = await authInstance.getUserByEmail(cleanEmail);
           firebaseUid = existingUser.uid;
-          if (password && password.trim().length >= 6) {
-            await admin.auth().updateUser(firebaseUid, {
+          if (password && password.trim().length >= 6 && authInstance.updateUser) {
+            await authInstance.updateUser(firebaseUid, {
               password: password.trim(),
-              displayName: fullName.trim()
+              displayName: fullName.trim(),
             });
           }
         } catch (getErr) {
-          if (getErr.code === 'auth/user-not-found') {
-            const createdUser = await admin.auth().createUser({
+          if (getErr.code === 'auth/user-not-found' && authInstance.createUser) {
+            const createdUser = await authInstance.createUser({
               email: cleanEmail,
               password: initialPassword,
-              displayName: fullName.trim()
+              displayName: fullName.trim(),
             });
             firebaseUid = createdUser.uid;
           } else {
@@ -174,7 +206,6 @@ export const createStaffMember = async (req, res) => {
       console.warn('[StaffController] Firebase auth user provisioning warning:', fbErr.message);
     }
 
-    // 2. Ensure Profile exists in PostgreSQL with ADMIN role
     if (firebaseUid) {
       await prisma.profile.upsert({
         where: { id: firebaseUid },
@@ -182,58 +213,56 @@ export const createStaffMember = async (req, res) => {
           role: 'ADMIN',
           fullName: fullName.trim(),
           email: cleanEmail,
-          isActive: true
+          isActive: true,
         },
         create: {
           id: firebaseUid,
           email: cleanEmail,
           fullName: fullName.trim(),
           role: 'ADMIN',
-          isActive: true
-        }
+          isActive: true,
+        },
       });
     } else {
-      const existingProfile = await prisma.profile.findFirst({ where: { email: cleanEmail } });
+      const existingProfile = await prisma.profile.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      });
       if (existingProfile) {
         await prisma.profile.update({
           where: { id: existingProfile.id },
-          data: { role: 'ADMIN', fullName: fullName.trim(), isActive: true }
+          data: { role: 'ADMIN', fullName: fullName.trim(), isActive: true },
         });
         firebaseUid = existingProfile.id;
       }
     }
 
-    // 3. Add to Staff Roster
-    const newStaff = {
-      id: 'staff_' + (firebaseUid || Date.now()),
-      firebaseUid: firebaseUid || null,
-      email: cleanEmail,
-      fullName: fullName.trim(),
-      role,
-      permissions,
-      status: 'ACTIVE',
-      isVerified: true,
-      createdAt: new Date().toISOString(),
-      createdBy: req.user?.fullName || req.user?.email || 'Super Admin'
-    };
+    const newStaff = await prisma.staffRoleConfig.create({
+      data: {
+        id: 'staff_' + (firebaseUid || Date.now()),
+        firebaseUid: firebaseUid || null,
+        email: cleanEmail,
+        fullName: fullName.trim(),
+        role,
+        permissions,
+        status: 'ACTIVE',
+        isVerified: true,
+        createdBy: req.user?.fullName || req.user?.email || 'Super Admin',
+      },
+    });
 
-    staffList.push(newStaff);
-    saveStaff(staffList);
-
-    // Audit log
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',
       adminName: req.user?.fullName || 'Super Admin',
       action: 'STAFF_MEMBER_CREATED',
       targetType: 'STAFF',
       targetId: newStaff.id,
-      details: `Created new staff "${fullName.trim()}" with role ${role} (Firebase UID: ${firebaseUid || 'Pending'})`
+      details: `Created new staff "${fullName.trim()}" with role ${role} (Firebase UID: ${firebaseUid || 'Pending'})`,
     });
 
     return res.status(201).json({
       success: true,
       message: `Staff member "${fullName.trim()}" created successfully with login credentials! (Password: ${initialPassword})`,
-      data: newStaff
+      data: normalizeStaffRecord(newStaff),
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -247,90 +276,94 @@ export const createStaffMember = async (req, res) => {
 export const updateStaffMember = async (req, res) => {
   try {
     const { id } = req.params;
-    const { role, customPermissions, status, password } = req.body;
+    const { role, customPermissions, status, password } = req.body || {};
 
-    const staffList = getDirectStaff();
-    const index = staffList.findIndex((s) => s.id === id || s.firebaseUid === id);
-
-    if (index === -1) {
+    const existing = await findStaffByIdentifier(id);
+    if (!existing) {
       return res.status(404).json({ success: false, message: 'Staff member not found.' });
     }
 
-    const prevRole = staffList[index].role;
-    const prevStatus = staffList[index].status;
+    const prevRole = existing.role;
+    const prevStatus = existing.status;
+    let resolvedFirebaseUid = existing.firebaseUid;
 
-    // Optional Password Reset
-    if (password && password.trim().length >= 6 && admin?.auth) {
+    if (password && password.trim().length >= 6) {
       try {
-        const uid = staffList[index].firebaseUid;
-        if (uid) {
-          await admin.auth().updateUser(uid, { password: password.trim() });
-        } else if (staffList[index].email) {
-          const fbUser = await admin.auth().getUserByEmail(staffList[index].email);
-          await admin.auth().updateUser(fbUser.uid, { password: password.trim() });
-          staffList[index].firebaseUid = fbUser.uid;
+        const authInstance = typeof admin?.auth === 'function' ? admin.auth() : admin?.auth;
+        if (authInstance?.updateUser) {
+          if (resolvedFirebaseUid) {
+            await authInstance.updateUser(resolvedFirebaseUid, { password: password.trim() });
+          } else if (existing.email && authInstance.getUserByEmail) {
+            const fbUser = await authInstance.getUserByEmail(existing.email);
+            await authInstance.updateUser(fbUser.uid, { password: password.trim() });
+            resolvedFirebaseUid = fbUser.uid;
+          }
         }
       } catch (pwErr) {
         console.warn('[StaffController] Password update error:', pwErr.message);
       }
     }
 
-    if (role) {
-      staffList[index].role = role;
-      if (role === 'SUPER_ADMIN') {
-        staffList[index].permissions = ['ALL'];
-      } else if (role === 'CUSTOM') {
-        staffList[index].permissions = customPermissions || [];
-      } else {
-        staffList[index].permissions = ROLE_PERMISSIONS[role] || staffList[index].permissions;
-      }
+    const updateData = {
+      updatedBy: req.user?.fullName || req.user?.email || 'Super Admin',
+      ...(resolvedFirebaseUid !== existing.firebaseUid ? { firebaseUid: resolvedFirebaseUid } : {}),
+    };
 
-      // When role is assigned to a pending/unverified admin, verify and activate account
-      if (!staffList[index].isVerified || staffList[index].status === 'PENDING_VERIFICATION' || staffList[index].status === 'PENDING_APPROVAL') {
-        staffList[index].isVerified = true;
-        staffList[index].status = 'ACTIVE';
-        staffList[index].verifiedBy = req.user?.fullName || req.user?.email || 'Master Admin';
-        staffList[index].verifiedAt = new Date().toISOString();
+    if (role) {
+      updateData.role = role;
+      updateData.permissions = resolvePermissions(
+        role,
+        customPermissions,
+        normalizeStaffRecord(existing).permissions
+      );
+
+      if (
+        !existing.isVerified ||
+        existing.status === 'PENDING_VERIFICATION' ||
+        existing.status === 'PENDING_APPROVAL'
+      ) {
+        updateData.isVerified = true;
+        updateData.status = 'ACTIVE';
+        updateData.verifiedBy = req.user?.fullName || req.user?.email || 'Master Admin';
+        updateData.verifiedAt = new Date();
       }
     }
 
     if (status) {
-      staffList[index].status = status;
+      updateData.status = status;
     }
 
-    staffList[index].updatedAt = new Date().toISOString();
-    staffList[index].updatedBy = req.user?.fullName || req.user?.email || 'Super Admin';
-    saveStaff(staffList);
+    const updated = await prisma.staffRoleConfig.update({
+      where: { id: existing.id },
+      data: updateData,
+    });
 
-    // Sync database profile isActive status if exists
     try {
-      const email = staffList[index].email;
-      if (prisma?.profile?.updateMany && email) {
+      if (prisma?.profile?.updateMany && updated.email) {
         await prisma.profile.updateMany({
-          where: { email: email.toLowerCase() },
+          where: { email: updated.email.toLowerCase() },
           data: {
-            isActive: staffList[index].status === 'ACTIVE'
-          }
+            isActive: updated.status === 'ACTIVE',
+          },
         });
       }
     } catch (dbErr) {
-      console.warn("DB profile sync error:", dbErr.message);
+      console.warn('DB profile sync error:', dbErr.message);
     }
 
-    // Audit log
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',
       adminName: req.user?.fullName || 'Super Admin',
       action: 'STAFF_MEMBER_UPDATED',
       targetType: 'STAFF',
       targetId: id,
-      details: `Updated staff "${staffList[index].fullName}" (${staffList[index].email}): Role [${prevRole} -> ${staffList[index].role}], Status [${prevStatus} -> ${staffList[index].status}], Verified [${staffList[index].isVerified}]`
+      details: `Updated staff "${updated.fullName}" (${updated.email}): Role [${prevRole} -> ${updated.role}], Status [${prevStatus} -> ${updated.status}], Verified [${updated.isVerified}]`,
     });
 
     return res.status(200).json({
       success: true,
-      message: `Admin "${staffList[index].fullName}" verified & updated successfully with role ${staffList[index].role}!`,
-      data: staffList[index]
+      message: `Admin "${updated.fullName}" verified & updated successfully with role ${updated.role}!`,
+      data: normalizeStaffRecord(updated),
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -344,57 +377,51 @@ export const updateStaffMember = async (req, res) => {
 export const verifyStaffMember = async (req, res) => {
   try {
     const { id } = req.params;
-    const { role = 'SUPPORT_AGENT', customPermissions = [] } = req.body;
+    const { role = 'SUPPORT_AGENT', customPermissions = [] } = req.body || {};
 
-    const staffList = getDirectStaff();
-    const index = staffList.findIndex((s) => s.id === id || s.firebaseUid === id);
-
-    if (index === -1) {
+    const existing = await findStaffByIdentifier(id);
+    if (!existing) {
       return res.status(404).json({ success: false, message: 'Admin account not found in roster.' });
     }
 
-    staffList[index].isVerified = true;
-    staffList[index].status = 'ACTIVE';
-    staffList[index].role = role;
-    staffList[index].permissions =
-      role === 'SUPER_ADMIN'
-        ? ['ALL']
-        : role === 'CUSTOM'
-        ? customPermissions
-        : ROLE_PERMISSIONS[role] || ['orders', 'returns'];
-    staffList[index].verifiedBy = req.user?.fullName || req.user?.email || 'Master Admin';
-    staffList[index].verifiedAt = new Date().toISOString();
-    staffList[index].updatedAt = new Date().toISOString();
+    const permissions = resolvePermissions(role, customPermissions, ['orders', 'returns']);
 
-    saveStaff(staffList);
+    const updated = await prisma.staffRoleConfig.update({
+      where: { id: existing.id },
+      data: {
+        isVerified: true,
+        status: 'ACTIVE',
+        role,
+        permissions,
+        verifiedBy: req.user?.fullName || req.user?.email || 'Master Admin',
+        verifiedAt: new Date(),
+      },
+    });
 
-    // Sync database profile isActive status
     try {
-      const email = staffList[index].email;
-      if (prisma?.profile?.updateMany && email) {
+      if (prisma?.profile?.updateMany && updated.email) {
         await prisma.profile.updateMany({
-          where: { email: email.toLowerCase() },
-          data: { isActive: true }
+          where: { email: updated.email.toLowerCase() },
+          data: { isActive: true },
         });
       }
     } catch (dbErr) {
-      console.warn("DB profile sync error on verify:", dbErr.message);
+      console.warn('DB profile sync error on verify:', dbErr.message);
     }
 
-    // Audit log
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',
       adminName: req.user?.fullName || 'Master Admin',
       action: 'ADMIN_ACCOUNT_VERIFIED',
       targetType: 'STAFF',
       targetId: id,
-      details: `Verified admin "${staffList[index].fullName}" (${staffList[index].email}) and assigned role "${role}"`
+      details: `Verified admin "${updated.fullName}" (${updated.email}) and assigned role "${role}"`,
     });
 
     return res.status(200).json({
       success: true,
-      message: `Admin account "${staffList[index].fullName}" has been verified and activated with role "${role}"!`,
-      data: staffList[index]
+      message: `Admin account "${updated.fullName}" has been verified and activated with role "${role}"!`,
+      data: normalizeStaffRecord(updated),
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -402,38 +429,36 @@ export const verifyStaffMember = async (req, res) => {
 };
 
 /**
- * 4. DELETE STAFF MEMBER
+ * 5. DELETE STAFF MEMBER
  * Route: DELETE /api/v1/admin-staff/:id
  */
 export const deleteStaffMember = async (req, res) => {
   try {
     const { id } = req.params;
-    let staffList = getDirectStaff();
-    const target = staffList.find((s) => s.id === id || s.firebaseUid === id);
+    const target = await findStaffByIdentifier(id);
 
     if (!target) {
       return res.status(404).json({ success: false, message: 'Staff member not found' });
     }
 
-    staffList = staffList.filter((s) => s.id !== id && s.firebaseUid !== id);
-    saveStaff(staffList);
+    await prisma.staffRoleConfig.delete({
+      where: { id: target.id },
+    });
 
-    // Audit log
     await logAdminAction({
       adminEmail: req.user?.email || 'Admin',
       adminName: req.user?.fullName || 'Super Admin',
       action: 'STAFF_MEMBER_DELETED',
       targetType: 'STAFF',
       targetId: id,
-      details: `Removed staff member "${target.fullName}" (${target.email})`
+      details: `Removed staff member "${target.fullName}" (${target.email})`,
     });
 
     return res.status(200).json({
       success: true,
-      message: `Staff member "${target.fullName}" removed successfully.`
+      message: `Staff member "${target.fullName}" removed successfully.`,
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
-

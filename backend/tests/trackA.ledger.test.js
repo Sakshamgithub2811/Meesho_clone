@@ -148,6 +148,8 @@ async function withMockLedgerEnv(fn) {
     codOtpVerification: prisma.codOtpVerification,
     storeIntegration: prisma.storeIntegration,
     supportTicket: prisma.supportTicket,
+    platformSettingsConfig: prisma.platformSettingsConfig,
+    storeAuditLog: prisma.storeAuditLog,
     $transaction: prisma.$transaction,
     $executeRawUnsafe: prisma.$executeRawUnsafe,
     $queryRawUnsafe: prisma.$queryRawUnsafe,
@@ -694,6 +696,34 @@ async function withMockLedgerEnv(fn) {
       Array.from(state.storeIntegrations.values()).filter((si) => matchesWhere(si, where)),
     findFirst: async ({ where } = {}) =>
       Array.from(state.storeIntegrations.values()).find((si) => matchesWhere(si, where)) || null,
+  };
+
+  let mockPlatformSettings = {
+    id: 'default',
+    commissionRate: 0,
+    minPayoutThreshold: 500,
+    freeShippingThreshold: 499,
+    shippingFee: 49,
+    codEnabled: true,
+    maintenanceMode: false,
+    supportEmail: 'support@mshoppy.in',
+    supportPhone: '1800-890-1234',
+    updatedBy: 'Super Admin',
+    updatedAt: new Date(),
+  };
+
+  prisma.platformSettingsConfig = {
+    findUnique: async ({ where } = {}) =>
+      where?.id === 'default' ? { ...mockPlatformSettings } : null,
+    upsert: async ({ update, create } = {}) => {
+      mockPlatformSettings = { ...mockPlatformSettings, ...create, ...update, updatedAt: new Date() };
+      return { ...mockPlatformSettings };
+    },
+  };
+
+  prisma.storeAuditLog = {
+    create: async ({ data }) => ({ id: `sa_${Date.now()}`, createdAt: new Date(), ...data }),
+    findMany: async () => [],
   };
 
   const txClient = {

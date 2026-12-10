@@ -1,10 +1,4 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const AUDIT_FILE = path.resolve(__dirname, '../../config/auditLogs.json');
+import prisma from '../../config/prisma.js';
 
 /**
  * 1. GET ALL ADMIN ACTIVITY AUDIT LOGS
@@ -13,46 +7,47 @@ const AUDIT_FILE = path.resolve(__dirname, '../../config/auditLogs.json');
  */
 export const getAuditLogs = async (req, res) => {
   try {
-    if (!fs.existsSync(AUDIT_FILE)) {
-      return res.status(200).json({ success: true, data: [] });
+    const { category, search, limit } = req.query || {};
+    const where = {};
+
+    if (category && String(category).trim().toUpperCase() !== 'ALL') {
+      where.targetType = {
+        equals: String(category).trim(),
+        mode: 'insensitive',
+      };
     }
 
-    let logs = [];
-    try {
-      logs = JSON.parse(fs.readFileSync(AUDIT_FILE, 'utf-8'));
-    } catch (e) {
-      logs = [];
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      where.OR = [
+        { adminName: { contains: q, mode: 'insensitive' } },
+        { adminEmail: { contains: q, mode: 'insensitive' } },
+        { action: { contains: q, mode: 'insensitive' } },
+        { details: { contains: q, mode: 'insensitive' } },
+      ];
     }
 
-    const { category, search } = req.query;
+    const parsedLimit = Number.parseInt(limit, 10);
+    const take = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 500;
 
-    let filtered = logs;
-
-    if (category && category.toUpperCase() !== 'ALL') {
-      filtered = filtered.filter(
-        (l) => l.targetType?.toUpperCase() === category.toUpperCase()
-      );
-    }
-
-    if (search && search.trim()) {
-      const q = search.trim().toLowerCase();
-      filtered = filtered.filter(
-        (l) =>
-          l.adminName?.toLowerCase().includes(q) ||
-          l.adminEmail?.toLowerCase().includes(q) ||
-          l.action?.toLowerCase().includes(q) ||
-          l.details?.toLowerCase().includes(q)
-      );
-    }
+    const [logs, totalCount] = await Promise.all([
+      prisma.adminAuditLog.findMany({
+        where,
+        orderBy: { timestamp: 'desc' },
+        take,
+      }),
+      typeof prisma.adminAuditLog.count === 'function'
+        ? prisma.adminAuditLog.count({ where })
+        : Promise.resolve(null),
+    ]);
 
     return res.status(200).json({
       success: true,
-      data: filtered,
-      totalCount: filtered.length
+      data: logs,
+      totalCount: totalCount !== null ? totalCount : logs.length,
     });
   } catch (error) {
     console.error('Error fetching audit logs:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };
-
