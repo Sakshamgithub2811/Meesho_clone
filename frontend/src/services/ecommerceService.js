@@ -716,7 +716,7 @@ export async function getOrderById(id) {
   }
 }
 
-export async function createOrder({ items, shippingAddress, paymentMethod, totalAmount, couponCode, referralCode, customerEmail }) {
+export async function createOrder({ items, shippingAddress, paymentMethod, totalAmount, couponCode, referralCode, customerEmail, codVerificationToken }) {
   try {
     const headers = await resolveAuthHeaders();
     const savedRef = referralCode || (typeof window !== 'undefined' ? localStorage.getItem('mshoppy_referral_code') : undefined) || undefined;
@@ -747,7 +747,8 @@ export async function createOrder({ items, shippingAddress, paymentMethod, total
         totalAmount,
         couponCode,
         referralCode: savedRef,
-        customerEmail: emailToSend
+        customerEmail: emailToSend,
+        ...(codVerificationToken ? { codVerificationToken } : {})
       }),
     });
     apiMemoryCache.delete(`orders_${getCustomerId()}`);

@@ -509,9 +509,10 @@ export const requestDropshipperWithdrawal = async (req, res) => {
     if (!firebaseUid) return;
 
     const { amount } = req.body;
-    const withdrawAmount = Number(amount);
+    const rawWithdrawAmount = Number(amount);
+    const withdrawAmount = Math.round(rawWithdrawAmount * 100) / 100;
 
-    if (!withdrawAmount || !Number.isFinite(withdrawAmount) || withdrawAmount < 100) {
+    if (!withdrawAmount || !Number.isFinite(rawWithdrawAmount) || !Number.isFinite(withdrawAmount) || withdrawAmount < 100) {
       return res.status(400).json({ success: false, message: 'Minimum withdrawal amount is ₹100' });
     }
 

@@ -10,6 +10,14 @@ import {
 } from '../utils/emailTemplates.js';
 import { broadcastNewOrderToSuppliers } from '../utils/orderBroadcaster.util.js';
 import {
+  ensureWalletInTx,
+  findAffiliateByReferralCode,
+  creditAffiliateMarginIdempotent,
+  clawbackAffiliateMarginInTx,
+  resolveOrderAffiliateSettlement,
+  awardReferralBonusOnDeliveryInTx,
+} from '../utils/affiliateSettlement.util.js';
+import {
   requireAuthenticatedUser,
   resolveTargetUserId,
   assertHasRole,
@@ -30,245 +38,6 @@ class HttpOrderError extends Error {
     this.name = 'HttpOrderError';
     this.statusCode = statusCode;
   }
-}
-
-function getAffiliateMarginDescriptionRegex() {
-  return /affiliate.*margin|custom margin|reseller.*margin/i;
-}
-
-async function ensureWalletInTx(tx, userId) {
-  let wallet = await tx.wallet.findUnique({ where: { userId } });
-  if (!wallet) {
-    wallet = await tx.wallet.create({
-      data: { userId, balance: 0, pending: 0 },
-    });
-  }
-  return wallet;
-}
-
-async function findAffiliateByReferralCode(client, referralCode, excludeUserId) {
-  const cleanRef = typeof referralCode === 'string' ? referralCode.trim().toUpperCase() : '';
-  if (!cleanRef) return null;
-  const cleanSuffix = cleanRef.replace(/^(MSHOPPY|AFF-)/, '');
-  const profile = await client.profile.findFirst({
-    where: {
-      OR: [
-        { storeName: cleanRef },
-        { id: cleanRef },
-        ...(cleanSuffix.length >= 3 ? [{ email: { startsWith: cleanSuffix.toLowerCase() } }] : []),
-        ...(cleanSuffix.length >= 4 ? [{ phone: { endsWith: cleanSuffix } }] : []),
-      ],
-    },
-    include: { wallet: true },
-  });
-  if (!profile || (excludeUserId && profile.id === excludeUserId)) return null;
-  return profile;
-}
-
-/**
- * Idempotently credit custom reseller/affiliate margin for a settled or prepaid order.
- */
-async function creditAffiliateMarginIdempotent(tx, { orderId, affiliateId, amount }) {
-  const creditAmount = Math.round(Number(amount || 0) * 100) / 100;
-  if (!orderId || !affiliateId || !(creditAmount > 0)) {
-    return { credited: false };
-  }
-
-  const wallet = await ensureWalletInTx(tx, affiliateId);
-  const existingTxns = await tx.walletTransaction.findMany({
-    where: { walletId: wallet.id, orderId },
-  });
-
-  const marginRegex = getAffiliateMarginDescriptionRegex();
-  const alreadyCredited = existingTxns.some(
-    (t) => t.type === 'credit' && marginRegex.test(t.description || '')
-  );
-  const alreadyClawedBack = existingTxns.some(
-    (t) => t.type === 'debit' && /clawback|reversal/i.test(t.description || '')
-  );
-  if (alreadyCredited || alreadyClawedBack) {
-    return { credited: false };
-  }
-
-  await tx.wallet.update({
-    where: { id: wallet.id },
-    data: { balance: { increment: creditAmount } },
-  });
-
-  const txn = await tx.walletTransaction.create({
-    data: {
-      walletId: wallet.id,
-      amount: creditAmount,
-      type: 'credit',
-      description: `Affiliate Custom Margin for Order #${orderId.slice(-6).toUpperCase()}`,
-      orderId,
-    },
-  });
-
-  return { credited: true, walletId: wallet.id, amount: creditAmount, transaction: txn };
-}
-
-/**
- * Atomically claw back any previously credited affiliate margin for a cancelled order.
- */
-async function clawbackAffiliateMarginInTx(tx, orderId) {
-  if (!orderId) return;
-  const txnsForOrder = await tx.walletTransaction.findMany({
-    where: { orderId },
-  });
-
-  const marginRegex = getAffiliateMarginDescriptionRegex();
-  const creditedByWallet = new Map();
-  const clawedByWallet = new Map();
-
-  for (const t of txnsForOrder) {
-    if (t.type === 'credit' && marginRegex.test(t.description || '')) {
-      creditedByWallet.set(t.walletId, (creditedByWallet.get(t.walletId) || 0) + Number(t.amount || 0));
-    } else if (t.type === 'debit' && /clawback|reversal/i.test(t.description || '')) {
-      clawedByWallet.set(t.walletId, (clawedByWallet.get(t.walletId) || 0) + Number(t.amount || 0));
-    }
-  }
-
-  for (const [walletId, creditedTotal] of creditedByWallet.entries()) {
-    const alreadyClawed = clawedByWallet.get(walletId) || 0;
-    const clawbackNeeded = Math.max(0, Math.round((creditedTotal - alreadyClawed) * 100) / 100);
-    if (clawbackNeeded <= 0) continue;
-
-    const affWallet = await tx.wallet.findUnique({ where: { id: walletId } });
-    if (!affWallet) continue;
-
-    let deductAmount = Math.min(Math.max(0, Number(affWallet.balance || 0)), clawbackNeeded);
-    if (deductAmount > 0) {
-      if (typeof tx.wallet?.updateMany === 'function') {
-        const res = await tx.wallet.updateMany({
-          where: { id: walletId, balance: { gte: deductAmount } },
-          data: { balance: { decrement: deductAmount } },
-        });
-        if (!res || res.count === 0) {
-          const latest = await tx.wallet.findUnique({ where: { id: walletId } });
-          deductAmount = Math.min(Math.max(0, Number(latest?.balance || 0)), clawbackNeeded);
-          if (deductAmount > 0) {
-            await tx.wallet.update({
-              where: { id: walletId },
-              data: { balance: { decrement: deductAmount } },
-            });
-          }
-        }
-      } else {
-        await tx.wallet.update({
-          where: { id: walletId },
-          data: { balance: { decrement: deductAmount } },
-        });
-      }
-    }
-
-    await tx.walletTransaction.create({
-      data: {
-        walletId,
-        amount: clawbackNeeded,
-        type: 'debit',
-        description: `Affiliate Margin Clawback for Cancelled Order #${orderId.slice(-6).toUpperCase()}`,
-        orderId,
-      },
-    });
-  }
-}
-
-async function resolveOrderAffiliateSettlement(tx, order) {
-  if (!order || order.orderStatus === 'CANCELLED') return;
-  const addr = order.shippingAddress && typeof order.shippingAddress === 'object' ? order.shippingAddress : {};
-  const itemMargin = (order.items || []).reduce((acc, it) => {
-    const baseP = Number(it.product?.price || 0);
-    const diff = baseP > 0 ? Math.max(0, Number(it.price || 0) - baseP) : 0;
-    return acc + diff * Number(it.quantity || 1);
-  }, 0);
-  const savedMargin = Number(addr.resellerMargin ?? addr.marginAmount ?? 0);
-  const commissionAmount = Math.round(Math.max(0, Number.isFinite(savedMargin) ? savedMargin : 0, itemMargin));
-  if (commissionAmount <= 0) return;
-
-  let affiliateId = null;
-  if (addr.affiliateId && addr.affiliateId !== order.userId) {
-    const p = await tx.profile.findUnique({ where: { id: addr.affiliateId } });
-    if (p) affiliateId = p.id;
-  }
-  if (!affiliateId && addr.referralCode) {
-    const p = await findAffiliateByReferralCode(tx, addr.referralCode, order.userId);
-    if (p) affiliateId = p.id;
-  }
-  if (!affiliateId && itemMargin > 0) {
-    const ref = await tx.referral.findFirst({ where: { referredId: order.userId } });
-    if (ref && ref.referrerId !== order.userId) affiliateId = ref.referrerId;
-  }
-
-  if (affiliateId) {
-    await creditAffiliateMarginIdempotent(tx, {
-      orderId: order.id,
-      affiliateId,
-      amount: commissionAmount,
-    });
-  }
-}
-
-/**
- * Award the ₹123 Refer & Earn bonus once per (referrer, referredUser) pair upon first delivered order.
- */
-async function awardReferralBonusOnDeliveryInTx(tx, order) {
-  const referral = await tx.referral.findFirst({
-    where: { referredId: order.userId },
-    include: { referrer: { include: { wallet: true } } },
-  });
-  if (!referral || referral.isRedeemed) return;
-
-  const referrerWallet = referral.referrer?.wallet || (await ensureWalletInTx(tx, referral.referrerId));
-  const friendDeliveredOrders = await tx.order.findMany({
-    where: { userId: referral.referredId, orderStatus: 'DELIVERED' },
-    select: { id: true },
-  });
-  const friendDeliveredIds = new Set(friendDeliveredOrders.map((o) => o.id));
-
-  const walletCredits = await tx.walletTransaction.findMany({
-    where: { walletId: referrerWallet.id, type: 'credit' },
-  });
-  const alreadyCreditedForFriend = walletCredits.some((t) => {
-    const desc = t.description || '';
-    if (!desc.includes('Refer & Earn')) return false;
-    return (
-      desc.includes(`Referral #${referral.id}`) ||
-      desc.includes(`Friend #${referral.referredId}`) ||
-      (t.orderId && friendDeliveredIds.has(t.orderId))
-    );
-  });
-  if (alreadyCreditedForFriend) return;
-
-  if (typeof tx.referral?.updateMany === 'function') {
-    const claim = await tx.referral.updateMany({
-      where: { id: referral.id, isRedeemed: false },
-      data: { isRedeemed: true, rewardAmount: (referral.rewardAmount || 0) + 123 },
-    });
-    if (!claim || claim.count === 0) return;
-  } else {
-    await tx.referral.update({
-      where: { id: referral.id },
-      data: { isRedeemed: true, rewardAmount: (referral.rewardAmount || 0) + 123 },
-    });
-  }
-
-  await tx.wallet.update({
-    where: { id: referrerWallet.id },
-    data: { balance: { increment: 123 } },
-  });
-
-  await tx.walletTransaction.create({
-    data: {
-      walletId: referrerWallet.id,
-      amount: 123,
-      type: 'credit',
-      description: `Refer & Earn: ₹123 credited! Friend's 1st order was delivered! (Referral #${referral.id}, Friend #${referral.referredId})`,
-      orderId: order.id,
-    },
-  });
-
-  console.log(`🎁 [Referral Reward] Credited ₹123 cash into referrer ${referral.referrerId}'s wallet!`);
 }
 
 export const createOrder = async (req, res) => {
@@ -427,14 +196,17 @@ export const createOrder = async (req, res) => {
       }
     }
 
-    // Atomic transaction: consume COD OTP (if present), decrement stock, create order, clear cart, settle prepaid margin
+    // Atomic transaction: require & consume COD OTP token, decrement stock, create order, clear cart, settle prepaid margin
     const order = await prisma.$transaction(async (tx) => {
-      // 0. Atomic single-use COD verification consumption
+      // 0. Mandatory atomic single-use COD verification consumption
       const otpModel = tx.codOtpVerification || prisma.codOtpVerification;
       const rawProvidedToken = req.body.codVerificationToken ?? req.body.verificationToken ?? req.body.codOtpToken;
       const providedCodToken = typeof rawProvidedToken === 'string' ? rawProvidedToken.trim() : '';
 
-      if (validPaymentMethod === 'COD' && providedCodToken) {
+      if (validPaymentMethod === 'COD') {
+        if (!providedCodToken) {
+          throw new HttpOrderError(400, 'COD OTP verification token is required to place a Cash on Delivery order.');
+        }
         const consumed = otpModel?.deleteMany
           ? await otpModel.deleteMany({
               where: {
@@ -447,22 +219,6 @@ export const createOrder = async (req, res) => {
           : { count: 0 };
         if (!consumed || consumed.count === 0) {
           throw new HttpOrderError(400, 'Invalid, expired, or already used COD verification token.');
-        }
-      } else if (validPaymentMethod === 'COD' && otpModel?.deleteMany) {
-        const contactCandidates = [
-          incomingEmail,
-          parsedShippingAddress?.email ? String(parsedShippingAddress.email).trim().toLowerCase() : '',
-          parsedShippingAddress?.phone ? String(parsedShippingAddress.phone).trim() : '',
-          req.user?.phone ? String(req.user.phone).trim() : '',
-        ].filter(Boolean);
-        const candidateKeys = [...new Set(contactCandidates)].map((dest) => `${userId}:${dest}`);
-        if (candidateKeys.length > 0) {
-          await otpModel.deleteMany({
-            where: {
-              lookupKey: { in: candidateKeys },
-              verified: true,
-            },
-          });
         }
       }
 
@@ -881,6 +637,8 @@ export const updateOrderStatus = async (req, res) => {
       if (upperStatus === 'DELIVERED') {
         await resolveOrderAffiliateSettlement(tx, updatedOrder);
         await awardReferralBonusOnDeliveryInTx(tx, updatedOrder);
+      } else if (['CANCELLED', 'RETURNED', 'REFUNDED'].includes(upperStatus)) {
+        await clawbackAffiliateMarginInTx(tx, updatedOrder.id);
       }
 
       return updatedOrder;
@@ -1356,58 +1114,102 @@ export const verifyCodOtp = async (req, res) => {
     }
 
     const key = `${callerId}:${contactKey}`;
-    const record = await prisma.codOtpVerification.findUnique({
-      where: { lookupKey: key }
-    });
-    if (!record) {
-      return res.status(400).json({ success: false, message: 'No OTP requested for this contact or it has expired. Please request a new code.' });
-    }
-
-    if (Date.now() > new Date(record.expiresAt).getTime()) {
-      await prisma.codOtpVerification.delete({ where: { lookupKey: key } }).catch(() => {});
-      return res.status(400).json({ success: false, message: 'This OTP has expired. Please request a new one.' });
-    }
-
-    const currentAttempts = Number(record.attempts || 0);
-    if (currentAttempts >= MAX_COD_OTP_ATTEMPTS) {
-      await prisma.codOtpVerification.delete({ where: { lookupKey: key } }).catch(() => {});
-      return res.status(429).json({ success: false, message: 'Too many invalid attempts. Please request a new code.' });
-    }
-
-    const expectedOtp = String(record.otp || '').trim();
-    const otpMatches =
-      inputOtp.length === expectedOtp.length &&
-      inputOtp.length > 0 &&
-      crypto.timingSafeEqual(Buffer.from(inputOtp, 'utf8'), Buffer.from(expectedOtp, 'utf8'));
-
-    if (!otpMatches) {
-      const nextAttempts = currentAttempts + 1;
-      if (nextAttempts >= MAX_COD_OTP_ATTEMPTS) {
-        await prisma.codOtpVerification.delete({ where: { lookupKey: key } }).catch(() => {});
-        return res.status(429).json({ success: false, message: 'Too many invalid attempts. Please request a new code.' });
-      }
-      await prisma.codOtpVerification.update({
-        where: { lookupKey: key },
-        data: { attempts: { increment: 1 } },
+    const outcome = await prisma.$transaction(async (tx) => {
+      const otpModel = tx.codOtpVerification || prisma.codOtpVerification;
+      const record = await otpModel.findUnique({
+        where: { lookupKey: key }
       });
-      return res.status(400).json({ success: false, message: 'Invalid verification code. Please check and try again.' });
-    }
+      if (!record) {
+        return {
+          status: 400,
+          body: { success: false, message: 'No OTP requested for this contact or it has expired. Please request a new code.' }
+        };
+      }
 
-    const verificationToken = `cod_verified_${crypto.randomBytes(16).toString('hex')}`;
-    await prisma.codOtpVerification.update({
-      where: { lookupKey: key },
-      data: {
-        verified: true,
-        verificationToken,
-      },
-    });
+      if (Date.now() > new Date(record.expiresAt).getTime()) {
+        await (otpModel.deleteMany ? otpModel.deleteMany({ where: { lookupKey: key } }) : otpModel.delete({ where: { lookupKey: key } }));
+        return {
+          status: 400,
+          body: { success: false, message: 'This OTP has expired. Please request a new one.' }
+        };
+      }
 
-    return res.status(200).json({
-      success: true,
-      verified: true,
-      message: 'Cash on Delivery order successfully verified!',
-      token: verificationToken
-    });
+      const currentAttempts = Number(record.attempts || 0);
+      if (currentAttempts >= MAX_COD_OTP_ATTEMPTS) {
+        await (otpModel.deleteMany ? otpModel.deleteMany({ where: { lookupKey: key } }) : otpModel.delete({ where: { lookupKey: key } }));
+        return {
+          status: 429,
+          body: { success: false, message: 'Too many invalid attempts. Please request a new code.' }
+        };
+      }
+
+      const expectedOtp = String(record.otp || '').trim();
+      const otpMatches =
+        inputOtp.length === expectedOtp.length &&
+        inputOtp.length > 0 &&
+        crypto.timingSafeEqual(Buffer.from(inputOtp, 'utf8'), Buffer.from(expectedOtp, 'utf8'));
+
+      if (!otpMatches) {
+        if (typeof otpModel.updateMany === 'function') {
+          const incremented = await otpModel.updateMany({
+            where: {
+              lookupKey: key,
+              attempts: { lt: MAX_COD_OTP_ATTEMPTS - 1 },
+            },
+            data: { attempts: { increment: 1 } },
+          });
+          if (!incremented || incremented.count === 0) {
+            await (otpModel.deleteMany ? otpModel.deleteMany({ where: { lookupKey: key } }) : otpModel.delete({ where: { lookupKey: key } }));
+            return {
+              status: 429,
+              body: { success: false, message: 'Too many invalid attempts. Please request a new code.' }
+            };
+          }
+        } else {
+          const nextAttempts = currentAttempts + 1;
+          if (nextAttempts >= MAX_COD_OTP_ATTEMPTS) {
+            await otpModel.delete({ where: { lookupKey: key } });
+            return {
+              status: 429,
+              body: { success: false, message: 'Too many invalid attempts. Please request a new code.' }
+            };
+          }
+          await otpModel.update({
+            where: { lookupKey: key },
+            data: { attempts: { increment: 1 } },
+          });
+        }
+        return {
+          status: 400,
+          body: { success: false, message: 'Invalid verification code. Please check and try again.' }
+        };
+      }
+
+      const verificationToken = `cod_verified_${crypto.randomBytes(16).toString('hex')}`;
+      await otpModel.update({
+        where: { lookupKey: key },
+        data: {
+          verified: true,
+          verificationToken,
+        },
+      });
+
+      return {
+        status: 200,
+        body: {
+          success: true,
+          verified: true,
+          message: 'Cash on Delivery order successfully verified!',
+          token: verificationToken,
+          data: {
+            verified: true,
+            token: verificationToken,
+          }
+        }
+      };
+    }, { isolationLevel: 'Serializable' });
+
+    return res.status(outcome.status).json(outcome.body);
   } catch (err) {
     console.error('Error verifying COD OTP:', err);
     return res.status(500).json({ success: false, message: 'Failed to verify OTP', error: err.message });

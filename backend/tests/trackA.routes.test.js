@@ -1132,6 +1132,22 @@ async function withMockServer(fn) {
       }
       return existing;
     },
+    updateMany: async ({ where, data }) => {
+      let count = 0;
+      for (const rec of state.codOtps.values()) {
+        if (matchesWhere(rec, where)) {
+          if (data.attempts?.increment !== undefined) {
+            rec.attempts = (rec.attempts || 0) + data.attempts.increment;
+            const { attempts: _a, ...rest } = data;
+            Object.assign(rec, rest, { updatedAt: new Date() });
+          } else {
+            Object.assign(rec, data, { updatedAt: new Date() });
+          }
+          count += 1;
+        }
+      }
+      return { count };
+    },
     delete: async ({ where }) => {
       if (where.lookupKey) {
         const existing = state.codOtps.get(where.lookupKey);
@@ -1379,13 +1395,35 @@ test('orders & returns routes: enforce 401 unauthenticated, ignore spoofed x-use
     assert.equal(adminListRes.status, 200);
     assert.ok(adminListRes.body.data.some((o) => o.id === 'ord_cust_b_1'));
 
-    // 3. createOrder binds userId strictly to req.user.id, ignores x-user-id/userId/customerEmail profile hijacking
+    // 3. createOrder requires verified COD OTP token for COD, binds userId strictly to req.user.id, ignores x-user-id/userId/customerEmail profile hijacking
+    const unverifiedCodRes = await request('POST', '/orders', {
+      token: custAToken,
+      body: {
+        items: [{ productId: 'prod_1', quantity: 1 }],
+        shippingAddress: { name: 'Alpha', phone: '9111111111', addressLine: 'Street 1', city: 'Delhi', state: 'DL', pincode: '110001' },
+      },
+    });
+    assert.equal(unverifiedCodRes.status, 400, 'COD createOrder without codVerificationToken must fail with 400');
+
+    const sendCodRes = await request('POST', '/orders/send-cod-otp', {
+      token: custAToken,
+      body: { email: 'cust_a@example.com', name: 'Alpha' },
+    });
+    assert.equal(sendCodRes.status, 200);
+    const verifyCodRes = await request('POST', '/orders/verify-cod-otp', {
+      token: custAToken,
+      body: { email: 'cust_a@example.com', otp: sendCodRes.body.devOtp },
+    });
+    assert.equal(verifyCodRes.status, 200);
+    assert.ok(verifyCodRes.body.token);
+
     const createRes = await request('POST', '/orders', {
       token: custAToken,
       headers: { 'x-user-id': 'cust_b', 'x-user-email': 'cust_b@example.com' },
       body: {
         userId: 'cust_b',
         customerEmail: 'cust_b@example.com',
+        codVerificationToken: verifyCodRes.body.token,
         items: [{ productId: 'prod_1', quantity: 1 }],
         shippingAddress: { name: 'Alpha', phone: '9111111111', addressLine: 'Street 1', city: 'Delhi', state: 'DL', pincode: '110001' },
       },

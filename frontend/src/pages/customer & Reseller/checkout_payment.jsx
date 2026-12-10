@@ -90,6 +90,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const [codOtpLoading, setCodOtpLoading] = useState(false);
   const [codOtpError, setCodOtpError] = useState('');
   const [codResendTimer, setCodResendTimer] = useState(0);
+  const [codVerificationToken, setCodVerificationToken] = useState('');
 
   // Countdown timer for COD Resend OTP
   useEffect(() => {
@@ -384,6 +385,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
       data: { orderId: placedOrderId, amount: orderTotal }
     });
 
+    setCodVerificationToken('');
     setConfirmedOrder({ ...orderData, referralCode });
     if (isBuyNow) {
       localStorage.removeItem('mshoppy_buynow_item');
@@ -399,13 +401,21 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   };
 
   // Legitimate Cash on Delivery order placement (strictly COD after OTP verification)
-  const executeCodOrderPlacement = async () => {
+  const executeCodOrderPlacement = async (overrideCodToken = '') => {
     setPlacingOrder(true);
     setPaymentError('');
     try {
       const { token, headers } = await getCheckoutAuthHeaders(true);
       if (!token) {
         throw new Error('Please sign in to your account to place your order.');
+      }
+
+      const verifiedCodToken =
+        typeof overrideCodToken === 'string' && overrideCodToken.trim()
+          ? overrideCodToken.trim()
+          : codVerificationToken;
+      if (!verifiedCodToken) {
+        throw new Error('Please verify Cash on Delivery OTP before placing your order.');
       }
 
       const referralCode = localStorage.getItem('mshoppy_referral_code');
@@ -420,6 +430,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         })),
         shippingAddress: address,
         paymentMethod: 'COD',
+        codVerificationToken: verifiedCodToken,
         totalAmount: finalAmount,
         couponCode: appliedCoupon?.code || undefined,
         referralCode: referralCode || undefined,
@@ -666,6 +677,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     const contact = getCustomerContact();
     setCodOtpError('');
     setCodOtpInput('');
+    setCodVerificationToken('');
     setCodOtpLoading(true);
     setShowCodOtpModal(true);
     try {
@@ -718,10 +730,12 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         })
       });
       const res = await httpRes.json().catch(() => ({}));
-      if (httpRes.ok && res?.success && res.verified) {
+      const verifiedToken = res?.data?.token || res?.token || '';
+      if (httpRes.ok && res?.success && res.verified && verifiedToken) {
+        setCodVerificationToken(verifiedToken);
         setShowCodOtpModal(false);
         triggerToast('✅ COD Verified! Placing your order...');
-        await executeCodOrderPlacement();
+        await executeCodOrderPlacement(verifiedToken);
       } else {
         setCodOtpError(res?.message || res?.error || 'Invalid verification code');
       }

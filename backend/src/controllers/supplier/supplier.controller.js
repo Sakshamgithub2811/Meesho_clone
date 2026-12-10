@@ -12,6 +12,11 @@ import { generateOrderPdf, generateBatchShippingLabelsPdf } from '../../services
 import { ensureOrderAwb } from '../../utils/awbTracking.util.js';
 import { logStoreStaffAction } from '../../utils/storeAudit.util.js';
 import { registerSupplierSseClient } from '../../utils/orderBroadcaster.util.js';
+import {
+  resolveOrderAffiliateSettlement,
+  awardReferralBonusOnDeliveryInTx,
+  clawbackAffiliateMarginInTx,
+} from '../../utils/affiliateSettlement.util.js';
 
 // Helper to persist uploaded files to Supabase Storage or fallback to local/tmp URL
 const uploadFileToStorage = async (file, baseUrl) => {
@@ -1664,6 +1669,17 @@ export const updateOrderStatus = async (req, res, next) => {
         },
       });
 
+      const parentOrderForSettlement = {
+        ...updatedParentOrder,
+        items: allOrderItems,
+      };
+      if (derivedParentStatus === 'DELIVERED') {
+        await resolveOrderAffiliateSettlement(tx, parentOrderForSettlement);
+        await awardReferralBonusOnDeliveryInTx(tx, parentOrderForSettlement);
+      } else if (['CANCELLED', 'RETURNED', 'REFUNDED'].includes(derivedParentStatus)) {
+        await clawbackAffiliateMarginInTx(tx, updatedParentOrder.id);
+      }
+
       const scopedItems = allOrderItems.filter(
         (it) => it.product?.supplierId === supplierId
       );
@@ -1681,7 +1697,7 @@ export const updateOrderStatus = async (req, res, next) => {
         totalAmount: Math.round(supplierTotal * 100) / 100,
         items: scopedItems,
       };
-    });
+    }, { isolationLevel: 'Serializable' });
 
     if (targetStatus === 'SHIPPED') {
       sendOrderDispatchedEmail({ orderId: id })
@@ -1781,7 +1797,7 @@ async function computeSupplierFinancials(client, supplierId, { includeOrderProdu
     wallet = await client.wallet.create({
       data: { userId: supplierId, balance: 0, pending: 0 },
       include: { transactions: true },
-    }).catch(() => null);
+    });
   }
 
   const txns = wallet?.transactions || [];
@@ -3189,24 +3205,24 @@ export const requestSupplierPayout = async (req, res, next) => {
         },
       });
 
-      // Create notification for supplier
-      await tx.notification.create({
-        data: {
-          userId: supplierId,
-          title: 'Payout Request Submitted for Admin Approval ⏳',
-          body: `Your payout request of ₹${numAmount.toLocaleString('en-IN')} has been submitted to Admin Panel for review. Payment will be disbursed to ${destinationStr} upon approval.`,
-          type: 'earning',
-          data: {
-            txnId: txn.id,
-            amount: numAmount,
-            status: 'PENDING',
-            bank: destinationStr,
-          },
-        },
-      }).catch(() => {});
-
       return txn;
     }, { isolationLevel: 'Serializable' });
+
+    // Non-critical supplier notification outside transaction so failure never aborts Postgres tx
+    await prisma.notification?.create?.({
+      data: {
+        userId: supplierId,
+        title: 'Payout Request Submitted for Admin Approval ⏳',
+        body: `Your payout request of ₹${numAmount.toLocaleString('en-IN')} has been submitted to Admin Panel for review. Payment will be disbursed to ${destinationStr} upon approval.`,
+        type: 'earning',
+        data: {
+          txnId: result.id,
+          amount: numAmount,
+          status: 'PENDING',
+          bank: destinationStr,
+        },
+      },
+    }).catch(() => {});
 
     // Staff Activity & Audit Trail Recording
     const staffName = req.user?.fullName || req.user?.name || 'Finance Specialist';

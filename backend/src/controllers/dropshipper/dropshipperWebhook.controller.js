@@ -78,6 +78,17 @@ async function resolveDropshipperByWebhookToken(webhookToken) {
   return null;
 }
 
+function normalizeStoreDomain(rawValue) {
+  const trimmed = String(rawValue || '').trim().toLowerCase();
+  if (!trimmed) return '';
+  try {
+    const withProto = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
+    return new URL(withProto).hostname.toLowerCase();
+  } catch {
+    return trimmed.replace(/^https?:\/\//, '').split('/')[0];
+  }
+}
+
 /**
  * 1. Live Inbound Webhook Receiver (Shopify / WooCommerce / Custom Bot)
  * POST /api/v1/dropshipper/webhook/orders/:webhookToken
@@ -107,29 +118,47 @@ export const receiveInboundWebhook = async (req, res) => {
       });
     }
 
-    // Enforce tenant-scoped secret lookup and timing-safe HMAC verification on order ingestion
+    // Enforce tenant-scoped secret lookup, strict store-domain matching, and timing-safe HMAC verification
     const integrations = prisma.storeIntegration?.findMany
       ? await prisma.storeIntegration.findMany({
           where: { userId: profile.id },
         })
       : [];
 
-    const shopDomainHeader = String(
+    const activeIntegrations = integrations.filter((i) => i.isConnected !== false);
+    const shopDomain = normalizeStoreDomain(
       req.headers?.['x-shopify-shop-domain'] || req.headers?.['x-wc-webhook-source'] || ''
-    )
-      .trim()
-      .toLowerCase();
+    );
 
-    const scopedIntegrations = shopDomainHeader
-      ? integrations.filter(
-          (i) => !i.storeDomain || String(i.storeDomain).trim().toLowerCase() === shopDomainHeader
-        )
-      : integrations;
+    let scopedIntegrations = activeIntegrations;
+    if (shopDomain) {
+      scopedIntegrations = activeIntegrations.filter(
+        (i) => normalizeStoreDomain(i.storeDomain) === shopDomain
+      );
+      if (scopedIntegrations.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Webhook store domain does not match any active store integration for this dropshipper'
+        });
+      }
+    }
 
-    const configuredSecrets = [
-      ...scopedIntegrations.map((i) => (typeof i.webhookSecret === 'string' ? i.webhookSecret.trim() : '')),
-      typeof process.env.DROPSHIPPER_WEBHOOK_SECRET === 'string' ? process.env.DROPSHIPPER_WEBHOOK_SECRET.trim() : '',
-    ].filter(Boolean);
+    const storeSecrets = scopedIntegrations
+      .map((i) => (typeof i.webhookSecret === 'string' ? i.webhookSecret.trim() : ''))
+      .filter(Boolean);
+
+    const tenantHasStoreSecrets = activeIntegrations.some(
+      (i) => typeof i.webhookSecret === 'string' && i.webhookSecret.trim().length > 0
+    );
+
+    // Only fall back to global DROPSHIPPER_WEBHOOK_SECRET if the tenant has NO store-specific secret configured
+    const envFallbackSecret =
+      !tenantHasStoreSecrets && !shopDomain && typeof process.env.DROPSHIPPER_WEBHOOK_SECRET === 'string'
+        ? process.env.DROPSHIPPER_WEBHOOK_SECRET.trim()
+        : '';
+
+    const configuredSecrets =
+      storeSecrets.length > 0 ? storeSecrets : envFallbackSecret ? [envFallbackSecret] : [];
 
     if (configuredSecrets.length === 0) {
       return res.status(401).json({

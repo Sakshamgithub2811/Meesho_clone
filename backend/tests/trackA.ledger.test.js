@@ -660,6 +660,18 @@ async function withMockLedgerEnv(fn) {
       Object.assign(existing, rest, { updatedAt: new Date() });
       return existing;
     },
+    updateMany: async ({ where, data }) => {
+      let count = 0;
+      for (const rec of state.codOtps.values()) {
+        if (matchesWhere(rec, where)) {
+          applyNumericOps(rec, data, ['attempts']);
+          const { attempts: _a, ...rest } = data;
+          Object.assign(rec, rest, { updatedAt: new Date() });
+          count += 1;
+        }
+      }
+      return { count };
+    },
     delete: async ({ where }) => {
       const existing = state.codOtps.get(where.lookupKey);
       state.codOtps.delete(where.lookupKey);
@@ -860,6 +872,31 @@ test('COD OTP: rejects 123456 backdoor, persists in CodOtpVerification, enforces
     assert.equal(fifthRes.statusCode, 429, '5th failed COD OTP attempt must lock out with 429');
     assert.equal(state.codOtps.has(lookupKey), false, 'Brute-forced COD OTP record must be deleted');
 
+    // 2b. Concurrent wrong COD OTP attempts cannot slip past the 5-attempt cap
+    state.codOtps.set(lookupKey, {
+      id: 'otp_conc_1',
+      lookupKey,
+      email: 'buyer1@example.com',
+      phone: null,
+      otp: '314159',
+      expiresAt: new Date(Date.now() + 300000),
+      lastSentAt: new Date(Date.now() - 60000),
+      attempts: 0,
+      verified: false,
+      verificationToken: null,
+    });
+    const concResList = Array.from({ length: 6 }, () => createMockRes());
+    await Promise.all(
+      concResList.map((r) =>
+        orderController.verifyCodOtp(
+          { user: { id: 'buyer_1', role: 'CUSTOMER' }, body: { email: 'buyer1@example.com', otp: '000000' } },
+          r
+        )
+      )
+    );
+    assert.equal(state.codOtps.has(lookupKey), false, 'Concurrent brute force must lock out and delete OTP');
+    assert.equal(concResList.filter((r) => r.statusCode === 429).length, 1);
+
     // 3. Expired OTP must be rejected and deleted
     state.codOtps.set(lookupKey, {
       id: 'otp_exp_1',
@@ -881,7 +918,52 @@ test('COD OTP: rejects 123456 backdoor, persists in CodOtpVerification, enforces
     assert.equal(expRes.statusCode, 400);
     assert.equal(state.codOtps.has(lookupKey), false, 'Expired COD OTP record must be deleted');
 
-    // 4. Valid OTP verifies -> createOrder consumes verificationToken atomically once
+    // 4. COD createOrder WITHOUT codVerificationToken MUST fail with 400
+    const missingTokenOrderRes = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_1', email: 'buyer1@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1 }],
+          shippingAddress: { name: 'B1', phone: '9111111111', addressLine: 'X', city: 'Y', state: 'Z', pincode: '400001' },
+          paymentMethod: 'COD',
+        },
+      },
+      missingTokenOrderRes
+    );
+    assert.equal(missingTokenOrderRes.statusCode, 400, 'COD createOrder without codVerificationToken must be rejected');
+
+    // 4b. Unverified or expired codVerificationToken MUST fail with 400
+    state.codOtps.set(lookupKey, {
+      id: 'otp_unverified_1',
+      lookupKey,
+      email: 'buyer1@example.com',
+      phone: null,
+      otp: '112233',
+      expiresAt: new Date(Date.now() + 300000),
+      lastSentAt: new Date(Date.now() - 60000),
+      attempts: 0,
+      verified: false,
+      verificationToken: 'unverified_tok_should_fail',
+    });
+    const unverifiedTokenOrderRes = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_1', email: 'buyer1@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1 }],
+          shippingAddress: { name: 'B1', phone: '9111111111', addressLine: 'X', city: 'Y', state: 'Z', pincode: '400001' },
+          paymentMethod: 'COD',
+          codVerificationToken: 'unverified_tok_should_fail',
+        },
+      },
+      unverifiedTokenOrderRes
+    );
+    assert.equal(unverifiedTokenOrderRes.statusCode, 400, 'Unverified COD token must be rejected');
+
+    // 5. Valid OTP verifies -> createOrder consumes verificationToken atomically once
     state.codOtps.set(lookupKey, {
       id: 'otp_ok_1',
       lookupKey,
@@ -902,6 +984,25 @@ test('COD OTP: rejects 123456 backdoor, persists in CodOtpVerification, enforces
     assert.equal(okRes.statusCode, 200);
     assert.equal(okRes.body.verified, true);
     assert.ok(okRes.body.token);
+
+    // Expired verified token MUST fail
+    state.codOtps.get(lookupKey).expiresAt = new Date(Date.now() - 1000);
+    const expiredTokenOrderRes = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_1', email: 'buyer1@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1 }],
+          shippingAddress: { name: 'B1', phone: '9111111111', addressLine: 'X', city: 'Y', state: 'Z', pincode: '400001' },
+          paymentMethod: 'COD',
+          codVerificationToken: okRes.body.token,
+        },
+      },
+      expiredTokenOrderRes
+    );
+    assert.equal(expiredTokenOrderRes.statusCode, 400, 'Expired COD verificationToken must be rejected');
+    state.codOtps.get(lookupKey).expiresAt = new Date(Date.now() + 300000);
 
     // Cross-user token replay rejected with 400
     const crossOrderRes = createMockRes();
@@ -964,6 +1065,26 @@ test('COD OTP: rejects 123456 backdoor, persists in CodOtpVerification, enforces
 test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idempotently on DELIVERED/PAID settlement, and clawed back atomically on cancelOrder', async () => {
   await withMockLedgerEnv(async ({ state }) => {
     // Part A: COD order with affiliate margin (item price 650 vs base 500 -> margin 150)
+    // Verify COD OTP first to obtain valid single-use codVerificationToken
+    state.codOtps.set('buyer_1:buyer1@example.com', {
+      id: 'otp_aff_cod_1',
+      lookupKey: 'buyer_1:buyer1@example.com',
+      email: 'buyer1@example.com',
+      phone: null,
+      otp: '738291',
+      expiresAt: new Date(Date.now() + 300000),
+      lastSentAt: new Date(Date.now() - 60000),
+      attempts: 0,
+      verified: false,
+      verificationToken: null,
+    });
+    const codVerifyRes = createMockRes();
+    await orderController.verifyCodOtp(
+      { user: { id: 'buyer_1', role: 'CUSTOMER' }, body: { email: 'buyer1@example.com', otp: '738291' } },
+      codVerifyRes
+    );
+    assert.equal(codVerifyRes.statusCode, 200);
+
     const codRes = createMockRes();
     await orderController.createOrder(
       {
@@ -973,6 +1094,7 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
           items: [{ productId: 'prod_1', quantity: 1, price: 650 }],
           shippingAddress: { name: 'Buyer One', phone: '9111111111', addressLine: 'A', city: 'Mumbai', state: 'MH', pincode: '400001' },
           paymentMethod: 'COD',
+          codVerificationToken: codVerifyRes.body.token,
           referralCode: 'MSHOPPY4444',
           marginAmount: 150,
         },
@@ -1126,6 +1248,124 @@ test('Affiliate margin: NEVER credited on unpaid COD createOrder, credited idemp
     );
     assert.equal(partialCancelRes.statusCode, 200);
     assert.equal(state.wallets.get('aff_1').balance, 0, 'Clawback must clamp cleanly at 0 instead of going negative');
+
+    // Part E: Secondary status endpoints (order.controller:updateOrderStatus CANCELLED/RETURNED & supplier.controller:updateOrderStatus DELIVERED/CANCELLED)
+    state.wallets.get('aff_1').balance = 0;
+    const paidStatusCancelRes = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_2', email: 'buyer2@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1, price: 620 }],
+          shippingAddress: { name: 'Buyer Two', phone: '9222222222', addressLine: 'B', city: 'Pune', state: 'MH', pincode: '411001' },
+          paymentMethod: 'UPI',
+          referralCode: 'MSHOPPY4444',
+          marginAmount: 120,
+        },
+      },
+      paidStatusCancelRes
+    );
+    assert.equal(paidStatusCancelRes.statusCode, 201);
+    assert.equal(state.wallets.get('aff_1').balance, 120);
+
+    // Admin transitions via updateOrderStatus to RETURNED -> must claw back 120
+    const statusReturnRes = createMockRes();
+    await orderController.updateOrderStatus(
+      { user: { id: 'admin_1', role: 'ADMIN' }, params: { id: paidStatusCancelRes.body.data.id }, headers: {}, body: { status: 'RETURNED' } },
+      statusReturnRes
+    );
+    assert.equal(statusReturnRes.statusCode, 200);
+    assert.equal(state.wallets.get('aff_1').balance, 0, 'order.controller:updateOrderStatus RETURNED/CANCELLED must claw back affiliate margin');
+
+    // Supplier marks a COD order DELIVERED via supplier.controller:updateOrderStatus -> settles affiliate margin + Refer & Earn
+    state.profiles.set('buyer_4', {
+      id: 'buyer_4',
+      email: 'buyer4@example.com',
+      phone: '9444444441',
+      fullName: 'Buyer Four',
+      role: 'CUSTOMER',
+      isActive: true,
+      isDeleted: false,
+    });
+    state.codOtps.set('buyer_4:buyer4@example.com', {
+      id: 'otp_sup_deliv_1',
+      lookupKey: 'buyer_4:buyer4@example.com',
+      email: 'buyer4@example.com',
+      phone: null,
+      otp: '998877',
+      expiresAt: new Date(Date.now() + 300000),
+      lastSentAt: new Date(Date.now() - 60000),
+      attempts: 0,
+      verified: false,
+      verificationToken: null,
+    });
+    const b4Verify = createMockRes();
+    await orderController.verifyCodOtp(
+      { user: { id: 'buyer_4', role: 'CUSTOMER' }, body: { email: 'buyer4@example.com', otp: '998877' } },
+      b4Verify
+    );
+    const b4Order = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_4', email: 'buyer4@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1, price: 650 }],
+          shippingAddress: { name: 'B4', phone: '9444444441', addressLine: 'D', city: 'Surat', state: 'GJ', pincode: '395001' },
+          paymentMethod: 'COD',
+          codVerificationToken: b4Verify.body.token,
+          referralCode: 'MSHOPPY4444',
+          marginAmount: 150,
+        },
+      },
+      b4Order
+    );
+    assert.equal(b4Order.statusCode, 201);
+    assert.equal(state.wallets.get('aff_1').balance, 0);
+
+    const supDelivRes = createMockRes();
+    await supplierController.updateOrderStatus(
+      { supplierId: 'sup_a', user: { id: 'sup_a', role: 'SUPPLIER' }, params: { id: b4Order.body.data.id }, body: { status: 'DELIVERED' } },
+      supDelivRes,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.equal(supDelivRes.statusCode, 200);
+    assert.equal(
+      state.wallets.get('aff_1').balance,
+      273,
+      'supplier.controller:updateOrderStatus DELIVERED must settle 150 margin + 123 Refer & Earn'
+    );
+
+    // Supplier marks a prepaid affiliate order CANCELLED -> must claw back credited margin
+    const supPaidRes = createMockRes();
+    await orderController.createOrder(
+      {
+        user: { id: 'buyer_2', email: 'buyer2@example.com', role: 'CUSTOMER' },
+        headers: {},
+        body: {
+          items: [{ productId: 'prod_1', quantity: 1, price: 600 }],
+          shippingAddress: { name: 'B2', phone: '9222222222', addressLine: 'E', city: 'Jaipur', state: 'RJ', pincode: '302001' },
+          paymentMethod: 'UPI',
+          referralCode: 'MSHOPPY4444',
+          marginAmount: 100,
+        },
+      },
+      supPaidRes
+    );
+    assert.equal(state.wallets.get('aff_1').balance, 373);
+    const supCancelRes = createMockRes();
+    await supplierController.updateOrderStatus(
+      { supplierId: 'sup_a', user: { id: 'sup_a', role: 'SUPPLIER' }, params: { id: supPaidRes.body.data.id }, body: { status: 'CANCELLED' } },
+      supCancelRes,
+      (err) => {
+        throw err;
+      }
+    );
+    assert.equal(supCancelRes.statusCode, 200);
+    assert.equal(state.wallets.get('aff_1').balance, 273, 'supplier.controller:updateOrderStatus CANCELLED must claw back 100 margin');
   });
 });
 
@@ -1255,7 +1495,17 @@ test('Dropshipper settlements: removes /recharge-wallet (404), settles matured m
     assert.deepEqual(statuses, [200, 400], 'Concurrent dropshipper withdrawal must allow only one');
     assert.equal(state.wallets.get('drop_a').balance, 5000);
 
-    // 4. wallet.controller.js:requestWithdrawal concurrent double withdrawal race guard
+    // 4. Fractional paise withdrawAmount is rounded cleanly to 2 decimal places
+    state.wallets.get('drop_a').balance = 6000;
+    const roundRes = await httpRequest('POST', '/dropshipper/settlements/withdraw', {
+      token: dropAToken,
+      body: { firebaseUid: 'drop_a', amount: 500.126 },
+    });
+    assert.equal(roundRes.status, 200);
+    assert.equal(roundRes.body.amount, 500.13);
+    assert.equal(Math.round(state.wallets.get('drop_a').balance * 100) / 100, 5499.87);
+
+    // 5. wallet.controller.js:requestWithdrawal concurrent double withdrawal race guard
     state.wallets.set('aff_1', { id: 'wal_aff_1', userId: 'aff_1', balance: 1000, pending: 0 });
     const wr1 = createMockRes();
     const wr2 = createMockRes();
@@ -1376,6 +1626,32 @@ test('Dropshipper webhook: enforces timing-safe HMAC verification and prevents c
       body: {},
     });
     assert.equal(pingRes.status, 200);
+
+    // 9. Global DROPSHIPPER_WEBHOOK_SECRET MUST NOT override store-specific secret or domain mismatch
+    process.env.DROPSHIPPER_WEBHOOK_SECRET = 'global_env_secret_999';
+    const globalSig = crypto.createHmac('sha256', 'global_env_secret_999').update(rawStr).digest('hex');
+
+    const globalBypassRes = await httpRequest('POST', '/dropshipper/webhook/orders/wh_live_drop_a', {
+      headers: { 'x-mshoppy-signature': globalSig },
+      rawBodyStr: rawStr,
+    });
+    assert.equal(globalBypassRes.status, 401, 'Global env secret must NOT bypass store-specific webhookSecret');
+
+    const mismatchedDomainRes = await httpRequest('POST', '/dropshipper/webhook/orders/wh_live_drop_a', {
+      headers: {
+        'x-shopify-shop-domain': 'evil-attacker.myshopify.com',
+        'x-mshoppy-signature': validHexSig,
+      },
+      rawBodyStr: rawStr,
+    });
+    assert.equal(mismatchedDomainRes.status, 403, 'Mismatched shop domain header must fail immediately with 403');
+
+    // Tenant with NO store-specific secret can use global DROPSHIPPER_WEBHOOK_SECRET fallback cleanly
+    const envOnlyRes = await httpRequest('POST', '/dropshipper/webhook/orders/wh_live_drop_nosecret', {
+      headers: { 'x-mshoppy-signature': globalSig },
+      rawBodyStr: rawStr,
+    });
+    assert.equal(envOnlyRes.status, 200);
   });
 });
 

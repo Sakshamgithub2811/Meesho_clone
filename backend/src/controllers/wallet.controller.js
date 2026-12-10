@@ -220,24 +220,24 @@ export const requestWithdrawal = async (req, res) => {
         }
       });
 
-      // Create persistent user notification
-      await tx.notification.create({
-        data: {
-          userId,
-          title: 'Payout Request Initiated! 🏦',
-          body: `Your withdrawal of ₹${numAmount.toLocaleString('en-IN')} to ${destination} is being processed. Ref: ${txn.id}`,
-          type: 'earning',
-          data: {
-            txnId: txn.id,
-            amount: numAmount,
-            method,
-            destination
-          }
-        }
-      }).catch(() => {});
-
       return { updatedWallet, txn };
     }, { isolationLevel: 'Serializable' });
+
+    // Create persistent user notification outside tx so notification errors never poison tx
+    await prisma.notification?.create?.({
+      data: {
+        userId,
+        title: 'Payout Request Initiated! 🏦',
+        body: `Your withdrawal of ₹${numAmount.toLocaleString('en-IN')} to ${destination} is being processed. Ref: ${result.txn.id}`,
+        type: 'earning',
+        data: {
+          txnId: result.txn.id,
+          amount: numAmount,
+          method,
+          destination
+        }
+      }
+    }).catch(() => {});
 
     return res.status(200).json({
       success: true,
