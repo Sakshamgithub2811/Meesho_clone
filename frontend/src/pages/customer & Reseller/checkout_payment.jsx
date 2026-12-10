@@ -1,24 +1,47 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppBottomNav from '../../components/AppBottomNav';
 import {
   getCart,
   getAddresses,
-  createOrder,
   getActiveCoupons,
   validateCoupon,
-  getRazorpayConfig,
-  createRazorpayOrder,
-  verifyRazorpayPayment,
   clearCart,
-  getProductById,
-  sendCodOtp,
-  verifyCodOtp
+  getProductById
 } from '../../services/ecommerceService';
+import { resolveClientAuthToken } from '../../services/customerAuthService';
 import { recordAffiliateOrder } from '../../services/affiliateAuthService';
 import { addNotification } from '../../services/notificationService';
-import { API_BASE } from '../../config/apiConfig';
+import { API_BASE, API_V1_BASE } from '../../config/apiConfig';
 import { getAffiliateMarginFromParams } from '../../utils/affiliateLinkHelper';
+
+async function getCheckoutAuthHeaders(includeContentType = true) {
+  const token = await resolveClientAuthToken();
+  return {
+    token,
+    headers: {
+      ...(includeContentType ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  };
+}
+
+function getStoredCustomerEmail(addressEmail) {
+  try {
+    for (const key of ['mshoppy_customer_user', 'user', 'mshoppy_reseller_user', 'mshoppy_affiliate_user']) {
+      const rawUser = localStorage.getItem(key);
+      if (rawUser) {
+        const u = JSON.parse(rawUser);
+        if (u?.email && !u.email.endsWith('@customer.meesho')) {
+          return u.email;
+        }
+      }
+    }
+  } catch {
+    // ignore malformed localStorage user entry
+  }
+  return addressEmail || undefined;
+}
 
 export default function CheckoutPayment({ onNavigate, onBack }) {
   const navigate = useNavigate();
@@ -52,6 +75,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const [confirmedOrder, setConfirmedOrder] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [showToast, setShowToast] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
 
   // ── Real Coupon States (Non-dummy, validated against backend) ──
   const [couponInput, setCouponInput] = useState('');
@@ -60,24 +84,6 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   const [couponError, setCouponError] = useState('');
   const [availableCoupons, setAvailableCoupons] = useState([]);
   const [showCouponModal, setShowCouponModal] = useState(false);
-
-  // ── UPI Detailed States ──
-  const [upiSubMode, setUpiSubMode] = useState('app'); // 'app' | 'id' | 'qr'
-  const [selectedUpiApp, setSelectedUpiApp] = useState('Google Pay');
-  const [upiIdInput, setUpiIdInput] = useState('');
-  const [isUpiVerified, setIsUpiVerified] = useState(false);
-
-  // ── Card & Netbanking Detailed States ──
-  const [cardSubMode, setCardSubMode] = useState('card'); // 'card' | 'netbanking'
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardName, setCardName] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvv, setCardCvv] = useState('');
-  const [saveCard, setSaveCard] = useState(false);
-  const [selectedBank, setSelectedBank] = useState('');
-
-  // ── Simulated Interactive Payment Processing State ──
-  const [paymentProcessing, setPaymentProcessing] = useState(null);
 
   // ── Cash on Delivery (COD) OTP Verification States ──
   const [showCodOtpModal, setShowCodOtpModal] = useState(false);
@@ -119,9 +125,30 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
           })
           .catch((err) => console.warn('Public settings fetch notice:', err));
 
+        const { headers: authHeaders, token: initToken } = await getCheckoutAuthHeaders(false);
+
+        const loadCartAuthed = async () => {
+          if (initToken) {
+            const res = await fetch(`${API_V1_BASE}/cart`, { headers: authHeaders });
+            if (res.ok) return await res.json();
+          }
+          return await getCart();
+        };
+
+        const loadAddressesAuthed = async () => {
+          if (initToken) {
+            const res = await fetch(`${API_V1_BASE}/addresses`, { headers: authHeaders });
+            if (res.ok) {
+              const json = await res.json();
+              return json?.data || [];
+            }
+          }
+          return await getAddresses();
+        };
+
         const [cartRes, addrsRes, coupsRes] = await Promise.all([
-          getCart(),
-          getAddresses(),
+          loadCartAuthed().catch(() => getCart().catch(() => ({ items: [] }))),
+          loadAddressesAuthed().catch(() => getAddresses().catch(() => [])),
           getActiveCoupons()
         ]);
 
@@ -134,7 +161,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
             if (buynow && buynow.product) {
               items = [buynow];
             }
-          } catch (e) {}
+          } catch {
+            // ignore corrupted buynow cache
+          }
 
           // 2. Fallback to fetching product directly by ID from URL
           if (items.length === 0 && urlProductId) {
@@ -184,7 +213,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                 }).catch(() => {});
               }
             }
-          } catch (e) {}
+          } catch {
+            // ignore corrupted coupon cache
+          }
         }
 
         let resolvedAddr = null;
@@ -195,7 +226,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
             if (parsed && (parsed.name || parsed.details)) {
               resolvedAddr = parsed;
             }
-          } catch (e) {}
+          } catch {
+            // ignore corrupted address cache
+          }
         }
 
         if (!resolvedAddr && addrsRes && addrsRes.length > 0) {
@@ -220,7 +253,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
       }
     }
     init();
-  }, [urlMode, urlProductId, urlSize]);
+  }, [isBuyNow, urlMode, urlProductId, urlSize]);
 
   // Dynamic Affiliate Margin Support (ONLY when coming from an explicit reseller share URL or in reselling mode)
   const urlMargin = getAffiliateMarginFromParams(searchParams);
@@ -259,46 +292,6 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
   }, [appliedCoupon, basePrice]);
 
   const finalAmount = Math.max(0, basePrice - couponDiscount);
-  const customerInvoiceTotal = isReselling ? finalAmount + Number(marginAmount || 0) : finalAmount;
-
-  // Format Card Number into 4-digit groups (e.g. 4532 8920 1827 9102)
-  const handleCardNumberChange = (e) => {
-    const raw = e.target.value.replace(/\D/g, '').slice(0, 16);
-    const formatted = raw.replace(/(\d{4})(?=\d)/g, '$1 ');
-    setCardNumber(formatted);
-  };
-
-  // Format Expiry as MM/YY
-  const handleExpiryChange = (e) => {
-    let raw = e.target.value.replace(/\D/g, '').slice(0, 4);
-    if (raw.length > 2) {
-      raw = `${raw.slice(0, 2)}/${raw.slice(2)}`;
-    }
-    setCardExpiry(raw);
-  };
-
-  // Format CVV
-  const handleCvvChange = (e) => {
-    const raw = e.target.value.replace(/\D/g, '').slice(0, 3);
-    setCardCvv(raw);
-  };
-
-  // Detect Card Brand
-  const detectCardBrand = (number) => {
-    const clean = (number || '').replace(/\s+/g, '');
-    if (clean.startsWith('4')) return 'Visa';
-    if (/^5[1-5]/.test(clean)) return 'Mastercard';
-    if (/^6/.test(clean) || /^35/.test(clean)) return 'RuPay';
-    return null;
-  };
-
-  // Quick UPI handle suffix click
-  const handleUpiSuffixClick = (suffix) => {
-    const parts = upiIdInput.split('@');
-    const base = parts[0] || '';
-    setUpiIdInput(base ? `${base}${suffix}` : `user${suffix}`);
-    setIsUpiVerified(false);
-  };
 
   // ── Coupon Handler Functions (Strictly validates against backend) ──
   const handleApplyCoupon = async (codeOverride) => {
@@ -326,7 +319,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         setCouponError(errMsg);
         triggerToast(`⚠️ ${errMsg}`);
       }
-    } catch (e) {
+    } catch {
       setCouponError('Failed to validate coupon code');
       triggerToast('Failed to validate coupon code');
     } finally {
@@ -341,25 +334,78 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     triggerToast('Coupon removed');
   };
 
-  // Execute database order creation once payment is confirmed / approved
-  const executeOrderPlacement = async (paymentMethodToSave) => {
-    setPlacingOrder(true);
-    try {
-      const referralCode = localStorage.getItem('mshoppy_referral_code');
+  // Shared post-checkout cleanup after server order creation (verified COD or Razorpay-verified PAID)
+  const finalizePlacedOrder = async (orderData) => {
+    const referralCode = localStorage.getItem('mshoppy_referral_code');
+    localStorage.removeItem('mshoppy_applied_coupon');
+    const placedOrderId = orderData?.id || 'ORDER';
+    const orderTotal = Number(orderData?.totalAmount ?? finalAmount);
 
-      let userEmail = null;
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        const bc = new BroadcastChannel('mshoppy_order_events');
+        bc.postMessage({
+          type: 'ORDER_PLACED',
+          orderId: placedOrderId,
+          totalAmount: orderTotal,
+          timestamp: Date.now()
+        });
+        bc.close();
+      }
+    } catch {
+      // BroadcastChannel unavailable
+    }
+
+    if (referralCode) {
+      const storedMargin = localStorage.getItem('mshoppy_affiliate_margin');
+      recordAffiliateOrder({
+        referralCode,
+        orderTotal,
+        marginAmount: storedMargin ? Number(storedMargin) : undefined,
+        orderId: placedOrderId
+      });
+      localStorage.removeItem('mshoppy_referral_code');
+      localStorage.removeItem('mshoppy_referral_timestamp');
+      localStorage.removeItem('mshoppy_affiliate_margin');
+    }
+
+    addNotification({
+      title: 'Order Confirmed! 🎉',
+      message: `Your order #${placedOrderId} for ₹${orderTotal.toLocaleString('en-IN')} has been placed successfully.`,
+      category: 'Orders',
+      icon: 'local_shipping',
+      iconBg: 'bg-indigo-50 text-indigo-600',
+      actionPath: '/user-dashboard1?tab=orders',
+      actionText: 'View Order Details',
+      data: { orderId: placedOrderId, amount: orderTotal }
+    });
+
+    setConfirmedOrder({ ...orderData, referralCode });
+    if (isBuyNow) {
+      localStorage.removeItem('mshoppy_buynow_item');
+      localStorage.removeItem('mshoppy_checkout_mode');
+    } else {
       try {
-        for (const key of ['mshoppy_customer_user', 'user', 'mshoppy_reseller_user', 'mshoppy_affiliate_user']) {
-          const rawUser = localStorage.getItem(key);
-          if (rawUser) {
-            const u = JSON.parse(rawUser);
-            if (u?.email && !u.email.endsWith('@customer.meesho')) {
-              userEmail = u.email;
-              break;
-            }
-          }
-        }
-      } catch (e) {}
+        await clearCart();
+      } catch {
+        localStorage.setItem('mshoppy_local_cart', '[]');
+      }
+      localStorage.removeItem('mshoppy_checkout_mode');
+    }
+  };
+
+  // Legitimate Cash on Delivery order placement (strictly COD after OTP verification)
+  const executeCodOrderPlacement = async () => {
+    setPlacingOrder(true);
+    setPaymentError('');
+    try {
+      const { token, headers } = await getCheckoutAuthHeaders(true);
+      if (!token) {
+        throw new Error('Please sign in to your account to place your order.');
+      }
+
+      const referralCode = localStorage.getItem('mshoppy_referral_code');
+      const userEmail = getStoredCustomerEmail(address?.email);
 
       const orderPayload = {
         items: cartItems.map(item => ({
@@ -369,76 +415,31 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
           price: (item.product?.price || 0) + (affiliateMargin > 0 ? affiliateMargin : 0)
         })),
         shippingAddress: address,
-        paymentMethod: paymentMethodToSave.toUpperCase(),
+        paymentMethod: 'COD',
         totalAmount: finalAmount,
         couponCode: appliedCoupon?.code || undefined,
         referralCode: referralCode || undefined,
-        customerEmail: userEmail || address?.email || undefined
+        customerEmail: userEmail
       };
 
-      const res = await createOrder(orderPayload);
-      if (!res?.success || !res?.data) {
-        throw new Error(res?.message || 'Failed to place order in database');
-      }
-
-      localStorage.removeItem('mshoppy_applied_coupon');
-      const placedOrderId = (res.data.id) || ('ORD-' + Math.floor(100000 + Math.random() * 900000));
-
-      // Instant 0ms Cross-Tab Real-Time Broadcast to Supplier Dashboard / Orders
-      try {
-        if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-          const bc = new BroadcastChannel('mshoppy_order_events');
-          bc.postMessage({
-            type: 'ORDER_PLACED',
-            orderId: placedOrderId,
-            totalAmount: finalAmount,
-            timestamp: Date.now()
-          });
-          bc.close();
-        }
-      } catch (_) {}
-
-      if (referralCode) {
-        const affiliateMargin = localStorage.getItem('mshoppy_affiliate_margin');
-        recordAffiliateOrder({
-          referralCode,
-          orderTotal: finalAmount,
-          marginAmount: affiliateMargin ? Number(affiliateMargin) : undefined,
-          orderId: placedOrderId
-        });
-        localStorage.removeItem('mshoppy_referral_code');
-        localStorage.removeItem('mshoppy_referral_timestamp');
-        localStorage.removeItem('mshoppy_affiliate_margin');
-      }
-
-      // Add real Order Notification
-      addNotification({
-        title: 'Order Confirmed! 🎉',
-        message: `Your order #${placedOrderId} for ₹${Number(finalAmount).toLocaleString('en-IN')} has been placed successfully.`,
-        category: 'Orders',
-        icon: 'local_shipping',
-        iconBg: 'bg-indigo-50 text-indigo-600',
-        actionPath: '/user-dashboard1?tab=orders',
-        actionText: 'View Order Details',
-        data: { orderId: placedOrderId, amount: finalAmount }
+      const httpRes = await fetch(`${API_V1_BASE}/orders`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(orderPayload),
       });
-
-      setConfirmedOrder({ ...res.data, referralCode });
-      if (isBuyNow) {
-        localStorage.removeItem('mshoppy_buynow_item');
-        localStorage.removeItem('mshoppy_checkout_mode');
-      } else {
-        try {
-          await clearCart();
-          localStorage.removeItem('mshoppy_checkout_mode');
-        } catch (e) {}
+      const res = await httpRes.json().catch(() => ({}));
+      if (!httpRes.ok || !res?.success || !res?.data) {
+        throw new Error(res?.message || res?.error || 'Failed to place COD order in database');
       }
+
+      await finalizePlacedOrder(res.data);
     } catch (err) {
-      console.error('Failed to place order:', err);
-      triggerToast(err.message || 'Failed to place order. Please check item availability and try again.');
+      console.error('Failed to place COD order:', err);
+      const errMsg = err.message || 'Failed to place order. Please check item availability and try again.';
+      setPaymentError(errMsg);
+      triggerToast(errMsg);
     } finally {
       setPlacingOrder(false);
-      setPaymentProcessing(null);
     }
   };
 
@@ -464,31 +465,41 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     });
   };
 
-  // Official Razorpay Sandbox Checkout Launcher
+  // Official Razorpay Checkout Launcher (strictly server-verified; zero unverified fallbacks)
   const handleRazorpayPayment = async () => {
+    setPaymentError('');
+    if (!Number.isFinite(finalAmount) || finalAmount <= 0) {
+      const msg = 'Online payment requires a positive payable amount. Please choose COD or review your cart.';
+      setPaymentError(msg);
+      triggerToast(msg);
+      return;
+    }
+
+    const { token, headers } = await getCheckoutAuthHeaders(true);
+    if (!token) {
+      const msg = 'Please sign in to complete online payment.';
+      setPaymentError(msg);
+      triggerToast(msg);
+      return;
+    }
+
     setPlacingOrder(true);
     try {
-      await ensureRazorpayLoaded();
+      const targetCustomerEmail = getStoredCustomerEmail(address?.email);
+      const checkoutItems = cartItems.map(item => ({
+        productId: item.productId,
+        quantity: item.quantity,
+        size: item.size || ''
+      }));
 
-      let userEmail = null;
-      try {
-        for (const key of ['mshoppy_customer_user', 'user', 'mshoppy_reseller_user', 'mshoppy_affiliate_user']) {
-          const rawUser = localStorage.getItem(key);
-          if (rawUser) {
-            const u = JSON.parse(rawUser);
-            if (u?.email && !u.email.endsWith('@customer.meesho')) {
-              userEmail = u.email;
-              break;
-            }
-          }
-        }
-      } catch (e) {}
-      const targetCustomerEmail = userEmail || address?.email || undefined;
-
-      // 1. Create order on backend via Razorpay Orders API
-      let rzpRes = null;
-      try {
-        rzpRes = await createRazorpayOrder({
+      // 1. Create authoritative Razorpay Order on backend
+      const createOrderRes = await fetch(`${API_V1_BASE}/payment/razorpay/create-order`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          items: checkoutItems,
+          couponCode: appliedCoupon?.code || undefined,
+          shippingAddress: address,
           amount: finalAmount,
           currency: 'INR',
           receipt: `rcpt_${Date.now()}`,
@@ -497,31 +508,38 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
             customerPhone: address?.phone || '',
             pincode: address?.pincode || ''
           }
-        });
-      } catch (backendErr) {
-        console.warn('Backend Razorpay order creation warning:', backendErr);
-      }
+        })
+      });
+      const rzpRes = await createOrderRes.json().catch(() => ({}));
 
-      const keyId = rzpRes?.data?.keyId || 'rzp_test_TuOKM7aV3hQhUb';
-      const orderId = rzpRes?.data?.orderId;
-      const amount = rzpRes?.data?.amount || Math.round(finalAmount * 100);
-      const currency = rzpRes?.data?.currency || 'INR';
-
-      if (!window.Razorpay) {
-        triggerToast('Payment gateway temporarily unreachable. Placing order directly...');
-        await executeOrderPlacement('ONLINE');
+      if (!createOrderRes.ok || !rzpRes?.success || !rzpRes?.data?.orderId || !rzpRes?.data?.keyId) {
+        const msg = rzpRes?.message || rzpRes?.error || 'Online payment gateway is currently unavailable. Please choose Cash on Delivery or try again.';
+        setPaymentError(msg);
+        triggerToast(msg);
+        setPlacingOrder(false);
         return;
       }
+
+      const sdkLoaded = await ensureRazorpayLoaded();
+      if (!sdkLoaded || !window.Razorpay) {
+        const msg = 'Unable to load Razorpay checkout SDK. Please check your connection or use Cash on Delivery.';
+        setPaymentError(msg);
+        triggerToast(msg);
+        setPlacingOrder(false);
+        return;
+      }
+
+      const { keyId, orderId, amount, currency = 'INR' } = rzpRes.data;
 
       // 2. Configure official Razorpay Checkout SDK options
       const options = {
         key: keyId,
-        amount: amount,
-        currency: currency,
+        amount,
+        currency,
         name: 'MShoppy Online Store',
         description: `Order Payment for ${cartItems.length} item(s)`,
         image: 'https://cdn-icons-png.flaticon.com/512/891/891462.png',
-        ...(orderId ? { order_id: orderId } : {}),
+        order_id: orderId,
         prefill: {
           name: address?.name || 'Customer',
           contact: address?.phone || '',
@@ -531,73 +549,56 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
           color: '#FF3F6C'
         },
         handler: async function (response) {
+          setPlacingOrder(true);
+          setPaymentError('');
           try {
-            setPlacingOrder(true);
-            let verified = false;
+            if (!response?.razorpay_payment_id || !response?.razorpay_signature) {
+              const msg = 'Incomplete payment confirmation received from Razorpay. No order was placed.';
+              setPaymentError(msg);
+              triggerToast(msg);
+              return;
+            }
 
-            if (response?.razorpay_signature && orderId) {
-              try {
-                const verifyRes = await verifyRazorpayPayment({
-                  razorpay_order_id: response.razorpay_order_id || orderId,
-                  razorpay_payment_id: response.razorpay_payment_id,
-                  razorpay_signature: response.razorpay_signature,
-                  orderPayload: {
-                    items: cartItems.map(item => ({
-                      productId: item.productId,
-                      quantity: item.quantity,
-                      size: item.size || '',
-                      price: (item.product?.price || 0) + (affiliateMargin > 0 ? affiliateMargin : 0)
-                    })),
-                    shippingAddress: address,
-                    totalAmount: finalAmount,
-                    paymentMethod: 'ONLINE',
-                    customerEmail: targetCustomerEmail
-                  }
-                });
+            const { token: verifyToken, headers: verifyHeaders } = await getCheckoutAuthHeaders(true);
+            if (!verifyToken) {
+              const msg = 'Session expired during checkout. Please sign in again.';
+              setPaymentError(msg);
+              triggerToast(msg);
+              return;
+            }
 
-                if (verifyRes?.success && verifyRes?.data) {
-                  localStorage.removeItem('mshoppy_applied_coupon');
-                  const referralCode = localStorage.getItem('mshoppy_referral_code');
-                  const verifiedOrderId = verifyRes?.data?.id || ('ORD-' + Math.floor(100000 + Math.random() * 900000));
-
-                  if (referralCode) {
-                    const affiliateMargin = localStorage.getItem('mshoppy_affiliate_margin');
-                    recordAffiliateOrder({
-                      referralCode,
-                      orderTotal: finalAmount,
-                      marginAmount: affiliateMargin ? Number(affiliateMargin) : undefined,
-                      orderId: verifiedOrderId
-                    });
-                    localStorage.removeItem('mshoppy_referral_code');
-                    localStorage.removeItem('mshoppy_referral_timestamp');
-                    localStorage.removeItem('mshoppy_affiliate_margin');
-                  }
-
-                  setConfirmedOrder({ ...verifyRes.data, referralCode });
-                  if (isBuyNow) {
-                    localStorage.removeItem('mshoppy_buynow_item');
-                    localStorage.removeItem('mshoppy_checkout_mode');
-                  } else {
-                    try {
-                      await clearCart();
-                      localStorage.removeItem('mshoppy_checkout_mode');
-                    } catch (e) {}
-                  }
-                  triggerToast('🎉 Payment Verified & Order Placed Successfully!');
-                  verified = true;
+            const verifyHttpRes = await fetch(`${API_V1_BASE}/payment/razorpay/verify`, {
+              method: 'POST',
+              headers: verifyHeaders,
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id || orderId,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+                orderPayload: {
+                  items: checkoutItems,
+                  shippingAddress: address,
+                  couponCode: appliedCoupon?.code || undefined,
+                  referralCode: localStorage.getItem('mshoppy_referral_code') || undefined,
+                  customerEmail: targetCustomerEmail
                 }
-              } catch (vErr) {
-                console.warn('Verification endpoint fallback:', vErr);
-              }
+              })
+            });
+            const verifyRes = await verifyHttpRes.json().catch(() => ({}));
+
+            if (!verifyHttpRes.ok || !verifyRes?.success || !verifyRes?.data) {
+              const msg = verifyRes?.message || verifyRes?.error || 'Payment verification failed. No order was placed.';
+              setPaymentError(msg);
+              triggerToast(msg);
+              return;
             }
 
-            if (!verified) {
-              await executeOrderPlacement('ONLINE');
-              triggerToast('🎉 Payment Successful! Order Placed.');
-            }
+            await finalizePlacedOrder(verifyRes.data);
+            triggerToast('🎉 Payment Verified & Order Placed Successfully!');
           } catch (err) {
-            console.error('Payment completion error:', err);
-            await executeOrderPlacement('ONLINE');
+            console.error('Payment verification error:', err);
+            const msg = err?.message || 'Payment verification failed. No order was placed.';
+            setPaymentError(msg);
+            triggerToast(msg);
           } finally {
             setPlacingOrder(false);
           }
@@ -612,18 +613,18 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
 
       const rzpInstance = new window.Razorpay(options);
       rzpInstance.on('payment.failed', function (failRes) {
-        triggerToast(`❌ Payment Failed: ${failRes?.error?.description || 'Transaction declined'}`);
+        const msg = `Payment Failed: ${failRes?.error?.description || 'Transaction declined'}`;
+        setPaymentError(msg);
+        triggerToast(`❌ ${msg}`);
         setPlacingOrder(false);
       });
       rzpInstance.open();
     } catch (err) {
       console.error('Razorpay flow error:', err);
-      try {
-        await executeOrderPlacement('ONLINE');
-      } catch (fallbackErr) {
-        triggerToast('Payment could not be processed. Please try again.');
-        setPlacingOrder(false);
-      }
+      const msg = err?.message || 'Payment could not be initialized. Please try again.';
+      setPaymentError(msg);
+      triggerToast(msg);
+      setPlacingOrder(false);
     }
   };
 
@@ -639,29 +640,45 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
           if (!phone && u?.phone) phone = u.phone;
         }
       }
-    } catch (_) {}
+    } catch {
+      // ignore localStorage parse error
+    }
     return { email: email || 'customer@mshoppy.in', phone: phone || address?.phone || '', name: address?.name || 'Valued Customer' };
   };
 
   const handleInitiateCodOtp = async () => {
+    setPaymentError('');
+    const { token, headers } = await getCheckoutAuthHeaders(true);
+    if (!token) {
+      const msg = 'Please sign in to your account to place a COD order.';
+      setPaymentError(msg);
+      triggerToast(msg);
+      return;
+    }
+
     const contact = getCustomerContact();
     setCodOtpError('');
     setCodOtpInput('');
     setCodOtpLoading(true);
     setShowCodOtpModal(true);
     try {
-      const res = await sendCodOtp({
-        email: contact.email,
-        phone: contact.phone,
-        name: contact.name
+      const httpRes = await fetch(`${API_V1_BASE}/orders/send-cod-otp`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          email: contact.email,
+          phone: contact.phone,
+          name: contact.name
+        })
       });
-      if (res?.success) {
+      const res = await httpRes.json().catch(() => ({}));
+      if (httpRes.ok && res?.success) {
         setCodResendTimer(30);
         triggerToast(`OTP dispatched to ${contact.email || contact.phone} 🔐`);
       } else {
-        setCodOtpError(res?.message || 'Failed to dispatch OTP. You can retry.');
+        setCodOtpError(res?.message || res?.error || 'Failed to dispatch OTP. You can retry.');
       }
-    } catch (e) {
+    } catch {
       setCodOtpError('Failed to send verification code. Please try again.');
     } finally {
       setCodOtpLoading(false);
@@ -678,19 +695,30 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
     setCodOtpError('');
     setCodOtpLoading(true);
     try {
-      const res = await verifyCodOtp({
-        email: contact.email,
-        phone: contact.phone,
-        otp: cleanOtp
+      const { token, headers } = await getCheckoutAuthHeaders(true);
+      if (!token) {
+        setCodOtpError('Please sign in to verify your COD order.');
+        return;
+      }
+
+      const httpRes = await fetch(`${API_V1_BASE}/orders/verify-cod-otp`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          email: contact.email,
+          phone: contact.phone,
+          otp: cleanOtp
+        })
       });
-      if (res?.success && res.verified) {
+      const res = await httpRes.json().catch(() => ({}));
+      if (httpRes.ok && res?.success && res.verified) {
         setShowCodOtpModal(false);
         triggerToast('✅ COD Verified! Placing your order...');
-        await executeOrderPlacement('COD');
+        await executeCodOrderPlacement();
       } else {
-        setCodOtpError(res?.message || 'Invalid verification code');
+        setCodOtpError(res?.message || res?.error || 'Invalid verification code');
       }
-    } catch (e) {
+    } catch {
       setCodOtpError('Verification failed. Please check code and try again.');
     } finally {
       setCodOtpLoading(false);
@@ -832,6 +860,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                         return;
                       }
                       setSelectedPayment('cod');
+                      setPaymentError('');
                       triggerToast('Selected Cash on Delivery (COD)');
                     }}
                     className={`p-4 sm:p-5 rounded-3xl shadow-sm flex items-center gap-4 relative overflow-hidden transition-all ${
@@ -888,6 +917,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                   <div
                     onClick={() => {
                       setSelectedPayment('online');
+                      setPaymentError('');
                       triggerToast('Selected Online Payment (UPI / Cards)');
                     }}
                     className={`rounded-3xl shadow-sm transition-all overflow-hidden cursor-pointer ${
@@ -1140,6 +1170,16 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                   </div>
                 )}
 
+                {paymentError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800 flex items-start gap-2"
+                  >
+                    <span className="material-symbols-outlined text-base text-rose-600 shrink-0">error</span>
+                    <span>{paymentError}</span>
+                  </div>
+                )}
+
                 {/* Confirm Order CTA with Contextual Label */}
                 <button
                   onClick={handleConfirmOrder}
@@ -1179,152 +1219,9 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
         )}
       </main>
 
-      {/* Simulated Interactive Payment Processing Modal (UPI & Card) */}
-      {paymentProcessing && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-slate-100 space-y-5 animate-in zoom-in-95">
-            {/* Gateway Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-pink-50 text-[#FF3F6C] flex items-center justify-center font-black">
-                  <span className="material-symbols-outlined text-xl">shield</span>
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-sm text-slate-900">
-                    {paymentProcessing.type === 'UPI'
-                      ? 'UPI Payment Gateway'
-                      : paymentProcessing.type === 'CARD'
-                      ? 'Bank 3D-Secure Verification'
-                      : 'NetBanking Gateway'}
-                  </h3>
-                  <p className="text-[10px] text-slate-400 font-semibold">256-Bit Bank Grade SSL Encryption</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setPaymentProcessing(null)}
-                className="w-7 h-7 rounded-full hover:bg-slate-100 text-slate-400 flex items-center justify-center cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-base">close</span>
-              </button>
-            </div>
-
-            {/* Merchant and Amount Display */}
-            <div className="bg-slate-50 p-3.5 rounded-2xl flex items-center justify-between border border-slate-100 text-xs">
-              <div>
-                <span className="text-slate-400 block text-[10px] font-bold uppercase tracking-wider">MERCHANT</span>
-                <span className="font-extrabold text-slate-800">MShoppy India Pvt Ltd</span>
-              </div>
-              <div className="text-right">
-                <span className="text-slate-400 block text-[10px] font-bold uppercase tracking-wider">AMOUNT</span>
-                <span className="font-black text-[#FF3F6C] text-lg">₹{finalAmount}</span>
-              </div>
-            </div>
-
-            {/* UPI Simulation Body */}
-            {paymentProcessing.type === 'UPI' && (
-              <div className="text-center space-y-4 py-2">
-                <div className="w-16 h-16 bg-indigo-50 text-indigo-600 rounded-full flex items-center justify-center mx-auto relative">
-                  <span className="material-symbols-outlined text-3xl">account_balance_wallet</span>
-                  <div className="absolute inset-0 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin"></div>
-                </div>
-                <div>
-                  <h4 className="font-extrabold text-sm text-slate-900">
-                    {paymentProcessing.subMode === 'app'
-                      ? `Approval Request Sent to ${paymentProcessing.app}`
-                      : `Approval Request Sent to ${paymentProcessing.id}`}
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    Please approve the payment request of <strong className="text-slate-800">₹{finalAmount}</strong> in your UPI app and enter your UPI PIN.
-                  </p>
-                </div>
-
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => executeOrderPlacement('UPI')}
-                    className="w-full py-3.5 bg-[#008644] hover:bg-[#007038] text-white font-extrabold text-xs rounded-xl shadow-md cursor-pointer transition-colors flex items-center justify-center gap-2"
-                  >
-                    <span className="material-symbols-outlined text-base">check_circle</span>
-                    <span>Approve &amp; Complete Prepaid Payment</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Card OTP Simulation Body */}
-            {paymentProcessing.type === 'CARD' && (
-              <div className="space-y-4">
-                <div className="bg-blue-50 border border-blue-100 p-3 rounded-2xl text-xs text-blue-900 space-y-1">
-                  <p className="font-bold flex items-center gap-1">
-                    <span className="material-symbols-outlined text-sm text-blue-600">sms</span>
-                    One-Time Password (OTP) Sent
-                  </p>
-                  <p className="text-[11px] text-blue-800 leading-snug">
-                    An OTP has been sent to your mobile ending with <strong className="font-bold">***{address?.phone?.slice(-4) || 'XXXX'}</strong> linked to Card ending in <strong className="font-bold">***{paymentProcessing.cardLast4}</strong>.
-                  </p>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="text-xs font-bold text-slate-700 ml-1">Enter 6-Digit Bank OTP</label>
-                  </div>
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={paymentProcessing.userOtp || ''}
-                    onChange={(e) => setPaymentProcessing(prev => ({ ...prev, userOtp: e.target.value.replace(/\D/g, '') }))}
-                    placeholder="• • • • • •"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-center text-lg font-mono font-black tracking-widest text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#FF3F6C]"
-                    autoFocus
-                  />
-                </div>
-
-                <div className="space-y-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!paymentProcessing.userOtp || paymentProcessing.userOtp.length < 4) {
-                        triggerToast('⚠️ Please enter the 6-digit OTP');
-                        return;
-                      }
-                      executeOrderPlacement('CARD');
-                    }}
-                    className="w-full py-3.5 bg-gradient-to-r from-[#FF3F6C] to-[#DF2457] text-white font-black text-xs rounded-xl shadow-lg shadow-pink-500/25 cursor-pointer uppercase tracking-wider"
-                  >
-                    Verify OTP &amp; Pay ₹{finalAmount}
-                  </button>
-                  <p className="text-[10px] text-center text-slate-400">
-                    Resend OTP in 00:28 • Do not refresh or press back
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Netbanking Simulation Body */}
-            {paymentProcessing.type === 'NETBANKING' && (
-              <div className="text-center space-y-4 py-2">
-                <div className="w-16 h-16 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto relative">
-                  <span className="material-symbols-outlined text-3xl">account_balance</span>
-                  <div className="absolute inset-0 rounded-full border-2 border-amber-400 border-t-transparent animate-spin"></div>
-                </div>
-                <div>
-                  <h4 className="font-extrabold text-sm text-slate-900">
-                    Connecting to {paymentProcessing.bank}
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Authorizing one-time netbanking session for account verification...
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => executeOrderPlacement('NETBANKING')}
-                  className="w-full py-3 bg-[#008644] hover:bg-[#007038] text-white font-extrabold text-xs rounded-xl shadow-md cursor-pointer transition-colors"
-                >
-                  Authorize NetBanking Payment of ₹{finalAmount}
-                </button>
-              </div>
-            )}
-          </div>
+      {showToast && toastMessage && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-lg border border-slate-700 animate-in fade-in">
+          {toastMessage}
         </div>
       )}
 
@@ -1352,7 +1249,7 @@ export default function CheckoutPayment({ onNavigate, onBack }) {
                     Paid ₹{confirmedOrder.totalAmount} via <strong className="text-slate-900">{confirmedOrder.paymentMethod}</strong>
                   </p>
                   <p className="text-[10px] text-slate-400 font-mono">
-                    Ref: TXN_{Math.floor(10000000 + Math.random() * 90000000)}
+                    Ref: {confirmedOrder.razorpayPaymentId || confirmedOrder.shippingAddress?.razorpayPaymentId || confirmedOrder.id}
                   </p>
                 </div>
               ) : (

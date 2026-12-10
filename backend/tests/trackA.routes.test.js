@@ -15,6 +15,7 @@ import redisClient from '../src/config/redisClient.js';
 import orderRoutes from '../src/routes/order.routes.js';
 import walletRoutes from '../src/routes/wallet.routes.js';
 import paymentRoutes from '../src/routes/payment.routes.js';
+import { paymentGateway } from '../src/controllers/payment.controller.js';
 import dropshipperRoutes from '../src/routes/dropshipper/dropshipper.routes.js';
 import returnRoutes from '../src/routes/return.routes.js';
 import supplierAuthRoutes from '../src/routes/supplier/supplierAuth.routes.js';
@@ -694,6 +695,34 @@ async function withMockServer(fn) {
     },
   }));
   const mailMock = mock.method(transporter, 'sendMail', async () => ({ messageId: 'mock_mail_1' }));
+  const rzpMock = mock.method(paymentGateway, 'getRazorpayClient', () => ({
+    orders: {
+      create: async (opts) => ({
+        id: 'order_rzp_mock_1',
+        amount: opts.amount,
+        currency: opts.currency || 'INR',
+        receipt: opts.receipt,
+        status: 'created',
+      }),
+      fetch: async (orderId) => ({
+        id: orderId,
+        status: 'paid',
+        amount: 49900,
+        amount_paid: 49900,
+        currency: 'INR',
+      }),
+    },
+    payments: {
+      fetch: async (paymentId) => ({
+        id: paymentId,
+        order_id: 'order_rzp_123',
+        status: 'captured',
+        amount: 49900,
+        currency: 'INR',
+        method: 'upi',
+      }),
+    },
+  }));
 
   const txClient = {
     profile: null,
@@ -1221,6 +1250,7 @@ async function withMockServer(fn) {
   } finally {
     authMock.mock.restore();
     mailMock.mock.restore();
+    rzpMock.mock.restore();
     Object.assign(prisma, savedPrisma);
     if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = prevJwtSecret;
