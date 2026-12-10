@@ -108,6 +108,25 @@ jobs:
           ENABLE_REDIS: 'false'
         run: node --test tests/productionReadiness.postgres.js tests/checkoutLifecycle.postgres.js
 
+      - name: Verify P3005 baseline transition from legacy pre-migrate schema
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/meesho_ci?schema=public
+          DIRECT_URL: postgresql://postgres@localhost:5432/meesho_ci?schema=public
+        run: |
+          printf 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n' | npx prisma db execute --stdin --schema prisma/schema.prisma
+          npx prisma db execute --file prisma/migrations/20261210040000_core_baseline/migration.sql --schema prisma/schema.prisma
+          npx prisma db execute --file prisma/migrations/20261210040937_serverless_persistence_and_reverse_logistics/migration.sql --schema prisma/schema.prisma
+          set +e
+          migrate_out=$(npx prisma migrate deploy 2>&1)
+          migrate_rc=$?
+          set -e
+          printf '%s\n' "$migrate_out"
+          [ "$migrate_rc" -ne 0 ]
+          grep -q 'P3005' <<< "$migrate_out"
+          npx prisma migrate resolve --applied 20261210040000_core_baseline
+          npx prisma migrate deploy
+          npx prisma migrate status
+
   frontend-quality:
     name: Frontend Lint, Unit Tests & Production Build
     runs-on: ubuntu-latest
