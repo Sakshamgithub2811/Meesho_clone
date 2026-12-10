@@ -9,6 +9,9 @@
     "build": "prisma generate --schema=prisma/schema.prisma",
     "postinstall": "prisma generate --schema=prisma/schema.prisma",
     "dev": "nodemon index.js",
+    "lint:syntax": "find src tests -name '*.js' -exec node --check {} +",
+    "prisma:validate": "prisma validate --schema=prisma/schema.prisma",
+    "test": "node --test tests/*.test.js",
     "test:auth": "node test-supplier-auth.js"
   },
   "keywords": [

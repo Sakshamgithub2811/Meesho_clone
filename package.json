@@ -6,6 +6,11 @@
   "scripts": {
     "start": "start-all.bat",
     "backend": "cd backend && npm run dev",
-    "frontend": "cd frontend && npm run dev"
+    "frontend": "cd frontend && npm run dev",
+    "lint": "npm --prefix frontend run lint",
+    "test:backend": "npm --prefix backend test",
+    "test:frontend": "npm --prefix frontend test",
+    "test": "npm run test:backend && npm run test:frontend",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build"
   }
 }

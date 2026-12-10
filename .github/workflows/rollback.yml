@@ -1,0 +1,86 @@
+name: Rollback VPS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Git commit SHA or tag to roll back to (leave empty to use .last_good_sha if recorded)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-rollback
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Rollback Oracle Cloud VPS
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Encode Environment Variables
+        id: encode_env
+        env:
+          BACKEND_RAW: ${{ secrets.BACKEND_ENV }}
+          FRONTEND_RAW: ${{ secrets.FRONTEND_ENV }}
+        run: |
+          B64_BACKEND=$(printf '%s' "$BACKEND_RAW" | base64 -w 0)
+          B64_FRONTEND=$(printf '%s' "$FRONTEND_RAW" | base64 -w 0)
+          echo "backend_b64=$B64_BACKEND" >> "$GITHUB_OUTPUT"
+          echo "frontend_b64=$B64_FRONTEND" >> "$GITHUB_OUTPUT"
+
+      - name: Execute Rollback on VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script_stop: true
+          script: |
+            set -euo pipefail
+            APP_DIR="/home/ubuntu/Meesho_clone"
+            cd "$APP_DIR"
+
+            TARGET="${{ inputs.target_ref }}"
+            if [ -z "$TARGET" ] && [ -f "/tmp/meesho_last_good_sha" ]; then
+              TARGET=$(cat "/tmp/meesho_last_good_sha")
+            fi
+            if [ -z "$TARGET" ] && [ -f "/tmp/meesho_prev_sha" ]; then
+              TARGET=$(cat "/tmp/meesho_prev_sha")
+            fi
+            if [ -z "$TARGET" ]; then
+              echo "No target_ref provided and no recorded rollback commit found on server." >&2
+              exit 1
+            fi
+
+            echo "Rolling back VPS deployment to ref: $TARGET"
+            git fetch --all --tags
+            git checkout -f "$TARGET"
+
+            echo "${{ steps.encode_env.outputs.backend_b64 }}" | base64 -d > "$APP_DIR/backend/.env"
+            echo "${{ steps.encode_env.outputs.frontend_b64 }}" | base64 -d > "$APP_DIR/frontend/.env"
+            chmod 600 "$APP_DIR/backend/.env" "$APP_DIR/frontend/.env"
+
+            docker compose down --remove-orphans || true
+            docker compose up -d --build --remove-orphans
+
+            healthy=0
+            for i in $(seq 1 15); do
+              if curl -fsS http://127.0.0.1:5000/api/health >/dev/null && curl -fsS http://127.0.0.1:3000/ >/dev/null; then
+                healthy=1
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$healthy" -ne 1 ]; then
+              echo "Rollback health check failed!" >&2
+              docker compose logs --tail=80 backend frontend >&2 || true
+              exit 1
+            fi
+
+            docker compose ps
+            echo "Rollback completed cleanly to $(git rev-parse --short HEAD)."
