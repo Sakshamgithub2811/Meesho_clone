@@ -1,77 +1,64 @@
-import admin from '../config/firebaseAdmin.js';
 import prisma from '../config/prisma.js';
+import {
+  authenticateRequestToken,
+  buildVerifiedFallbackUser,
+  sendAuthError,
+} from '../utils/tokenVerifier.util.js';
 
 /**
- * 100% Pure Firebase Authentication Middleware
- * Validates Firebase ID Token from `Authorization: Bearer <token>`
- * Resolves user identity directly using Firebase UID matching `Profile.id`
+ * Factory for Firebase / Logistics Authentication Middleware with injectable dependencies.
+ * @param {{ authenticateRequest?: Function, prismaClient?: object, verifierOptions?: object }} [deps]
  */
-export const verifyFirebaseAuth = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({
-        success: false,
-        error: 'Unauthorized: Missing or invalid Authorization header. Expected Bearer <Firebase_ID_Token>',
+export function createFirebaseAuthMiddleware(deps = {}) {
+  const authenticateRequest = deps.authenticateRequest || authenticateRequestToken;
+  const prismaClient = deps.prismaClient || prisma;
+
+  /**
+   * Strict Firebase / Server-Signed JWT Authentication Middleware
+   * Validates Bearer token cryptographically and resolves user identity matching `Profile.id`
+   */
+  return async function verifyFirebaseAuthMiddleware(req, res, next) {
+    try {
+      const verified = await authenticateRequest(req, deps.verifierOptions);
+
+      const profile = await prismaClient.profile.findUnique({
+        where: { id: verified.uid },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          phone: true,
+          role: true,
+          isActive: true,
+          isDeleted: true,
+        },
       });
+
+      if (profile && (profile.isActive === false || profile.isDeleted === true)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Account Deactivated: Your account has been suspended by administrator.',
+        });
+      }
+
+      // Least-privilege identity for verified accounts prior to DB profile creation (never default to ADMIN)
+      req.user = profile
+        ? { ...profile, uid: profile.id }
+        : buildVerifiedFallbackUser(verified, {
+            useCleanUid: false,
+            emailDomain: 'firebase.meesho',
+            defaultName: 'Logistics User',
+          });
+
+      req.firebaseUser = verified.claims;
+      return next();
+    } catch (error) {
+      return sendAuthError(res, error, 'Unauthorized: Invalid Firebase ID Token');
     }
+  };
+}
 
-    const idToken = authHeader.split('Bearer ')[1].trim();
-    if (!idToken) {
-      return res.status(401).json({
-        success: false,
-        error: 'Unauthorized: Empty token provided',
-      });
-    }
-
-    // Verify token strictly via Firebase Admin SDK
-    const decodedToken = await admin.auth().verifyIdToken(idToken);
-    const uid = decodedToken.uid;
-    const email = decodedToken.email;
-
-    // Fetch user profile from PostgreSQL using Firebase UID as PK
-    let profile = await prisma.profile.findUnique({
-      where: { id: uid },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        phone: true,
-        role: true,
-        isActive: true,
-      },
-    });
-
-    if (profile && profile.isActive === false) {
-      return res.status(403).json({
-        success: false,
-        error: 'Account Deactivated: Your account has been suspended by administrator.',
-      });
-    }
-
-    if (!profile) {
-      // Fallback for super admin or newly registered Firebase users
-      profile = {
-        id: uid,
-        email: email || decodedToken.email || `${uid}@firebase.meesho`,
-        fullName: decodedToken.name || 'Logistics Staff',
-        role: (decodedToken.role || 'ADMIN').toUpperCase(),
-        isActive: true,
-      };
-    }
-
-    req.user = profile;
-    req.firebaseUser = decodedToken;
-    next();
-  } catch (error) {
-    console.error('Firebase Auth Verification Error:', error.message);
-    return res.status(401).json({
-      success: false,
-      error: 'Unauthorized: Invalid Firebase ID Token',
-      details: error.message,
-    });
-  }
-};
+export const verifyFirebaseAuth = createFirebaseAuthMiddleware();
 
 /**
  * Role-Based Access Control Middleware for Logistics Operations
